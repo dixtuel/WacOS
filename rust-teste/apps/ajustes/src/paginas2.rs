@@ -298,7 +298,9 @@ pub fn inteligencia() -> Page {
         // o modelo: o primeiro da última lista que o serviço deu, ou a sugestão
         let lista = setting(&format!("siri_modelos_{i}"), "");
         let primeiro = lista.split('|').next().unwrap_or("").to_string();
-        set_setting("siri_modelo", &if !primeiro.is_empty() { primeiro } else { v[i].modelos.first().map(|s| s.to_string()).unwrap_or_default() });
+        if v[i].fmt != siri::Formato::Acp {
+            set_setting("siri_modelo", &if !primeiro.is_empty() { primeiro } else { v[i].modelos.first().map(|s| s.to_string()).unwrap_or_default() });
+        }
         // sem chave a pedir (local) ou com a chave já colada: busca a lista atual
         if !v[i].caminho_modelos.is_empty() && (!v[i].precisa_chave || !siri::le_chave(i).is_empty()) {
             siri_busca_modelos(i);
@@ -309,7 +311,38 @@ pub fn inteligencia() -> Page {
     let mut nota = String::new();
     if prov > 0 {
         let pv = &provs[prov];
-        if pv.fmt == siri::Formato::Cli {
+        if pv.fmt == siri::Formato::Acp {
+            nota = tr("Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.");
+            let modelos = setting("siri_agy_modelos", "").split('|').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+            let nomes = setting("siri_agy_model_names", "").split('|').map(str::to_string).collect::<Vec<_>>();
+            if modelos.is_empty() {
+                rows.push(note(&tr("Buscando os modelos…")));
+            } else {
+                let nomes = modelos.iter().enumerate().map(|(i, m)| nomes.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| m.clone())).collect::<Vec<_>>();
+                let atual = setting("siri_agy_modelo", "");
+                let sel = modelos.iter().position(|m| *m == atual).unwrap_or(0) as i32;
+                rows.push(popup_v("Modelo", nomes, move || sel, move |i| {
+                    if let Some(m) = modelos.get(i as usize) { set_setting("siri_agy_modelo", m); }
+                    rebuild();
+                }));
+            }
+            let levels = setting("siri_agy_thinking_levels", "").split('|').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
+            let names = levels.iter().map(|level| tr(match level.as_str() {
+                "low" => "Baixo", "medium" => "Médio", "high" => "Alto", "xhigh" => "Muito alto", _ => level,
+            })).collect::<Vec<_>>();
+            if setting("siri_agy_thinking_migrated", "") != "1" {
+                if setting("siri_agy_thinking", "") == "medium" { set_setting("siri_agy_thinking", "low"); }
+                set_setting("siri_agy_thinking_migrated", "1");
+            }
+            let current = setting("siri_agy_thinking", "low");
+            if !levels.is_empty() {
+                let thinking_index = levels.iter().position(|x| x.eq_ignore_ascii_case(&current)).unwrap_or(0) as i32;
+                rows.push(popup_v("Nível de pensamento", names, move || thinking_index, move |i| {
+                    if let Some(level) = levels.get(i as usize) { set_setting("siri_agy_thinking", level); }
+                    rebuild();
+                }));
+            }
+        } else if pv.fmt == siri::Formato::Cli {
             nota = format!("{} {}", tr("Usa o app instalado neste PC, com a conta que já está entrada nele (sem chave aqui). As respostas demoram um pouco mais."), pv.site);
         } else {
             // a lista do serviço (a última que veio) ou as sugestões
@@ -793,7 +826,7 @@ pub fn ilha_dinamica() -> Page {
             }
             ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
             ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
-            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com o Claude Code ou o Codex escolhidos, a IA pode rodar comandos, abrir programas e criar ou editar arquivos neste PC para fazer o que você pede. Antes de algo destrutivo (apagar, desinstalar, enviar, comprar), ela descreve e pede confirmação. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
             ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
             if setting("ilha", "0") != "1" {
                 // com a ilha ligada, a opção fica no grupo dela

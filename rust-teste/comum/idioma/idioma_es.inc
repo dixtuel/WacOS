@@ -587,3 +587,25 @@
 { L"Rotas", L"Rutas" },
 { L"Relatar um Problema", L"Informar de un problema" },
 { L"Conta", L"Cuenta" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Usa el CLI de Antigravity instalado en este PC y la cuenta de Google ya iniciada. El modo agente respeta las opciones de sesión que ofrece ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity quiere ejecutar esta acción:" },
+{ L"Permitir uma vez?", L"¿Permitir una vez?" },
+{ L"Permissão do Antigravity", L"Permiso de Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity no respondió" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity terminó sin una respuesta de texto." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"No se encontró Antigravity CLI (agy) en este PC." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP solo funciona en la conversación del asistente." },
+{ L"Nível de pensamento", L"Nivel de razonamiento" },
+{ L"Baixo", L"Bajo" },
+{ L"Médio", L"Medio" },
+{ L"Alto", L"Alto" },
+{ L"Muito alto", L"Muy alto" },
+{ L"Automático", L"Automático" },
+{ L"Aceitar edições", L"Aceptar cambios" },
+{ L"Planejar", L"Planificar" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Con Codex, Claude Code o Antigravity seleccionados, la IA puede usar las herramientas del agente en este PC. Antigravity respeta los permisos y el modo de sesión que ofrece ACP; Auto solo aparece si el CLI y la cuenta lo admiten. Actívalo solo si confías en las solicitudes: actúa con tu cuenta de Windows." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Llamada de herramienta" },

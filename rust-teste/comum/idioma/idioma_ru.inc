@@ -587,3 +587,25 @@
 { L"Rotas", L"Маршруты" },
 { L"Relatar um Problema", L"Сообщить о проблеме" },
 { L"Conta", L"Учетная запись" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Использует Antigravity CLI, установленный на этом ПК, и уже подключённый аккаунт Google. Режим агента соблюдает параметры сеанса, предоставленные ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity хочет выполнить это действие:" },
+{ L"Permitir uma vez?", L"Разрешить один раз?" },
+{ L"Permissão do Antigravity", L"Разрешение Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity не ответил" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity завершил работу без текстового ответа." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"На этом ПК не найден Antigravity CLI (agy)." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP работает только в чате помощника." },
+{ L"Nível de pensamento", L"Уровень рассуждения" },
+{ L"Baixo", L"Низкий" },
+{ L"Médio", L"Средний" },
+{ L"Alto", L"Высокий" },
+{ L"Muito alto", L"Очень высокий" },
+{ L"Automático", L"Автоматически" },
+{ L"Aceitar edições", L"Разрешить изменения" },
+{ L"Planejar", L"Планирование" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"При выборе Codex, Claude Code или Antigravity ИИ может использовать инструменты агента на этом ПК. Antigravity соблюдает разрешения и режим сеанса, заданные ACP; Auto показывается, только если его поддерживают CLI и аккаунт. Включайте эту функцию только для доверенных запросов: она действует от имени вашей учётной записи Windows." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Вызов инструмента" },

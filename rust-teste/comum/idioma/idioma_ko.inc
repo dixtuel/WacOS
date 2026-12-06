@@ -587,3 +587,25 @@
 { L"Rotas", L"경로" },
 { L"Relatar um Problema", L"문제 보고" },
 { L"Conta", L"계정" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"이 PC에 설치된 Antigravity CLI와 이미 로그인된 Google 계정을 사용합니다. 에이전트 모드는 ACP가 제공하는 세션 옵션을 따릅니다." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity가 이 작업을 실행하려고 합니다:" },
+{ L"Permitir uma vez?", L"한 번 허용할까요?" },
+{ L"Permissão do Antigravity", L"Antigravity 권한" },
+{ L"O Antigravity não respondeu", L"Antigravity가 응답하지 않았습니다" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity가 텍스트 응답 없이 종료되었습니다." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"이 PC에서 Antigravity CLI (agy)를 찾을 수 없습니다." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP는 어시스턴트 대화에서만 작동합니다." },
+{ L"Nível de pensamento", L"사고 수준" },
+{ L"Baixo", L"낮음" },
+{ L"Médio", L"중간" },
+{ L"Alto", L"높음" },
+{ L"Muito alto", L"매우 높음" },
+{ L"Automático", L"자동" },
+{ L"Aceitar edições", L"수정 허용" },
+{ L"Planejar", L"계획" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Codex, Claude Code 또는 Antigravity를 선택하면 이 PC에서 에이전트 도구를 사용할 수 있습니다. Antigravity는 ACP가 제공하는 권한과 세션 모드를 따릅니다. Auto는 CLI와 계정이 지원하는 경우에만 표시됩니다. Windows 계정으로 작업하므로 신뢰할 수 있는 요청에만 켜세요." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"도구 호출" },

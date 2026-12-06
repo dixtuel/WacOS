@@ -561,6 +561,9 @@ unsafe fn px_conversa(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Re
     if (pensando || (a.no_painel && a.fase == IaFase::Resposta && a.erro)) && !a.ouvido.is_empty() {
         msgs.push((true, a.ouvido.clone(), false));
     }
+    if pensando && !a.resp.is_empty() {
+        msgs.push((false, sem_comandos(&a.resp), false));
+    }
     if a.no_painel && a.fase == IaFase::Resposta && a.erro && !a.resp.is_empty() {
         msgs.push((false, a.resp.clone(), true));
     }
@@ -3029,6 +3032,10 @@ fn conversa() -> &'static mut Vec<(String, String)> {
     let c = convs();
     let i = c.1.min(c.0.len() - 1);
     &mut c.0[i].msgs
+}
+pub(crate) fn antigravity_conversation_id() -> String {
+    let (v, i) = convs();
+    v.get(*i).map(|c| c.id.to_string()).unwrap_or_else(|| "default".into())
 }
 fn conversa_arq() -> String {
     menubar::known_folder(&FOLDERID_RoamingAppData) + "\\Shell\\ilha-conversa.txt"

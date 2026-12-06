@@ -1,4 +1,4 @@
-﻿// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
+// Traduções que entraram depois do ponto do porte, lidas pelo build.rs junto com src/comum
 { L"Adicionar ao Dock", L"Thêm vào Dock" },
 { L"Adicionado ao Dock", L"Đã thêm vào Dock" },
 { L"Já está no Dock", L"Đã có trong Dock" },
@@ -655,3 +655,25 @@
 { L"Relatar um Problema", L"Báo cáo sự cố" },
 { L"Conta", L"Tài khoản" },
 { L"Usar Ícone do App", L"Dùng biểu tượng gốc của ứng dụng" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Dùng Antigravity CLI được cài trên PC này và tài khoản Google đã đăng nhập. Chế độ tác nhân tuân theo các tùy chọn phiên do ACP cung cấp." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity muốn thực hiện thao tác này:" },
+{ L"Permitir uma vez?", L"Cho phép một lần?" },
+{ L"Permissão do Antigravity", L"Quyền Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity không phản hồi" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity đã kết thúc mà không có câu trả lời dạng văn bản." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Không tìm thấy Antigravity CLI (agy) trên PC này." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP chỉ hoạt động trong cuộc trò chuyện với trợ lý." },
+{ L"Nível de pensamento", L"Mức độ suy nghĩ" },
+{ L"Baixo", L"Thấp" },
+{ L"Médio", L"Trung bình" },
+{ L"Alto", L"Cao" },
+{ L"Muito alto", L"Rất cao" },
+{ L"Automático", L"Tự động" },
+{ L"Aceitar edições", L"Chấp nhận chỉnh sửa" },
+{ L"Planejar", L"Lập kế hoạch" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Khi chọn Codex, Claude Code hoặc Antigravity, AI có thể dùng công cụ tác nhân trên PC này. Antigravity tuân theo quyền và chế độ phiên do ACP cung cấp; Auto chỉ xuất hiện khi CLI và tài khoản hỗ trợ. Chỉ bật nếu bạn tin tưởng các yêu cầu vì tác nhân sử dụng tài khoản Windows của bạn." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Lệnh gọi công cụ" },

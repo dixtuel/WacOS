@@ -587,3 +587,25 @@
 { L"Rotas", L"経路" },
 { L"Relatar um Problema", L"問題を報告" },
 { L"Conta", L"アカウント" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"この PC にインストールされている Antigravity CLI と、すでにログインしている Google アカウントを使います。エージェントモードは ACP が提供するセッション設定に従います。" },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity がこの操作を実行しようとしています:" },
+{ L"Permitir uma vez?", L"一度だけ許可しますか？" },
+{ L"Permissão do Antigravity", L"Antigravity のアクセス許可" },
+{ L"O Antigravity não respondeu", L"Antigravity から応答がありません" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity はテキスト応答なしで終了しました。" },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"この PC に Antigravity CLI (agy) が見つかりません。" },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP はアシスタントの会話でのみ使用できます。" },
+{ L"Nível de pensamento", L"思考レベル" },
+{ L"Baixo", L"低" },
+{ L"Médio", L"中" },
+{ L"Alto", L"高" },
+{ L"Muito alto", L"非常に高" },
+{ L"Automático", L"自動" },
+{ L"Aceitar edições", L"編集を許可" },
+{ L"Planejar", L"計画" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Codex、Claude Code、または Antigravity を選ぶと、この PC でエージェントツールを使用できます。Antigravity は ACP が指定する権限とセッションモードに従います。Auto は CLI とアカウントが対応する場合のみ表示されます。Windows アカウントで操作するため、信頼できる場合にのみ有効にしてください。" },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"ツール呼び出し" },

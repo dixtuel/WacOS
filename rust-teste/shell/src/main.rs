@@ -75,6 +75,7 @@ mod shell;
 mod sobre;
 mod novidades; // "Novidades do WacOS" depois de atualizar
 mod siri;
+mod siri_desktop_mcp;
 mod som;
 mod sombras;
 mod spotlight;
@@ -112,8 +113,12 @@ fn instala_panico() {
 }
 
 fn main() {
-    instala_panico();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--desktop-mcp") {
+        siri_desktop_mcp::run();
+        return;
+    }
+    instala_panico();
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
     }

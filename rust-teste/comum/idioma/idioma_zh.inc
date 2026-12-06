@@ -751,3 +751,25 @@
 { L"Rotas", L"路线" },
 { L"Relatar um Problema", L"报告问题" },
 { L"Conta", L"账户" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"使用此电脑上安装的 Antigravity CLI 和已登录的 Google 账号。代理模式遵循 ACP 提供的会话选项。" },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity 想要执行此操作：" },
+{ L"Permitir uma vez?", L"允许一次？" },
+{ L"Permissão do Antigravity", L"Antigravity 权限" },
+{ L"O Antigravity não respondeu", L"Antigravity 没有响应" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity 已结束，但没有文本回复。" },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"此电脑上未找到 Antigravity CLI (agy)。" },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP 只能在助手对话中使用。" },
+{ L"Nível de pensamento", L"思考级别" },
+{ L"Baixo", L"低" },
+{ L"Médio", L"中" },
+{ L"Alto", L"高" },
+{ L"Muito alto", L"很高" },
+{ L"Automático", L"自动" },
+{ L"Aceitar edições", L"接受编辑" },
+{ L"Planejar", L"计划" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"选择 Codex、Claude Code 或 Antigravity 后，AI 可以在此电脑上使用代理工具。Antigravity 遵循 ACP 提供的权限和会话模式；只有 CLI 和账号支持时才会显示 Auto。该功能会使用你的 Windows 账号执行操作，请仅在信任这些请求时启用。" },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"工具调用" },

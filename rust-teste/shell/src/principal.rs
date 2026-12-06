@@ -2226,6 +2226,12 @@ pub fn rodar(args: &[String]) -> i32 {
             return 1;
         }
         shell::load_settings();
+        if shell::setting("siri_provedor", "0").parse::<usize>().ok()
+            .and_then(|p| comum::siri::PROVEDORES.get(p))
+            .is_some_and(|p| p.fmt == comum::siri::Formato::Acp)
+        {
+            siri::atualiza_modelos_antigravity();
+        }
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
         migrar::registro();

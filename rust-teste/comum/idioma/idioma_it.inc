@@ -587,3 +587,25 @@
 { L"Rotas", L"Percorsi" },
 { L"Relatar um Problema", L"Segnala un problema" },
 { L"Conta", L"Account" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Usa il CLI Antigravity installato su questo PC e l’account Google già connesso. La modalità agente segue le opzioni di sessione offerte da ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity vuole eseguire questa azione:" },
+{ L"Permitir uma vez?", L"Consentire una volta?" },
+{ L"Permissão do Antigravity", L"Autorizzazione Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity non ha risposto" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity è terminato senza una risposta testuale." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Antigravity CLI (agy) non è stato trovato su questo PC." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP funziona solo nella conversazione dell’assistente." },
+{ L"Nível de pensamento", L"Livello di ragionamento" },
+{ L"Baixo", L"Basso" },
+{ L"Médio", L"Medio" },
+{ L"Alto", L"Alto" },
+{ L"Muito alto", L"Molto alto" },
+{ L"Automático", L"Automatico" },
+{ L"Aceitar edições", L"Accetta modifiche" },
+{ L"Planejar", L"Pianifica" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Con Codex, Claude Code o Antigravity selezionati, l’IA può usare gli strumenti dell’agente su questo PC. Antigravity rispetta le autorizzazioni e la modalità di sessione offerte da ACP; Auto appare solo se CLI e account lo supportano. Attivalo solo se ti fidi delle richieste: agisce con il tuo account Windows." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Chiamata dello strumento" },

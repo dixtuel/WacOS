@@ -1,4 +1,4 @@
-﻿# Build da versão em Rust do WacOS, separada da do C++ (não usa nem mexe no build.cmd, no tools\publicar.ps1 nem em
+# Build da versão em Rust do WacOS, separada da do C++ (não usa nem mexe no build.cmd, no tools\publicar.ps1 nem em
 # bin\). Saída: rust-teste\dist\WacOS-Rust\bin com os mesmos nomes de arquivo do C++, pronta para o instalar-rust.ps1.
 #   powershell -File rust-teste\build-rust.ps1 [-SemRecursos] [-Debug]
 # Passos: 1) ícones e VERSIONINFO pelo mesmo tools\recursos.ps1 do C++, mas numa pasta própria (target\res), e o rc
@@ -7,35 +7,42 @@
 # -Unica (01/12/2026, o usuário decidiu publicar só o Rust): compila como a edição única (comum::edicao::UNICA:
 # Programs\WacOS, tarefa "WacOS", atualiza pelo GitHub), numa pasta de compilação à parte (target-unica, para não
 # misturar com o beta), saída em dist\WacOS-Unica\bin, sem o WacOSTroca. O tools\publicar.ps1 -SoRust empacota daqui.
-param([switch]$SemRecursos, [switch]$Debug, [switch]$Zip, [string]$Versao, [switch]$Unica)
+param([switch]$SemRecursos, [switch]$Debug, [switch]$Zip, [string]$Versao, [switch]$Unica,
+    [string]$BuildRoot, [string]$PackageDir, [string]$SdkRoot)
 $ErrorActionPreference = 'Stop'
 $aqui = $PSScriptRoot
 $repo = Split-Path $aqui -Parent
-$res = Join-Path $aqui 'target\res'
-$dist = Join-Path $aqui $(if ($Unica) { 'dist\WacOS-Unica' } else { 'dist\WacOS-Rust' })
-$tgt = Join-Path $aqui $(if ($Unica) { 'target-unica' } else { 'target' })
+$alvoBuild = if ($BuildRoot) { [IO.Path]::GetFullPath($BuildRoot) } else { $aqui }
+$res = Join-Path $alvoBuild $(if ($BuildRoot) { 'res' } else { 'target\res' })
+$dist = if ($PackageDir) { [IO.Path]::GetFullPath($PackageDir) } else { Join-Path $aqui $(if ($Unica) { 'dist\WacOS-Unica' } else { 'dist\WacOS-Rust' }) }
+$tgt = Join-Path $alvoBuild $(if ($Unica) { 'target-unica' } else { 'target' })
 $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # os caminhos do código (C:\Users\<conta>\...) ficam dentro dos .exe nas mensagens de pânico: trocados por um
 # genérico, o nome da conta do Windows não vai no pacote (o tools\empacotar.ps1 recusa o pacote se achar)
 # +crt-static: o runtime do Visual C++ (VCRUNTIME140.dll) vai dentro de cada .exe/.dll; num Windows recém-formatado,
 # sem o Visual C++ Redistributable, nem o instalador abria. (O UCRT, api-ms-win-crt-*, já vem no Windows 10/11.)
 $env:RUSTFLAGS = "--remap-path-prefix=$($env:USERPROFILE)=C:\Users\user -C target-feature=+crt-static"
-if ($Unica) { $env:WACOS_EDICAO_UNICA = '1'; $env:CARGO_TARGET_DIR = $tgt }
-else { Remove-Item Env:WACOS_EDICAO_UNICA -ErrorAction SilentlyContinue; Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
+if ($Unica) { $env:WACOS_EDICAO_UNICA = '1' } else { Remove-Item Env:WACOS_EDICAO_UNICA -ErrorAction SilentlyContinue }
+if ($BuildRoot -or $Unica) { $env:CARGO_TARGET_DIR = $tgt }
+else { Remove-Item Env:CARGO_TARGET_DIR -ErrorAction SilentlyContinue }
 
 if (-not $SemRecursos) {
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $repo 'tools\recursos.ps1') -Out $res | Out-Null
     # o rc.exe mais novo do Windows SDK
-    $rc = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\rc.exe" -ErrorAction SilentlyContinue |
+    $rcBase = if ($SdkRoot) { Join-Path ([IO.Path]::GetFullPath($SdkRoot)) 'bin' } else { "${env:ProgramFiles(x86)}\Windows Kits\10\bin" }
+    $rc = Get-ChildItem (Join-Path $rcBase '*\x64\rc.exe') -ErrorAction SilentlyContinue |
         Sort-Object { [version]($_.Directory.Parent.Name) } -ErrorAction SilentlyContinue | Select-Object -Last 1
-    if (-not $rc) { throw 'rc.exe do Windows SDK não encontrado (instale o Windows 10/11 SDK)' }
-    $inc = Join-Path (Split-Path (Split-Path (Split-Path $rc.FullName))) '..\Include'
+    if (-not $rc) { throw 'rc.exe do Windows SDK não encontrado (informe -SdkRoot com o SDK do Windows 10/11)' }
+    $inc = if ($SdkRoot) { Join-Path ([IO.Path]::GetFullPath($SdkRoot)) 'Include' } else { Join-Path (Split-Path (Split-Path (Split-Path $rc.FullName))) '..\Include' }
     $ver = $rc.Directory.Parent.Name
     $incs = @("$inc\$ver\um", "$inc\$ver\shared") | Where-Object { Test-Path $_ }
     Push-Location $res
     try {
         foreach ($f in Get-ChildItem *.rc) {
-            $rcArgs = @('/nologo') + ($incs | ForEach-Object { "/i`"$_`"" }) + @("/fo$($f.BaseName).res", $f.Name)
+            # Pass include arguments without embedding quote characters. PowerShell handles
+            # native argument quoting; literal quotes here make rc.exe treat the path as
+            # part of the include directory and fail to find SDK headers.
+            $rcArgs = @('/nologo') + ($incs | ForEach-Object { "/i$_" }) + @("/fo$($f.BaseName).res", $f.Name)
             & $rc.FullName @rcArgs | Out-Null
             if ($LASTEXITCODE) { throw "rc falhou em $($f.Name)" }
         }

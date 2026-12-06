@@ -587,3 +587,25 @@
 { L"Rotas", L"Routen" },
 { L"Relatar um Problema", L"Problem melden" },
 { L"Conta", L"Account" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Verwendet das auf diesem PC installierte Antigravity-CLI und das bereits angemeldete Google-Konto. Der Agent-Modus richtet sich nach den von ACP angebotenen Sitzungsoptionen." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity möchte diese Aktion ausführen:" },
+{ L"Permitir uma vez?", L"Einmal erlauben?" },
+{ L"Permissão do Antigravity", L"Antigravity-Berechtigung" },
+{ L"O Antigravity não respondeu", L"Antigravity hat nicht geantwortet" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity wurde ohne Textantwort beendet." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Antigravity CLI (agy) wurde auf diesem PC nicht gefunden." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP funktioniert nur im Assistenten-Chat." },
+{ L"Nível de pensamento", L"Denkstufe" },
+{ L"Baixo", L"Niedrig" },
+{ L"Médio", L"Mittel" },
+{ L"Alto", L"Hoch" },
+{ L"Muito alto", L"Sehr hoch" },
+{ L"Automático", L"Automatisch" },
+{ L"Aceitar edições", L"Änderungen annehmen" },
+{ L"Planejar", L"Planen" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Wenn Codex, Claude Code oder Antigravity ausgewählt ist, kann die KI Agent-Werkzeuge auf diesem PC verwenden. Antigravity beachtet die von ACP bereitgestellten Berechtigungen und Sitzungsmodi; Auto erscheint nur, wenn CLI und Konto es unterstützen. Aktiviere dies nur bei vertrauenswürdigen Anfragen: Der Agent handelt mit deinem Windows-Konto." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Werkzeugaufruf" },

@@ -798,3 +798,25 @@
 { L"Já existe um item com este nome neste local.", L"An item with this name already exists in this location." },
 { L"Deseja substituí-lo pelo que você está copiando?", L"Do you want to replace it with the one you’re copying?" },
 { L"Deseja substituí-lo pelo que você está movendo?", L"Do you want to replace it with the one you’re moving?" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Uses the Antigravity CLI installed on this PC and the Google account already signed in. Agent Mode follows the session options offered by ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity wants to run this action:" },
+{ L"Permitir uma vez?", L"Allow once?" },
+{ L"Permissão do Antigravity", L"Antigravity permission" },
+{ L"O Antigravity não respondeu", L"Antigravity did not respond" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity finished without a text response." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Antigravity CLI (agy) was not found on this PC." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP only works in the assistant conversation." },
+{ L"Nível de pensamento", L"Thinking level" },
+{ L"Baixo", L"Low" },
+{ L"Médio", L"Medium" },
+{ L"Alto", L"High" },
+{ L"Muito alto", L"Very high" },
+{ L"Automático", L"Automatic" },
+{ L"Aceitar edições", L"Accept edits" },
+{ L"Planejar", L"Plan" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"With Codex, Claude Code, or Antigravity selected, AI can use agent tools on this PC. Antigravity follows the permissions and session mode provided by ACP; Auto appears only when the CLI and account support it. Turn this on only if you trust the requests: it acts with your Windows account." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Tool call" },

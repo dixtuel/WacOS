@@ -657,3 +657,25 @@
 { L"Lessac (inglês, feminina)", L"Lessac (İngilizce, kadın)" },
 { L"Ryan (inglês, masculina)", L"Ryan (İngilizce, erkek)" },
 { L"Claude (espanhol, masculina)", L"Claude (İspanyolca, erkek)" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Bu bilgisayardaki Antigravity CLI'ı ve zaten giriş yapılmış Google hesabını kullanır. Ajan modu, ACP'nin sunduğu oturum seçeneklerine uyar." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity bu işlemi yapmak istiyor:" },
+{ L"Permitir uma vez?", L"Bir kez izin verilsin mi?" },
+{ L"Permissão do Antigravity", L"Antigravity izni" },
+{ L"O Antigravity não respondeu", L"Antigravity yanıt vermedi" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity metin yanıtı vermeden tamamlandı." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Bu bilgisayarda Antigravity CLI (agy) bulunamadı." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP yalnızca asistan sohbetinde çalışır." },
+{ L"Nível de pensamento", L"Düşünme düzeyi" },
+{ L"Baixo", L"Düşük" },
+{ L"Médio", L"Orta" },
+{ L"Alto", L"Yüksek" },
+{ L"Muito alto", L"Çok yüksek" },
+{ L"Automático", L"Otomatik" },
+{ L"Aceitar edições", L"Düzenlemeleri kabul et" },
+{ L"Planejar", L"Planla" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Codex, Claude Code veya Antigravity seçildiğinde yapay zekâ bu bilgisayarda ajan araçlarını kullanabilir. Antigravity, ACP'nin sunduğu izinlere ve oturum moduna uyar; Auto yalnızca CLI ve hesap destekliyorsa görünür. Windows hesabınızla işlem yaptığı için bu seçeneği yalnızca isteklere güveniyorsanız açın." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Araç çağrısı" },

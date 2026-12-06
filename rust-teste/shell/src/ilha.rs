@@ -58,6 +58,7 @@ const WM_IL_IA: u32 = WM_APP + 8;
 const WM_IL_PALAVRA: u32 = WM_APP + 9;
 const WM_IL_VOZ: u32 = WM_APP + 10;
 const WM_IL_IARESP: u32 = WM_APP + 11;
+const WM_IL_IADELTA: u32 = WM_APP + 12;
 const TM_IA: usize = 15;
 const TM_IAFIM: usize = 16;
 const TM_IAMUSICA: usize = 17;
@@ -344,6 +345,8 @@ enum HitId {
     ConvApaga,
     IaProvPill,
     IaModPill,
+    IaThinkPill,
+    IaModePill,
     IaMenu,
     VzLingua,
     VzLinguaItem,
@@ -1940,6 +1943,9 @@ fn start_frames() {
     st.frame_at = anim::now();
     ui::frame_clock(st.wnd, WM_IL_FRAME, true);
 }
+pub(crate) fn antigravity_modelos_atualizados() {
+    start_frames();
+}
 /// aberta: liga o relógio que espera o clique fora (uma vez só; o SetTimer repetido adiaria o disparo)
 fn fora_vigia() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -2128,6 +2134,7 @@ struct Ia {
     fase: IaFase,
     ouvido: String,
     resp: String,
+    atividade: String,
     feito: String,
     erro: bool,
     fim_marcado: bool,
@@ -2182,6 +2189,10 @@ struct IaFim {
     bruto: String,
     erro: bool,
     acoes: Vec<(String, String)>,
+}
+struct IaDelta {
+    texto: String,
+    atividade: Option<String>,
 }
 static IA_ST: Global<Option<Ia>> = Global::new(None);
 fn ia() -> &'static mut Ia {
@@ -2411,6 +2422,7 @@ fn ia_resposta(texto: String, erro: bool, falar: bool) {
     }
     let a = ia();
     a.fase = IaFase::Resposta;
+    a.atividade.clear();
     a.fase_at = anim::now();
     // as fontes (links) não aparecem na Ilha pequena nem são faladas (02/12/2026); no painel viram cartões
     let texto = fontes(&texto).0;
@@ -2479,10 +2491,16 @@ fn ia_sistema() -> String {
         quem,
         crate::assistente::COMANDOS
     );
-    // o modo agente (02/12/2026): com ele, o Claude Code/Codex faz o resto com as próprias ferramentas
-    let cli = matches!(shell::setting("siri_provedor", "0").as_str(), "11" | "12");
-    if cli && shell::setting("ilha_ia_agente", "0") == "1" {
-        t += " AGENT MODE IS ON: besides the @ commands above, you can do anything else the user asks on this PC yourself, with your own tools (run PowerShell or other commands, read and edit files, control apps and windows, for example close a Chrome tab or change a setting). Do it instead of saying you can't; keep the @ commands for the simple things they cover. Before anything destructive or hard to undo, ask first.";
+    // Agent Mode works with local CLI agents and ACP providers; don't infer capability from provider indexes.
+    let prov = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0);
+    let formato = comum::siri::PROVEDORES.get(prov).map(|p| p.fmt);
+    let agent_ai = matches!(formato, Some(comum::siri::Formato::Cli | comum::siri::Formato::Acp));
+    if agent_ai && shell::setting("ilha_ia_agente", "0") == "1" {
+        if formato == Some(comum::siri::Formato::Acp) {
+            t += " ANTIGRAVITY AGENT MODE IS ON. Use its ACP tools and the WacOS desktop MCP tools for supported work. WacOS connects its desktop tools only for Agent Mode ACP sessions; plain chat has no screen or input tools. For screen/app control, inspect windows/UI Automation first and capture only a single frame when needed. Prefer UI Automation over coordinate clicks. A click/type requires a fresh screenshot ticket and can be denied if focus changed, the user interacted, or the foreground window fills its monitor. Never keep capturing in a loop, force focus, or claim an action succeeded without the tool result. Never operate over a full-screen game or presentation. Use WacOS @ commands for local actions they cover: @music play/pause/next/previous, @open for apps, and @web for URLs. Never tell the user Agent Mode only works with Codex or Claude Code. Before anything destructive or hard to undo, ask first.";
+        } else {
+            t += " AGENT MODE IS ON: besides the @ commands above, you can do anything else the user asks on this PC yourself, with your own tools (run PowerShell or other commands, read and edit files, control apps and windows, for example close a Chrome tab or change a setting). Do it instead of saying you can't; keep the @ commands for the simple things they cover. Before anything destructive or hard to undo, ask first.";
+        }
     } else if shell::setting("ilha_ia_agente", "0") == "1" {
         // GitLab #5: o modo agente ligado com Groq/Gemini/... (só o Claude Code e o Codex têm ferramentas próprias); antes
         // o texto mandava ligar um modo que já estava ligado
@@ -2923,6 +2941,8 @@ fn ia_pergunta(q: String) {
     }
     let a = ia();
     a.fase = IaFase::Pensando;
+    a.resp.clear();
+    a.atividade.clear();
     a.fase_at = anim::now();
     a.ouvido = q.clone();
     a.num += 1;
@@ -4986,7 +5006,10 @@ unsafe fn draw_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) 
                 text(dc, br, &t, &f.title, linha, WHITE);
             }
         }
-        IaFase::Pensando => text(dc, br, &a.ouvido.clone(), &f.title, linha, WHITE),
+        IaFase::Pensando => {
+            let status = if a.atividade.is_empty() { a.ouvido.clone() } else { format!("{}: {}", tr("Working"), a.atividade) };
+            text(dc, br, &status, &f.title, linha, WHITE)
+        }
         _ => {
             if !a.feito.is_empty() {
                 text(dc, br, &a.feito.clone(), &f.title, linha, GREEN);
@@ -6989,7 +7012,7 @@ fn set_tab(t: usize) {
 fn click_hit(h: Hit, p: Ponto) {
     let st = s();
     // a lista de IA/modelo aberta fecha com qualquer outro clique
-    if !matches!(h.id, HitId::IaProvPill | HitId::IaModPill | HitId::IaMenu) {
+    if !matches!(h.id, HitId::IaProvPill | HitId::IaModPill | HitId::IaThinkPill | HitId::IaModePill | HitId::IaMenu) {
         px_ia_fecha_menu();
     }
     if !matches!(h.id, HitId::VzLingua | HitId::VzLinguaItem) {
@@ -7000,7 +7023,7 @@ fn click_hit(h: Hit, p: Ponto) {
         escrita_fim();
     }
     match h.id {
-        HitId::IaProvPill | HitId::IaModPill | HitId::IaMenu => px_ia_clique(h.id, h.arg),
+        HitId::IaProvPill | HitId::IaModPill | HitId::IaThinkPill | HitId::IaModePill | HitId::IaMenu => px_ia_clique(h.id, h.arg),
         HitId::VzLingua | HitId::VzLinguaItem | HitId::VzSo | HitId::VzImporta | HitId::VzPlay | HitId::VzApaga | HitId::VzAcao | HitId::VzLinha | HitId::VzBusca | HitId::VzLimpa => vz_clique(h.id, h.arg),
         HitId::ChatOuvir => px_ouvir(h.arg),
         HitId::TemaIlha => px_tema_escolhe(h.arg),
@@ -7489,6 +7512,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             log!("ilha: IA respondeu ({} letras, {} ações{})", fala.chars().count(), f.acoes.len(), if f.erro { ", erro" } else { "" });
             let falar = a.voz && !f.erro;
             ia_resposta(fala, f.erro, falar);
+            return LRESULT(0);
+        }
+        WM_IL_IADELTA => {
+            let delta = if l.0 != 0 { *Box::from_raw(l.0 as *mut IaDelta) } else { return LRESULT(0) };
+            let a = ia();
+            if wp.0 as i32 == a.num && a.fase == IaFase::Pensando {
+                a.resp = delta.texto;
+                if let Some(activity) = delta.atividade {
+                    a.atividade = activity;
+                }
+                update();
+                start_frames();
+            }
             return LRESULT(0);
         }
         WM_IL_BOTAO => {
@@ -8100,6 +8136,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
         _ => {}
     }
     DefWindowProcW(h, m, wp, l)
+}
+pub(crate) fn antigravity_stream_delta(num: i32, texto: String, atividade: Option<String>) {
+    let delta = Box::into_raw(Box::new(IaDelta { texto, atividade }));
+    if !post(WM_IL_IADELTA, num as usize, delta as isize) {
+        unsafe { drop(Box::from_raw(delta)); }
+    }
 }
 fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT, icons: bool) -> IDWriteTextFormat {
     let tf = if !icons && s().theme == Theme::Leopard {

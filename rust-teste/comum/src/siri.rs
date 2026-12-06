@@ -24,6 +24,7 @@ pub enum Formato {
     Anthropic,
     Ollama,
     Cli,
+    Acp,
 }
 pub struct Provedor {
     pub nome: &'static str,
@@ -37,11 +38,33 @@ pub struct Provedor {
     pub modelos: &'static [&'static str],
     pub site: &'static str,
 }
-const fn pv(nome: &'static str, fmt: Formato, host: &'static str, caminho: &'static str, caminho_modelos: &'static str, porta: u16, precisa_chave: bool, preferido: &'static str, modelos: &'static [&'static str], site: &'static str) -> Provedor {
-    Provedor { nome, fmt, host, caminho, caminho_modelos, porta, precisa_chave, preferido, modelos, site }
+const fn pv(
+    nome: &'static str,
+    fmt: Formato,
+    host: &'static str,
+    caminho: &'static str,
+    caminho_modelos: &'static str,
+    porta: u16,
+    precisa_chave: bool,
+    preferido: &'static str,
+    modelos: &'static [&'static str],
+    site: &'static str,
+) -> Provedor {
+    Provedor {
+        nome,
+        fmt,
+        host,
+        caminho,
+        caminho_modelos,
+        porta,
+        precisa_chave,
+        preferido,
+        modelos,
+        site,
+    }
 }
 /// os índices nunca mudam de lugar: só se acrescenta no fim (siri_provedor em ajustes.txt)
-pub static PROVEDORES: [Provedor; 13] = [
+pub static PROVEDORES: [Provedor; 14] = [
     pv("Desligada", Formato::Nada, "", "", "", 0, false, "", &[], ""),
     pv("Google Gemini", Formato::Gemini, "generativelanguage.googleapis.com", "/v1beta/models/{m}:generateContent", "/v1beta/models?pageSize=200", 443, true, "gemini-flash-latest", &["gemini-flash-latest", "gemini-3.8-flash", "gemini-flash-lite-latest", "gemini-pro-latest"], "aistudio.google.com"),
     pv("Groq", Formato::OpenAi, "api.groq.com", "/openai/v1/chat/completions", "/openai/v1/models", 443, true, "gpt-oss-120b", &["openai/gpt-oss-120b", "llama-3.3-70b-versatile"], "console.groq.com"),
@@ -56,6 +79,7 @@ pub static PROVEDORES: [Provedor; 13] = [
     // CLIs instalados no PC: usam a conta que já está entrada neles (sem chave aqui); a pergunta vai pela entrada padrão
     pv("Codex (local)", Formato::Cli, "", "codex exec --skip-git-repo-check --sandbox read-only --color never --output-last-message ultima.txt -", "", 0, false, "", &[], "developers.openai.com/codex"),
     pv("Claude Code (local)", Formato::Cli, "", "claude -p", "", 0, false, "", &[], "claude.com/claude-code"),
+    pv("Google Antigravity (local)", Formato::Acp, "", "agy acp", "", 0, false, "gemini-4-hydrogen-medium", &[], "antigravity.google/docs/cli/acp"),
 ];
 
 // ---- instruções personalizadas (issue #38): texto livre, linhas com # são comentários, até 8000 caracteres
@@ -64,7 +88,12 @@ pub fn arquivo_instrucoes() -> std::path::PathBuf {
 }
 pub fn instrucoes() -> String {
     let t = std::fs::read_to_string(arquivo_instrucoes()).unwrap_or_default();
-    let mut out: String = t.trim_start_matches('\u{FEFF}').lines().filter(|l| !l.starts_with('#')).collect::<Vec<_>>().join("\n");
+    let mut out: String = t
+        .trim_start_matches('\u{FEFF}')
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
     if out.chars().count() > 8000 {
         out = out.chars().take(8000).collect();
     }
@@ -80,7 +109,11 @@ pub fn com_instrucoes(sistema: &str) -> String {
 
 // ---- chave (DPAPI): uma por serviço; o Gemini (o primeiro) continua no siri-chave.bin
 pub fn arquivo_chave(prov: usize) -> std::path::PathBuf {
-    data_path(&if prov == 1 { "siri-chave.bin".to_string() } else { format!("siri-chave-{prov}.bin") })
+    data_path(&if prov == 1 {
+        "siri-chave.bin".to_string()
+    } else {
+        format!("siri-chave-{prov}.bin")
+    })
 }
 pub fn grava_chave(prov: usize, chave: &str) -> bool {
     let f = arquivo_chave(prov);
@@ -90,29 +123,64 @@ pub fn grava_chave(prov: usize, chave: &str) -> bool {
     }
     let w: Vec<u16> = chave.encode_utf16().collect();
     unsafe {
-        let inb = CRYPT_INTEGER_BLOB { cbData: (w.len() * 2) as u32, pbData: w.as_ptr() as *mut u8 };
+        let inb = CRYPT_INTEGER_BLOB {
+            cbData: (w.len() * 2) as u32,
+            pbData: w.as_ptr() as *mut u8,
+        };
         let mut out = CRYPT_INTEGER_BLOB::default();
-        if CryptProtectData(&inb, w!("WacOS Siri"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+        if CryptProtectData(
+            &inb,
+            w!("WacOS Siri"),
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+        .is_err()
+        {
             return false;
         }
-        let ok = std::fs::write(&f, std::slice::from_raw_parts(out.pbData, out.cbData as usize)).is_ok();
+        let ok = std::fs::write(
+            &f,
+            std::slice::from_raw_parts(out.pbData, out.cbData as usize),
+        )
+        .is_ok();
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
         let _ = LocalFree(HLOCAL(out.pbData as *mut c_void));
         ok
     }
 }
 pub fn le_chave(prov: usize) -> String {
-    let Ok(b) = std::fs::read(arquivo_chave(prov)) else { return String::new() };
+    let Ok(b) = std::fs::read(arquivo_chave(prov)) else {
+        return String::new();
+    };
     if b.is_empty() || b.len() >= 65536 {
         return String::new();
     }
     unsafe {
-        let inb = CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 };
+        let inb = CRYPT_INTEGER_BLOB {
+            cbData: b.len() as u32,
+            pbData: b.as_ptr() as *mut u8,
+        };
         let mut out = CRYPT_INTEGER_BLOB::default();
-        if CryptUnprotectData(&inb, None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+        if CryptUnprotectData(
+            &inb,
+            None,
+            None,
+            None,
+            None,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &mut out,
+        )
+        .is_err()
+        {
             return String::new();
         }
-        let s = String::from_utf16_lossy(std::slice::from_raw_parts(out.pbData as *const u16, out.cbData as usize / 2));
+        let s = String::from_utf16_lossy(std::slice::from_raw_parts(
+            out.pbData as *const u16,
+            out.cbData as usize / 2,
+        ));
         std::ptr::write_bytes(out.pbData, 0, out.cbData as usize);
         let _ = LocalFree(HLOCAL(out.pbData as *mut c_void));
         s
@@ -124,7 +192,14 @@ pub fn chave_mascarada(k: &str) -> String {
         return String::new();
     }
     let n = k.chars().count();
-    format!("••••{}", if n > 4 { k.chars().skip(n - 4).collect::<String>() } else { String::new() })
+    format!(
+        "••••{}",
+        if n > 4 {
+            k.chars().skip(n - 4).collect::<String>()
+        } else {
+            String::new()
+        }
+    )
 }
 
 // ---- JSON (o mínimo)
@@ -207,33 +282,88 @@ pub struct Resposta {
     pub falha: u32,
     pub corpo: String,
 }
-pub fn http(pv: &Provedor, metodo: &str, caminho: &str, cabecalhos: &str, corpo: &[u8], espera_ms: i32) -> Resposta {
+pub fn http(
+    pv: &Provedor,
+    metodo: &str,
+    caminho: &str,
+    cabecalhos: &str,
+    corpo: &[u8],
+    espera_ms: i32,
+) -> Resposta {
     let mut r = Resposta::default();
     unsafe {
-        let s = WinHttpOpen(w!("WacOS-Siri/1.0"), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+        let s = WinHttpOpen(
+            w!("WacOS-Siri/1.0"),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+        );
         let hz = wz(pv.host);
-        let c = if s.is_null() { std::ptr::null_mut() } else { WinHttpConnect(s, pc(&hz), pv.porta, 0) };
+        let c = if s.is_null() {
+            std::ptr::null_mut()
+        } else {
+            WinHttpConnect(s, pc(&hz), pv.porta, 0)
+        };
         let (mz, cz) = (wz(metodo), wz(caminho));
-        let q = if c.is_null() { std::ptr::null_mut() } else { WinHttpOpenRequest(c, pc(&mz), pc(&cz), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), if pv.porta == 443 { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) }) };
+        let q = if c.is_null() {
+            std::ptr::null_mut()
+        } else {
+            WinHttpOpenRequest(
+                c,
+                pc(&mz),
+                pc(&cz),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null(),
+                if pv.porta == 443 {
+                    WINHTTP_FLAG_SECURE
+                } else {
+                    WINHTTP_OPEN_REQUEST_FLAGS(0)
+                },
+            )
+        };
         if !s.is_null() {
             let _ = WinHttpSetTimeouts(s, 10000, 10000, 15000, espera_ms);
         }
         let cab: Vec<u16> = cabecalhos.encode_utf16().collect();
         let ok = !q.is_null()
-            && WinHttpSendRequest(q, if cab.is_empty() { None } else { Some(&cab) }, if corpo.is_empty() { None } else { Some(corpo.as_ptr() as *const c_void) }, corpo.len() as u32, corpo.len() as u32, 0).is_ok()
+            && WinHttpSendRequest(
+                q,
+                if cab.is_empty() { None } else { Some(&cab) },
+                if corpo.is_empty() {
+                    None
+                } else {
+                    Some(corpo.as_ptr() as *const c_void)
+                },
+                corpo.len() as u32,
+                corpo.len() as u32,
+                0,
+            )
+            .is_ok()
             && WinHttpReceiveResponse(q, std::ptr::null_mut()).is_ok();
         if ok {
             let mut sz = 4u32;
-            let _ = WinHttpQueryHeaders(q, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut r.status as *mut _ as *mut c_void), &mut sz, std::ptr::null_mut());
+            let _ = WinHttpQueryHeaders(
+                q,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut r.status as *mut _ as *mut c_void),
+                &mut sz,
+                std::ptr::null_mut(),
+            );
             let mut bytes = Vec::new();
             loop {
                 let mut n = 0u32;
-                if WinHttpQueryDataAvailable(q, &mut n).is_err() || n == 0 || bytes.len() >= 8 << 20 {
+                if WinHttpQueryDataAvailable(q, &mut n).is_err() || n == 0 || bytes.len() >= 8 << 20
+                {
                     break;
                 }
                 let mut b = vec![0u8; n as usize];
                 let mut lido = 0u32;
-                if WinHttpReadData(q, b.as_mut_ptr() as *mut c_void, n, &mut lido).is_err() || lido == 0 {
+                if WinHttpReadData(q, b.as_mut_ptr() as *mut c_void, n, &mut lido).is_err()
+                    || lido == 0
+                {
                     break;
                 }
                 bytes.extend_from_slice(&b[..lido as usize]);
@@ -258,14 +388,20 @@ pub fn cabecalhos(pv: &Provedor, chave: &str) -> String {
     }
     match pv.fmt {
         Formato::Gemini => h += &format!("x-goog-api-key: {chave}\r\n"),
-        Formato::Anthropic => h += &format!("x-api-key: {chave}\r\nanthropic-version: 2023-06-01\r\n"),
+        Formato::Anthropic => {
+            h += &format!("x-api-key: {chave}\r\nanthropic-version: 2023-06-01\r\n")
+        }
         _ => h += &format!("Authorization: Bearer {chave}\r\n"),
     }
     h
 }
 /// a mensagem de erro que o serviço mandou ({"error":{"message":...}} ou {"error":"..."})
 pub fn erro_do_servico(corpo: &str) -> String {
-    corpo.find("\"error\"").and_then(|e| jle(corpo, "message", e).or_else(|| jle(corpo, "error", e))).map(|x| x.0).unwrap_or_default()
+    corpo
+        .find("\"error\"")
+        .and_then(|e| jle(corpo, "message", e).or_else(|| jle(corpo, "error", e)))
+        .map(|x| x.0)
+        .unwrap_or_default()
 }
 fn apaga(s: &mut String) {
     unsafe {
@@ -277,11 +413,17 @@ fn apaga(s: &mut String) {
 // ---- lista de modelos: os de conversa que o serviço tem agora (vazio + erro: não deu)
 pub fn lista_modelos(p: usize, erro: &mut String) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    let Some(pv) = PROVEDORES.get(p).filter(|_| p > 0) else { return out };
+    let Some(pv) = PROVEDORES.get(p).filter(|_| p > 0) else {
+        return out;
+    };
     if pv.caminho_modelos.is_empty() {
         return out;
     }
-    let mut chave = if pv.precisa_chave { le_chave(p) } else { String::new() };
+    let mut chave = if pv.precisa_chave {
+        le_chave(p)
+    } else {
+        String::new()
+    };
     if pv.precisa_chave && chave.is_empty() {
         *erro = "sem chave".into();
         return out;
@@ -301,13 +443,41 @@ pub fn lista_modelos(p: usize, erro: &mut String) -> Vec<String> {
         }
         return out;
     }
-    let campo = if matches!(pv.fmt, Formato::Gemini | Formato::Ollama) { "name" } else { "id" };
-    let fora_palavras = ["embed", "whisper", "tts", "dall-e", "image", "audio", "realtime", "moderation", "transcribe", "search", "aqa", "imagen", "veo", "guard", "vision-", "computer-use", "native-audio", "live", "robotics", "banana", "customtools"];
+    let campo = if matches!(pv.fmt, Formato::Gemini | Formato::Ollama) {
+        "name"
+    } else {
+        "id"
+    };
+    let fora_palavras = [
+        "embed",
+        "whisper",
+        "tts",
+        "dall-e",
+        "image",
+        "audio",
+        "realtime",
+        "moderation",
+        "transcribe",
+        "search",
+        "aqa",
+        "imagen",
+        "veo",
+        "guard",
+        "vision-",
+        "computer-use",
+        "native-audio",
+        "live",
+        "robotics",
+        "banana",
+        "customtools",
+    ];
     let mut at = 0;
     while let Some((mut v, fim)) = jle(&r.corpo, campo, at) {
         at = fim + 1;
         if pv.fmt == Formato::Gemini {
-            let Some(x) = v.strip_prefix("models/") else { continue }; // o "name" de outras coisas
+            let Some(x) = v.strip_prefix("models/") else {
+                continue;
+            }; // o "name" de outras coisas
             v = x.to_string();
         }
         let l = v.to_lowercase();
@@ -331,7 +501,11 @@ pub fn lista_modelos(p: usize, erro: &mut String) -> Vec<String> {
         let i = out.iter().position(|m| m == pv.preferido).or_else(|| {
             out.iter().position(|m| {
                 let l = m.to_lowercase();
-                l.contains(pv.preferido) && !l.contains("lite") && !l.contains("preview") && !l.contains("exp") && !l.contains("thinking")
+                l.contains(pv.preferido)
+                    && !l.contains("lite")
+                    && !l.contains("preview")
+                    && !l.contains("exp")
+                    && !l.contains("thinking")
             })
         });
         if let Some(i) = i {
@@ -346,17 +520,45 @@ pub fn lista_modelos(p: usize, erro: &mut String) -> Vec<String> {
 /// quanto um app de linha de comando pode demorar, em segundos (o modo agente da Ilha sobe para 10 min)
 pub static LIMITE_CLI: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(180);
 /// (saída, código, passou do tempo)
-pub fn roda_cli(comando: &str, pergunta: &str, cancelado: Option<&dyn Fn() -> bool>) -> (String, u32, bool) {
+pub fn roda_cli(
+    comando: &str,
+    pergunta: &str,
+    cancelado: Option<&dyn Fn() -> bool>,
+) -> (String, u32, bool) {
+    let dir = std::env::temp_dir().join("WacOS-Siri");
+    roda_cli_em(comando, pergunta, cancelado, &dir)
+}
+/// Run a local CLI with an explicit per-conversation working directory.
+pub fn roda_cli_em(
+    comando: &str,
+    pergunta: &str,
+    cancelado: Option<&dyn Fn() -> bool>,
+    dir: &std::path::Path,
+) -> (String, u32, bool) {
     let (mut codigo, mut tempo) = (0u32, false);
     unsafe {
         let job = CreateJobObjectW(None, PCWSTR::null()).unwrap_or_default();
         if !job.is_invalid() {
             let mut li = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             li.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-            let _ = SetInformationJobObject(job, JobObjectExtendedLimitInformation, &li as *const _ as *const c_void, std::mem::size_of_val(&li) as u32);
+            let _ = SetInformationJobObject(
+                job,
+                JobObjectExtendedLimitInformation,
+                &li as *const _ as *const c_void,
+                std::mem::size_of_val(&li) as u32,
+            );
         }
-        let sa = SECURITY_ATTRIBUTES { nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32, lpSecurityDescriptor: std::ptr::null_mut(), bInheritHandle: TRUE };
-        let (mut in_r, mut in_w, mut out_r, mut out_w) = (HANDLE::default(), HANDLE::default(), HANDLE::default(), HANDLE::default());
+        let sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: std::ptr::null_mut(),
+            bInheritHandle: TRUE,
+        };
+        let (mut in_r, mut in_w, mut out_r, mut out_w) = (
+            HANDLE::default(),
+            HANDLE::default(),
+            HANDLE::default(),
+            HANDLE::default(),
+        );
         let fecha = |hs: &[HANDLE]| {
             for h in hs {
                 if !h.is_invalid() {
@@ -364,21 +566,51 @@ pub fn roda_cli(comando: &str, pergunta: &str, cancelado: Option<&dyn Fn() -> bo
                 }
             }
         };
-        if CreatePipe(&mut in_r, &mut in_w, Some(&sa), 0).is_err() || CreatePipe(&mut out_r, &mut out_w, Some(&sa), 0).is_err() {
+        if CreatePipe(&mut in_r, &mut in_w, Some(&sa), 0).is_err()
+            || CreatePipe(&mut out_r, &mut out_w, Some(&sa), 0).is_err()
+        {
             fecha(&[in_r, in_w, out_r, out_w, job]);
             return (String::new(), 1, false);
         }
         let _ = SetHandleInformation(in_w, 1, HANDLE_FLAGS(0));
         let _ = SetHandleInformation(out_r, 1, HANDLE_FLAGS(0));
-        let dir = std::env::temp_dir().join("WacOS-Siri");
         let _ = std::fs::create_dir_all(&dir);
         let mut cmd = wz(&format!("cmd.exe /d /c {comando}"));
-        let nul = CreateFileW(w!("NUL"), GENERIC_WRITE.0, FILE_SHARE_WRITE, Some(&sa), OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None).unwrap_or_default();
-        let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW, wShowWindow: 0, hStdInput: in_r, hStdOutput: out_w, hStdError: nul, ..Default::default() };
+        let nul = CreateFileW(
+            w!("NUL"),
+            GENERIC_WRITE.0,
+            FILE_SHARE_WRITE,
+            Some(&sa),
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+        .unwrap_or_default();
+        let si = STARTUPINFOW {
+            cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+            dwFlags: STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW,
+            wShowWindow: 0,
+            hStdInput: in_r,
+            hStdOutput: out_w,
+            hStdError: nul,
+            ..Default::default()
+        };
         let mut pi = PROCESS_INFORMATION::default();
         let dz = wz(&dir.to_string_lossy());
         // suspenso até entrar no job (o cmd não abre o node antes disso)
-        let ok = CreateProcessW(None, PWSTR(cmd.as_mut_ptr()), None, None, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, None, pc(&dz), &si, &mut pi).is_ok();
+        let ok = CreateProcessW(
+            None,
+            PWSTR(cmd.as_mut_ptr()),
+            None,
+            None,
+            TRUE,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED,
+            None,
+            pc(&dz),
+            &si,
+            &mut pi,
+        )
+        .is_ok();
         if !ok {
             codigo = GetLastError().0;
         }
@@ -396,7 +628,8 @@ pub fn roda_cli(comando: &str, pergunta: &str, cancelado: Option<&dyn Fn() -> bo
         let _ = CloseHandle(in_w); // fim da entrada: o CLI começa
         let mut saida = Vec::new();
         let mut b = [0u8; 4096];
-        let ate = std::time::Instant::now() + std::time::Duration::from_secs(LIMITE_CLI.load(std::sync::atomic::Ordering::Relaxed));
+        let ate = std::time::Instant::now()
+            + std::time::Duration::from_secs(LIMITE_CLI.load(std::sync::atomic::Ordering::Relaxed));
         loop {
             let mut disp = 0u32;
             if PeekNamedPipe(out_r, None, 0, None, Some(&mut disp), None).is_err() {
@@ -413,7 +646,11 @@ pub fn roda_cli(comando: &str, pergunta: &str, cancelado: Option<&dyn Fn() -> bo
             if WaitForSingleObject(pi.hProcess, 50) == WAIT_OBJECT_0 {
                 loop {
                     let mut lido = 0u32;
-                    if PeekNamedPipe(out_r, None, 0, None, Some(&mut disp), None).is_err() || disp == 0 || ReadFile(out_r, Some(&mut b), Some(&mut lido), None).is_err() || lido == 0 {
+                    if PeekNamedPipe(out_r, None, 0, None, Some(&mut disp), None).is_err()
+                        || disp == 0
+                        || ReadFile(out_r, Some(&mut b), Some(&mut lido), None).is_err()
+                        || lido == 0
+                    {
                         break;
                     }
                     saida.extend_from_slice(&b[..lido as usize]);
@@ -457,10 +694,20 @@ pub fn gera(p: usize, mut modelo: String, sistema: &str, pedido: &str) -> Gerado
         g.erro = 1;
         return g;
     };
+    if pv.fmt == Formato::Acp {
+        g.erro = 5;
+        g.msg =
+            crate::idioma::tr("O Google Antigravity ACP só funciona na conversa do assistente.");
+        return g;
+    }
     if pv.fmt == Formato::Cli {
         let ultima = std::env::temp_dir().join("WacOS-Siri").join("ultima.txt");
         let _ = std::fs::remove_file(&ultima);
-        let (mut r, codigo, tempo) = roda_cli(pv.caminho, &format!("{sistema}\n\nDo not run commands or edit files.\n\n{pedido}"), None);
+        let (mut r, codigo, tempo) = roda_cli(
+            pv.caminho,
+            &format!("{sistema}\n\nDo not run commands or edit files.\n\n{pedido}"),
+            None,
+        );
         if let Ok(b) = std::fs::read(&ultima) {
             // o Codex grava só a última mensagem num arquivo
             if b.len() < 1 << 20 {
@@ -476,7 +723,11 @@ pub fn gera(p: usize, mut modelo: String, sistema: &str, pedido: &str) -> Gerado
         g.texto = r;
         return g;
     }
-    let mut chave = if pv.precisa_chave { le_chave(p) } else { String::new() };
+    let mut chave = if pv.precisa_chave {
+        le_chave(p)
+    } else {
+        String::new()
+    };
     if pv.precisa_chave && chave.is_empty() {
         g.erro = 2;
         return g;
@@ -514,7 +765,11 @@ pub fn gera(p: usize, mut modelo: String, sistema: &str, pedido: &str) -> Gerado
             continue;
         }
         let m = erro_do_servico(&r.corpo).to_lowercase();
-        let trocar = (r.status == 429 && m.contains("quota")) || ((r.status == 400 || r.status == 404) && ["not found", "no longer", "does not exist", "model"].iter().any(|w| m.contains(w)));
+        let trocar = (r.status == 429 && m.contains("quota"))
+            || ((r.status == 400 || r.status == 404)
+                && ["not found", "no longer", "does not exist", "model"]
+                    .iter()
+                    .any(|w| m.contains(w)));
         if !trocar {
             break;
         }
@@ -536,7 +791,11 @@ pub fn gera(p: usize, mut modelo: String, sistema: &str, pedido: &str) -> Gerado
             Formato::Anthropic => ("text", "\"content\""),
             _ => ("content", "\"message\""),
         };
-        if let Some((t, _)) = r.corpo.find(ancora.1).and_then(|de| jle(&r.corpo, ancora.0, de)) {
+        if let Some((t, _)) = r
+            .corpo
+            .find(ancora.1)
+            .and_then(|de| jle(&r.corpo, ancora.0, de))
+        {
             if !t.is_empty() {
                 g.texto = t;
                 return g;
@@ -544,7 +803,11 @@ pub fn gera(p: usize, mut modelo: String, sistema: &str, pedido: &str) -> Gerado
         }
     }
     g.erro = 4;
-    g.msg = erro_do_servico(&r.corpo).lines().next().unwrap_or("").to_string();
+    g.msg = erro_do_servico(&r.corpo)
+        .lines()
+        .next()
+        .unwrap_or("")
+        .to_string();
     if g.msg.chars().count() > 240 {
         g.msg = g.msg.chars().take(237).collect::<String>() + "...";
     }

@@ -587,3 +587,25 @@
 { L"Rotas", L"Trasy" },
 { L"Relatar um Problema", L"Zgłoś problem" },
 { L"Conta", L"Konto" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Używa Antigravity CLI zainstalowanego na tym komputerze i już zalogowanego konta Google. Tryb agenta korzysta z opcji sesji udostępnianych przez ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity chce wykonać tę czynność:" },
+{ L"Permitir uma vez?", L"Zezwolić raz?" },
+{ L"Permissão do Antigravity", L"Uprawnienia Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity nie odpowiedział" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity zakończył działanie bez odpowiedzi tekstowej." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Nie znaleziono Antigravity CLI (agy) na tym komputerze." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP działa tylko w rozmowie asystenta." },
+{ L"Nível de pensamento", L"Poziom rozumowania" },
+{ L"Baixo", L"Niski" },
+{ L"Médio", L"Średni" },
+{ L"Alto", L"Wysoki" },
+{ L"Muito alto", L"Bardzo wysoki" },
+{ L"Automático", L"Automatycznie" },
+{ L"Aceitar edições", L"Zezwól na edycje" },
+{ L"Planejar", L"Planuj" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Po wybraniu Codex, Claude Code lub Antigravity AI może używać narzędzi agenta na tym komputerze. Antigravity przestrzega uprawnień i trybu sesji przekazanych przez ACP; Auto pojawia się tylko wtedy, gdy obsługują go CLI i konto. Włącz tę opcję tylko dla zaufanych próśb: agent działa na koncie Windows." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Wywołanie narzędzia" },

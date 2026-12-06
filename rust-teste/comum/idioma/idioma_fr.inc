@@ -587,3 +587,25 @@
 { L"Rotas", L"Itinéraires" },
 { L"Relatar um Problema", L"Signaler un problème" },
 { L"Conta", L"Compte" },
+
+// Antigravity ACP localization
+{ L"Usa o Antigravity CLI instalado neste PC e a conta Google já conectada. O Modo agente respeita as opções oferecidas pelo ACP.", L"Utilise le CLI Antigravity installé sur ce PC et le compte Google déjà connecté. Le mode Agent respecte les options de session proposées par ACP." },
+{ L"O Antigravity quer executar esta ação:", L"Antigravity veut exécuter cette action :" },
+{ L"Permitir uma vez?", L"Autoriser une fois ?" },
+{ L"Permissão do Antigravity", L"Autorisation Antigravity" },
+{ L"O Antigravity não respondeu", L"Antigravity n’a pas répondu" },
+{ L"O Antigravity terminou sem uma resposta de texto.", L"Antigravity s’est terminé sans réponse textuelle." },
+{ L"Antigravity CLI (agy) não foi encontrado neste PC.", L"Le CLI Antigravity (agy) est introuvable sur ce PC." },
+{ L"O Google Antigravity ACP só funciona na conversa do assistente.", L"Google Antigravity ACP ne fonctionne que dans la conversation de l’assistant." },
+{ L"Nível de pensamento", L"Niveau de réflexion" },
+{ L"Baixo", L"Faible" },
+{ L"Médio", L"Moyen" },
+{ L"Alto", L"Élevé" },
+{ L"Muito alto", L"Très élevé" },
+{ L"Automático", L"Automatique" },
+{ L"Aceitar edições", L"Accepter les modifications" },
+{ L"Planejar", L"Planifier" },
+{ L"Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows.", L"Avec Codex, Claude Code ou Antigravity sélectionné, l’IA peut utiliser les outils de l’agent sur ce PC. Antigravity respecte les autorisations et le mode de session fournis par ACP ; Auto apparaît seulement si le CLI et le compte le prennent en charge. Activez cette option uniquement si vous faites confiance aux demandes : l’agent agit avec votre compte Windows." },
+
+// Antigravity tool dialog
+{ L"Araç çağrısı", L"Appel d’outil" },
