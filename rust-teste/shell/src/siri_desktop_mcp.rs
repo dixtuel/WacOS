@@ -180,7 +180,8 @@ fn write_json(out: &mut impl Write, v: Value) -> std::io::Result<()> {
 
 fn tool_defs() -> Vec<Value> {
     vec![
-        json!({"name":"wacos_windows_list","description":"List visible Windows windows. Read-only; does not focus or activate anything.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"wacos_windows_list","description":"List visible Windows windows, including minimized windows. Read-only; does not focus or activate anything.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
+        json!({"name":"wacos_window_activate","description":"Bring one uniquely matched visible application window to the foreground, restoring it if minimized. Call wacos_windows_list first and pass its exact title and pid when available. Refuses to switch away from a full-screen window and reports if Windows blocks foreground activation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"pid":{"type":"integer"}},"required":["title"],"additionalProperties":false}}),
         json!({"name":"wacos_screen_capture","description":"Capture one still frame of the current monitor on demand. Does not focus windows or inject input. Returns a one-use snapshot id for a subsequent guarded action.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_ui_inspect","description":"Read the current foreground window's UI Automation controls. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_ui_invoke","description":"Invoke one uniquely identified UI Automation control in the same foreground window observed by the latest screenshot. Use automation_id when available; otherwise use the exact accessible name. Refuses fullscreen windows and stale snapshots.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"automation_id":{"type":"string"},"name":{"type":"string"}},"required":["snapshot_id"],"additionalProperties":false}}),
@@ -200,6 +201,7 @@ fn err(s: impl Into<String>) -> Value {
 fn call_tool(name: &str, a: &Value) -> Value {
     match name {
         "wacos_windows_list" => windows_list(),
+        "wacos_window_activate" => window_activate(a),
         "wacos_screen_capture" => screen_capture(),
         "wacos_ui_inspect" => ui_inspect(),
         "wacos_ui_invoke" => ui_invoke(a),
@@ -227,19 +229,97 @@ fn windows_list() -> Value {
         let mut h = GetTopWindow(None).unwrap_or_default();
         while !h.0.is_null() && out.len() < 100 {
             let next = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
-            if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+            let minimized = IsIconic(h).as_bool();
+            if IsWindowVisible(h).as_bool() {
                 let title = window_title(h);
                 let mut r = RECT::default();
                 let _ = GetWindowRect(h, &mut r);
-                if !title.trim().is_empty() && r.right > r.left && r.bottom > r.top {
+                if !title.trim().is_empty() && (minimized || (r.right > r.left && r.bottom > r.top))
+                {
                     let mut pid = 0;
                     GetWindowThreadProcessId(h, Some(&mut pid));
-                    out.push(json!({"title":title,"class":window_class(h),"pid":pid,"rect":{"left":r.left,"top":r.top,"right":r.right,"bottom":r.bottom},"foreground":h==GetForegroundWindow()}));
+                    out.push(json!({"title":title,"class":window_class(h),"pid":pid,"minimized":minimized,"rect":{"left":r.left,"top":r.top,"right":r.right,"bottom":r.bottom},"foreground":h==GetForegroundWindow()}));
                 }
             }
             h = next;
         }
         json!({"content":[{"type":"text","text":serde_json::to_string_pretty(&out).unwrap_or_default()}]})
+    }
+}
+
+fn window_activate(a: &Value) -> Value {
+    let Some(query) = a.get("title").and_then(Value::as_str).map(str::trim) else {
+        return err("Provide the exact window title from wacos_windows_list.");
+    };
+    if query.is_empty() || query.chars().count() > 256 {
+        return err("Window title must contain between 1 and 256 characters.");
+    }
+    let pid = match a.get("pid") {
+        Some(value) => match value.as_u64().and_then(|v| u32::try_from(v).ok()) {
+            Some(pid) => Some(pid),
+            None => return err("pid must be a positive Windows process ID."),
+        },
+        None => None,
+    };
+    let query = query.to_lowercase();
+    unsafe {
+        let foreground = GetForegroundWindow();
+        let Some(monitor) = monitor_rect(foreground) else {
+            return err("Could not determine the current foreground monitor.");
+        };
+        if fullscreen_foreground(foreground, monitor) {
+            return err(
+                "Window switching is paused while a full-screen app is active, to avoid interrupting a game or presentation.",
+            );
+        }
+
+        let mut matches = Vec::new();
+        let mut h = GetTopWindow(None).unwrap_or_default();
+        while !h.0.is_null() && matches.len() < 100 {
+            let next = GetWindow(h, GW_HWNDNEXT).unwrap_or_default();
+            if IsWindowVisible(h).as_bool() {
+                let title = window_title(h);
+                let mut window_pid = 0;
+                GetWindowThreadProcessId(h, Some(&mut window_pid));
+                if !title.trim().is_empty()
+                    && title.eq_ignore_ascii_case(&query)
+                    && pid.is_none_or(|wanted| wanted == window_pid)
+                {
+                    matches.push((h, title, window_pid));
+                }
+            }
+            h = next;
+        }
+        if matches.is_empty() {
+            return err("No visible window matched that title and pid.");
+        }
+        if matches.len() > 1 {
+            let candidates = matches
+                .iter()
+                .map(|(_, title, pid)| json!({"title":title,"pid":pid}))
+                .collect::<Vec<_>>();
+            return err(format!(
+                "More than one window matched. Choose one by its exact title and pid: {}",
+                serde_json::to_string(&candidates).unwrap_or_default()
+            ));
+        }
+        let (target, title, pid) = matches.pop().unwrap();
+        if target == foreground {
+            return text_result(format!("'{title}' is already in the foreground."));
+        }
+        if IsIconic(target).as_bool() {
+            let _ = ShowWindow(target, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(target);
+        let _ = SetForegroundWindow(target);
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        if GetForegroundWindow() == target {
+            text_result(format!("Brought '{title}' (pid {pid}) to the foreground."))
+        } else {
+            err(format!(
+                "Windows did not allow '{title}' to take focus. The window was not clicked or typed into."
+            ))
+        }
     }
 }
 
