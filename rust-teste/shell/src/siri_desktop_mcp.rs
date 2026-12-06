@@ -185,7 +185,7 @@ fn tool_defs() -> Vec<Value> {
         json!({"name":"wacos_screen_capture","description":"Capture one still frame of the current monitor on demand. Does not focus windows or inject input. Returns a one-use snapshot id for a subsequent guarded action.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_ui_inspect","description":"Read the current foreground window's UI Automation controls. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_ui_invoke","description":"Invoke one uniquely identified UI Automation control in the same foreground window observed by the latest screenshot. Use automation_id when available; otherwise use the exact accessible name. Refuses fullscreen windows and stale snapshots.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"automation_id":{"type":"string"},"name":{"type":"string"}},"required":["snapshot_id"],"additionalProperties":false}}),
-        json!({"name":"wacos_screen_click","description":"Click at screenshot-local pixel coordinates. Requires a fresh snapshot; refuses fullscreen windows, focus changes, or any intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"}},"required":["snapshot_id","x","y"],"additionalProperties":false}}),
+        json!({"name":"wacos_screen_click","description":"Click at screenshot-local pixel coordinates. Use button=right for a context click and click_count=2 for a double-click. Defaults to one left click. Requires a fresh snapshot; refuses fullscreen windows, focus changes, or any intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right"]},"click_count":{"type":"integer","minimum":1,"maximum":2}},"required":["snapshot_id","x","y"],"additionalProperties":false}}),
         json!({"name":"wacos_type_text","description":"Type up to 500 characters into the currently focused control. Requires a fresh snapshot and refuses fullscreen windows, focus changes, or intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"text":{"type":"string"}},"required":["snapshot_id","text"],"additionalProperties":false}}),
     ]
 }
@@ -560,6 +560,19 @@ fn screen_click(a: &Value) -> Value {
         Ok(t) => t,
         Err(e) => return err(e),
     };
+    let right = match a.get("button") {
+        None => false,
+        Some(Value::String(s)) if s == "left" => false,
+        Some(Value::String(s)) if s == "right" => true,
+        _ => return err("button must be 'left' or 'right'."),
+    };
+    let click_count = match a.get("click_count") {
+        None => 1,
+        Some(v) => match v.as_u64().filter(|n| (1..=2).contains(n)) {
+            Some(n) => n as usize,
+            None => return err("click_count must be 1 or 2."),
+        },
+    };
     let (Some(x), Some(y)) = (
         a.get("x").and_then(Value::as_i64),
         a.get("y").and_then(Value::as_i64),
@@ -599,7 +612,13 @@ fn screen_click(a: &Value) -> Value {
         let py = ticket.area.top + sy;
         let ax = (((px - vx) as i64 * 65535) / (vw - 1) as i64).clamp(0, 65535) as i32;
         let ay = (((py - vy) as i64 * 65535) / (vh - 1) as i64).clamp(0, 65535) as i32;
-        let down = INPUT {
+        let (down_flag, up_flag) = if right {
+            (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+        } else {
+            (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+        };
+        let mut inputs = Vec::with_capacity(1 + click_count * 2);
+        inputs.push(INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
@@ -607,28 +626,41 @@ fn screen_click(a: &Value) -> Value {
                     dy: ay,
                     dwFlags: MOUSEEVENTF_MOVE
                         | MOUSEEVENTF_ABSOLUTE
-                        | MOUSEEVENTF_VIRTUALDESK
-                        | MOUSEEVENTF_LEFTDOWN,
+                        | MOUSEEVENTF_VIRTUALDESK,
                     ..Default::default()
                 },
             },
-        };
-        let up = INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: ax,
-                    dy: ay,
-                    dwFlags: MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | MOUSEEVENTF_LEFTUP,
-                    ..Default::default()
+        });
+        for _ in 0..click_count {
+            inputs.push(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: ax,
+                        dy: ay,
+                        dwFlags: MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | down_flag,
+                        ..Default::default()
+                    },
                 },
-            },
-        };
-        let n = SendInput(&[down, up], std::mem::size_of::<INPUT>() as i32);
-        if n == 2 {
-            text_result("Click sent to the still-foreground window.")
+            });
+            inputs.push(INPUT {
+                r#type: INPUT_MOUSE,
+                Anonymous: INPUT_0 {
+                    mi: MOUSEINPUT {
+                        dx: ax,
+                        dy: ay,
+                        dwFlags: MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | up_flag,
+                        ..Default::default()
+                    },
+                },
+            });
+        }
+        let n = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
+        if n as usize == inputs.len() {
+            let button = if right { "right" } else { "left" };
+            text_result(format!("Sent {click_count} {button} click(s) to the still-foreground window."))
         } else {
-            err("Windows did not accept the click input.")
+            err("Windows did not accept the full click sequence.")
         }
     }
 }
