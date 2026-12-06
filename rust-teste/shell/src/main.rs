@@ -66,6 +66,7 @@ mod cantos;
 mod central;
 mod composicao;
 mod leve;
+mod neve; // a neve da barra de menus e do Dock (neve=1)
 mod limites;
 mod liquid;
 mod revelar;

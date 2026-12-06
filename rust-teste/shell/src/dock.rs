@@ -205,6 +205,8 @@ const WM_DOCKSTACK: u32 = WM_APP + 43;
 const TIMER_HIDECHECK: usize = 7101;
 /// confere se o ponteiro ainda está no Dock enquanto ele acha que está (a ampliação não fica presa)
 const TIMER_SAIDA: usize = 7103;
+/// o monte de neve voltando a crescer (neve=1)
+const TIMER_NEVE: usize = 7104;
 
 struct D {
     tile: f32,
@@ -1326,9 +1328,26 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
             }
         }
     }
-    // o App pode ser novo (fechou e abriu de novo): ensure_icon antes acerta o a.mac (issue #8)
-    if a.icon.is_empty() {
-        apps::ensure_icon(a, (d().large * sc()).min(256.0).round() as i32);
+    // o App pode ser novo (fechou e abriu de novo): ensure_icon antes acerta o a.mac (issue #8). Também quando o ícone
+    // guardado é menor que o Dock precisa: outra parte (notificações, Alt+Tab, Palco) pode ter lido o ícone em 64 px e o
+    // Dock ampliava esse
+    let precisa = (d().large * sc()).min(256.0).round() as i32;
+    // uma tentativa por app e tamanho: o app que só tem ícone de 48 px não é relido a cada quadro
+    static TENTOU: std::sync::Mutex<Vec<(String, i32)>> = std::sync::Mutex::new(Vec::new());
+    let pequeno = !a.mac && (a.iw.max(a.ih) as i32) < precisa && {
+        let mut t = TENTOU.lock().unwrap();
+        let novo = !t.iter().any(|(id, px)| id == &a.id && *px == precisa);
+        if novo {
+            t.push((a.id.clone(), precisa));
+        }
+        novo
+    };
+    if a.icon.is_empty() || pequeno {
+        let antes = a.iw;
+        apps::ensure_icon(a, precisa);
+        if a.iw != antes {
+            d().bmps.retain(|k, _| !k.ends_with(&format!(":{}", a.id))); // o bitmap do ícone pequeno sai do cache
+        }
     }
     let jail_on = tahoe() && !a.mac && !a.finder && shell::setting("dock_icones_cinza", "1") == "1";
     let st = ui::icon_style();
@@ -1483,6 +1502,9 @@ fn animating() -> bool {
     }
     let nw = anim::now();
     if d().ghosts.iter().any(|g| nw - g.t0 < SLOT_MS + 20.0) || d().app_in.values().any(|t| nw - t < SLOT_MS + 20.0) {
+        return true;
+    }
+    if crate::neve::dock_caindo() {
         return true;
     }
     if d().poof.t0 > 0.0 && nw - d().poof.t0 < POOF_MS {
@@ -2103,6 +2125,10 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         rt.DrawRoundedRectangle(&comum::rr(rf(bg.left + px / 2.0, bg.top + px / 2.0, bg.right - px / 2.0, bg.bottom - px / 2.0), rad - px / 2.0, rad - px / 2.0), &br, px, None);
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(1.0, 1.0, 1.0, 0.55) });
         rt.DrawRoundedRectangle(&comum::rr(rf(bg.left + px * 1.5, bg.top + px * 1.5, bg.right - px * 1.5, bg.bottom - px * 1.5), rad - px * 1.5, rad - px * 1.5), &br, px, None);
+    }
+    if !leo && pos() == 0 {
+        // a neve na borda de cima (neve=1), antes dos ícones: o ícone ampliado passa por cima dela
+        crate::neve::dock_desenha(rt, bg, rad, !dark, bg.bottom + 8.0);
     }
     let baseline = bg.top + pad_top() + tile;
     let l = apps::list();
@@ -3082,6 +3108,11 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             st.sep_hover = hit_sep(x, y);
+            // o ponteiro empurra a neve do Dock; o trecho limpo volta a nevar num relógio que se desliga sozinho
+            if pos() == 0 && crate::neve::dock_varre(x, y, st.bg, dock_radius()) {
+                SetTimer(h, TIMER_NEVE, crate::neve::CRESCE_MS, None);
+                ui::frame_clock(st.icons, WM_DOCKFRAME, true);
+            }
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
             let _ = TrackMouseEvent(&mut t);
             if st.press >= 0 && !st.dragging && w.0 & 1 != 0 {
@@ -3135,6 +3166,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         WM_MOUSELEAVE => {
             crate::previa::solta(); // fica aberta se o ponteiro foi para ela
+            crate::neve::dock_solta();
             if !st.dragging {
                 st.mouse_x = -1.0;
                 st.hover = -1;
@@ -3294,6 +3326,15 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             }
             return LRESULT(0);
         }
+        WM_TIMER if w.0 == TIMER_NEVE => {
+            if crate::neve::dock_passo(0.0, st.bg.bottom + 8.0) {
+                paint();
+            }
+            if !crate::neve::dock_crescendo() {
+                let _ = KillTimer(h, TIMER_NEVE);
+            }
+            return LRESULT(0);
+        }
         WM_TIMER if w.0 == TIMER_HIDECHECK => {
             if !st.autohide {
                 let _ = KillTimer(h, TIMER_HIDECHECK);
@@ -3331,6 +3372,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if st.hover >= 0 && !st.dragging && st.press < 0 && crate::previa::ligado() {
                 atualiza_previa(st.hover); // a prévia acompanha o ícone enquanto a ampliação o move
             }
+            crate::neve::dock_passo(dt, st.bg.bottom + 8.0); // os flocos que caem da ponta do Dock
             let an = animating();
             paint();
             if !an && !st.autohide {

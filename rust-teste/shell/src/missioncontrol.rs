@@ -1233,6 +1233,8 @@ fn finish() {
         st.pick = HWND::default();
     }
     st.wall = None;
+    crate::ilha::set_overview(false);
+    crate::menubar::set_overview(HMONITOR::default());
 }
 fn px_of(l: LPARAM) -> Ponto {
     pt(get_x_lparam(l) as f32, get_y_lparam(l) as f32)
@@ -1799,6 +1801,8 @@ pub fn toggle() {
     layout(0.0);
     st.open = true;
     st.closing = false;
+    crate::ilha::set_overview(true);
+    crate::menubar::set_overview(unsafe { MonitorFromRect(&st.mon, MONITOR_DEFAULTTONEAREST) });
     st.hover = -1;
     L_DOWN.store(false, std::sync::atomic::Ordering::Relaxed);
     st.pick = HWND::default();

@@ -11,7 +11,9 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
+use comum::windows::Win32::System::Diagnostics::ToolHelp::*;
 use comum::windows::Win32::System::Registry::*;
+use comum::windows::Win32::System::SystemInformation::GetTickCount64;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -47,6 +49,39 @@ fn windows_snap_on() -> bool {
 }
 fn use_windows_snap() -> bool {
     shell::setting("encaixe_windows", "0") == "1"
+}
+fn fancyzones_active() -> bool {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    if shell::setting("encaixe_respeitar_fancyzones", "1") == "0" {
+        return false;
+    }
+    static LAST_CHECK: AtomicU64 = AtomicU64::new(0);
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    let now = unsafe { GetTickCount64() };
+    let prev = LAST_CHECK.load(Ordering::Relaxed);
+    if now.saturating_sub(prev) < 5000 {
+        return ACTIVE.load(Ordering::Relaxed);
+    }
+    LAST_CHECK.store(now, Ordering::Relaxed);
+    let mut found = false;
+    unsafe {
+        if let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) {
+            let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+            let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+            while ok {
+                let n = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                let exe = String::from_utf16_lossy(&pe.szExeFile[..n]);
+                if exe.eq_ignore_ascii_case("PowerToys.FancyZones.exe") {
+                    found = true;
+                    break;
+                }
+                ok = Process32NextW(snap, &mut pe).is_ok();
+            }
+            let _ = CloseHandle(snap);
+        }
+    }
+    ACTIVE.store(found, Ordering::Relaxed);
+    found
 }
 fn enabled() -> bool {
     windows_snap_on() && !use_windows_snap()
@@ -336,10 +371,9 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
     }
     let st = s();
     if ev == EVENT_SYSTEM_MOVESIZESTART {
-        if !candidate(h) || !enabled() {
+        if !candidate(h) || !enabled() || fancyzones_active() {
             return;
         }
-        silence_windows(); // (o Ajustes pode ter religado)
         // arrastar ou redimensionar? o ponto em que o botão desceu diz (borda = redimensionar)
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
@@ -348,6 +382,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
         if (HTLEFT as usize..=HTBOTTOMRIGHT as usize).contains(&hit) {
             return;
         }
+        silence_windows(); // (o Ajustes pode ter religado)
         st.drag = h;
         ULTIMO_ARRASTO.store(h.0 as isize, std::sync::atomic::Ordering::Relaxed);
         let _ = GetWindowRect(h, &mut st.start);

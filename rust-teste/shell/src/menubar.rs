@@ -154,6 +154,7 @@ struct St {
     vidro_ult: HashMap<isize, (RECT, bool, bool)>,
     fs_on: bool,
     fs_mon: HMONITOR,
+    overview_mon: HMONITOR,
     fs_revela: bool,
     revelada: bool,
     last_sig: String,
@@ -192,6 +193,7 @@ fn s() -> &'static mut St {
         vidro_ult: HashMap::new(),
         fs_on: false,
         fs_mon: HMONITOR::default(),
+        overview_mon: HMONITOR::default(),
         fs_revela: false,
         revelada: false,
         last_sig: String::new(),
@@ -2928,13 +2930,15 @@ fn barra_volta() {
             return;
         }
         for b in todas() {
-            let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+            if !escondida(b, MonitorFromWindow(b, MONITOR_DEFAULTTONEAREST)) {
+                let _ = ShowWindow(b, SW_SHOWNOACTIVATE);
+            }
         }
     }
     crate::apply_work_area();
 }
 fn escondida(_b: HWND, hm: HMONITOR) -> bool {
-    if desligada() {
+    if desligada() || (!s().overview_mon.0.is_null() && s().overview_mon == hm) {
         return true;
     }
     if s().fs_on && (s().fs_mon.0.is_null() || s().fs_mon == hm) {
@@ -2946,6 +2950,25 @@ fn todas() -> Vec<HWND> {
     let mut all = vec![s().bar];
     all.extend(s().extras.iter().copied());
     all
+}
+pub fn set_overview(mon: HMONITOR) {
+    let old = std::mem::replace(&mut s().overview_mon, mon);
+    if old == mon {
+        return;
+    }
+    unsafe {
+        for bar in todas() {
+            if bar.0.is_null() {
+                continue;
+            }
+            let screen = MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST);
+            if screen == old || screen == mon {
+                let hide = escondida(bar, screen);
+                let _ = ShowWindow(bar, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE });
+                sync_vidro(bar);
+            }
+        }
+    }
 }
 fn revela(on: bool) {
     if on == s().revelada {
