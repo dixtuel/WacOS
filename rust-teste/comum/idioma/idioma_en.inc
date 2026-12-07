@@ -820,3 +820,5 @@
 
 // Antigravity tool dialog
 { L"Araç çağrısı", L"Tool call" },
+{ L"Neve na barra de menus e no Dock", L"Snow on the menu bar and the Dock" },
+{ L"Flocos caem pela barra de menus e um monte de neve fica na borda do Dock: passe o ponteiro para empurrá-lo. Para sozinho com um jogo ou um app em tela cheia.", L"Snowflakes fall through the menu bar and a pile of snow sits on the Dock's edge: move the pointer over it to push it. It stops by itself while a game or a full-screen app is open." },
