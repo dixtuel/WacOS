@@ -41,6 +41,24 @@ const SCROLLBACK: usize = 10000;
 const WM_TERM_OUTPUT: u32 = WM_APP + 1;
 const WM_TERM_EXIT: u32 = WM_APP + 2;
 const WM_FOTO_CMD: u32 = WM_APP + 3;
+/// --foto: a pasta e a sessão de exemplo (usuário "Alex"), nunca a pasta nem os arquivos de quem tira a foto
+const FOTO_PASTA: &str = "C:\\Users\\Alex";
+const FOTO_SESSAO: &str = concat!(
+    "PS C:\\Users\\Alex> ls\r\n",
+    "\r\n",
+    "    Directory: C:\\Users\\Alex\r\n",
+    "\r\n",
+    "\x1b[32;1mMode                 LastWriteTime         Length Name\x1b[0m\r\n",
+    "\x1b[32;1m----                 -------------         ------ ----\x1b[0m\r\n",
+    "d-r---         12/7/2026   9:41 AM                Desktop\r\n",
+    "d-r---         12/7/2026   9:41 AM                Documents\r\n",
+    "d-r---         12/7/2026   9:41 AM                Downloads\r\n",
+    "d-r---         12/7/2026   9:41 AM                Music\r\n",
+    "d-r---         12/7/2026   9:41 AM                Pictures\r\n",
+    "d-r---         12/7/2026   9:41 AM                Videos\r\n",
+    "\r\n",
+    "PS C:\\Users\\Alex> ",
+);
 
 // cores do perfil "Básico" escuro do Terminal (16 cores ANSI do macOS)
 const ANSI: [u32; 16] = [0x000000, 0x990000, 0x00A600, 0x999900, 0x0000B2, 0xB200B2, 0x00A6B2, 0xBFBFBF, 0x666666, 0xE50000, 0x00D900, 0xE5E500, 0x0000FF, 0xE500E5, 0x00E5E5, 0xE5E5E5];
@@ -1541,8 +1559,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let _ = DestroyWindow(h); // como no Mac: fecha se o shell saiu bem
             }
             WM_FOTO_CMD => {
-                send("Write-Host -ForegroundColor Green 'Terminal em Rust'; $PSVersionTable.PSVersion; Get-ChildItem | Select-Object -First 6 | Format-Table Mode,Length,Name -AutoSize\r".as_bytes());
-                SetTimer(h, 9, 2500, None);
+                feed(FOTO_SESSAO.as_bytes());
+                a().reply.clear();
+                set_title();
+                invalidate();
+                SetTimer(h, 9, 300, None);
             }
             WM_TIMER if w_.0 == 9 => {
                 let _ = KillTimer(h, 9);
@@ -1792,9 +1813,9 @@ fn main() {
     let mono = pick(&["SF Mono", "Menlo", "Cascadia Mono", "Consolas"], "Consolas");
     let ui = pick(&["SF Pro Text", "Inter", "Segoe UI Variable Text"], "Segoe UI");
     let mk = |fam: &str, sz: f32, wt: DWRITE_FONT_WEIGHT| {
-        let f = cjk::format(dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, sz, "pt-br").expect("fonte");
+        let f = cjk::format_ltr(dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, sz, "pt-br").expect("fonte"); // terminal: sempre da esquerda para a direita
         unsafe {
-            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
         }
         f
     };
@@ -1902,14 +1923,17 @@ fn main() {
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
         apply_size();
-        if !start_shell(&start, a().scr.cols, a().scr.rows) {
+        if foto.is_some() {
+            // a foto não abre shell nenhum (nada de histórico gravado, nada da pasta da pessoa): só a sessão de exemplo
+            a().scr.cwd = FOTO_PASTA.into();
+        } else if !start_shell(&start, a().scr.cols, a().scr.rows) {
             message_box(&tr("Não foi possível abrir o shell."), &tr("Terminal"), MB_ICONERROR);
             std::process::exit(1);
         }
         set_title();
         if foto.is_some() {
-            // teste: a janela não aparece; o comando de exemplo vai daqui a 2,5 s (o PowerShell abre devagar)
-            let _ = SetTimer(h, 8, 2500, Some(foto_cmd));
+            // teste: a janela não aparece; a sessão de exemplo entra logo depois
+            let _ = SetTimer(h, 8, 300, Some(foto_cmd));
         } else {
             let _ = ShowWindow(h, SW_SHOWNORMAL);
         }

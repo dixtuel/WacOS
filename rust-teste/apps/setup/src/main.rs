@@ -40,10 +40,42 @@ use comum::*;
 static LOGO: &[u8] = include_bytes!("../../../../docs/logo-256.png");
 
 // ============================================================ textos (português ou inglês, pelo idioma do Windows)
+// 05/12/2026: os 13 idiomas do WacOS. pt e en vêm daqui; os outros dos comum/idioma/instalador_<l>.inc (chave
+// "pt|en", pelo tr_pick); sem tradução, inglês. O idioma é escolhido na primeira tela (Page::Lang).
 static PT: AtomicBool = AtomicBool::new(false);
 fn t(pt: &str, en: &str) -> String {
-    if PT.load(Ordering::Relaxed) { pt } else { en }.to_string()
+    comum::idioma::tr_pick(pt, en)
 }
+/// troca o idioma do instalador (e o que vai para o idioma= do ajustes.txt ao instalar)
+fn set_lang(l: usize) {
+    comum::idioma::set(l);
+    PT.store(comum::idioma::current() == comum::idioma::PT, Ordering::Relaxed);
+}
+/// o idioma de partida: o do WacOS já instalado (idioma= no ajustes.txt) ou o da interface do Windows
+fn lang_inicial() -> usize {
+    use comum::idioma::*;
+    if let Some(v) = comum::ajustes::ler_padrao().get("idioma") {
+        return from_code(v);
+    }
+    let lang = unsafe { comum::windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF;
+    match lang {
+        0x16 => PT,
+        0x0A => ES,
+        0x0C => FR,
+        0x07 => DE,
+        0x10 => IT,
+        0x11 => JA,
+        0x04 => ZH,
+        0x12 => KO,
+        0x19 => RU,
+        0x15 => PL,
+        0x1F => TR,
+        0x2A => VI,
+        _ => EN,
+    }
+}
+/// a pessoa passou pela tela de idioma: o instalador grava o idioma= no ajustes.txt
+static LANG_ESCOLHIDO: AtomicBool = AtomicBool::new(false);
 
 // ============================================================ caminhos e utilidades
 struct Caminhos {
@@ -412,9 +444,9 @@ struct AppInfo {
     name: &'static str,
     on: bool,
 }
-const OUR_PROCS: [&str; 23] = [
+const OUR_PROCS: [&str; 24] = [
     "WacOSFinder.exe", "WacOSSettings.exe", "WacOSActivityMonitor.exe", "WacOSTerminal.exe", "WacOSCalculator.exe", "WacOSNotes.exe", "WacOSScreenshot.exe", "WacOSWindow32Host.exe", "WacOSPreview.exe", "WacOSArchiveUtility.exe", "WacOSReminders.exe", "WacOSCalendar.exe", "WacOSTextEdit.exe", "WacOSClock.exe",
-    "WacOSWeather.exe", "WacOSMaps.exe", "WacOSSafari.exe", "WacOSContacts.exe", "WacOSPhotos.exe", "WacOSTimeMachine.exe", "WacOSMusic.exe", "WacOSQuickTime.exe", "WacOSForceQuit.exe",
+    "WacOSWeather.exe", "WacOSMaps.exe", "WacOSAppStore.exe", "WacOSSafari.exe", "WacOSContacts.exe", "WacOSPhotos.exe", "WacOSTimeMachine.exe", "WacOSMusic.exe", "WacOSQuickTime.exe", "WacOSForceQuit.exe",
 ];
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -640,7 +672,7 @@ fn register_uninstall() {
     reg_set_str(hk, UNINST_KEY, Some("Publisher"), "WacOS");
     reg_set_str(hk, UNINST_KEY, Some("DisplayIcon"), &format!("{setup},0"));
     reg_set_str(hk, UNINST_KEY, Some("InstallLocation"), &dest);
-    reg_set_str(hk, UNINST_KEY, Some("URLInfoAbout"), "https://gitlab.com/renzyx/WacOS");
+    reg_set_str(hk, UNINST_KEY, Some("URLInfoAbout"), "https://github.com/renzyxreal/WacOS");
     reg_set_str(hk, UNINST_KEY, Some("UninstallString"), &format!("\"{setup}\" --desinstalar"));
     reg_set_str(hk, UNINST_KEY, Some("ModifyPath"), &format!("\"{setup}\""));
     reg_set_dword(hk, UNINST_KEY, "NoRepair", 1);
@@ -790,6 +822,38 @@ fn do_install(update: bool) {
             write_text(&aj, "explorer=fundo\r\nfinder_padrao=1\r\n");
             anota(&format!("ajuste: {aj} (padrões: explorer=fundo, finder_padrao=1)"));
         }
+    }
+    if LANG_ESCOLHIDO.load(Ordering::SeqCst) && !update {
+        // o idioma escolhido na primeira tela vira o do WacOS (só a linha idioma= muda; o resto do arquivo fica igual)
+        let cfg = format!("{}\\Shell", env("APPDATA"));
+        let aj = format!("{cfg}\\ajustes.txt");
+        mk_dirs(&cfg);
+        let antes = read_text(&aj);
+        let linha = format!("idioma={}", comum::idioma::code());
+        let mut achou = false;
+        let mut novo: Vec<String> = antes
+            .lines()
+            .map(|l| {
+                if l.trim_start_matches('\u{feff}').starts_with("idioma=") {
+                    achou = true;
+                    linha.clone()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect();
+        if !achou {
+            novo.push(linha.clone());
+        }
+        let texto = novo.join("\r\n") + "\r\n";
+        if texto != antes {
+            write_text(&aj, &texto);
+            anota(&format!("ajuste: {linha} em {aj}"));
+        }
+    }
+    if full {
+        let cfg = format!("{}\\Shell", env("APPDATA"));
+        let aj = format!("{cfg}\\ajustes.txt");
         let finder = format!("{dest}\\bin\\WacOSFinder.exe");
         if !read_text(&aj).contains("finder_padrao=0") && exists(&finder) {
             run_wait(&finder, "--quieto --padrao on", 30000, true);
@@ -823,7 +887,8 @@ fn do_install(update: bool) {
         }
         del_file(&format!("{progs}\\{}.lnk", comum::edicao::NOME));
         if apps {
-            for ap in a().apps.iter().filter(|x| x.on) {
+            // só os que vieram no pacote (o Safari fica fora da release enquanto não está pronto)
+            for ap in a().apps.iter().filter(|x| x.on && exists(&format!("{dest}\\bin\\{}.exe", x.exe))) {
                 shortcut(&format!("{menu}\\{}.lnk", ap.name), &format!("{dest}\\bin\\{}.exe", ap.exe), "");
             }
         }
@@ -1239,16 +1304,29 @@ fn check_github() {
         // edição em Rust: as releases do GitHub são do C++; instala só do pacote local (build-rust.ps1)
         return;
     }
-    let j = String::from_utf8_lossy(&// 04/12/2026: a conta do GitHub foi suspensa; a versão mais nova vem do atualizacao.json do GitLab (mesmo formato
-    // da API de releases do GitHub: tag_name, published_at, body e assets[].browser_download_url/digest/size)
-    http_get("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json", "application/json", None, &|_, _| {})).to_string();
+    // 05/12/2026: duas fontes, nesta ordem: a release mais nova do GitHub (renzyxreal/WacOS) e, se o GitHub não
+    // responder ou não tiver release, o atualizacao.json do GitLab (mesmo formato da API de releases do GitHub:
+    // tag_name, published_at, body e assets[].browser_download_url/digest/size). Cada fonte só pode mandar baixar
+    // do próprio projeto (GitLab #3: a conta antiga renzyxx foi suspensa e nunca é usada).
+    const FONTES: [(&str, &str, &str); 2] = [
+        ("api.github.com", "/repos/renzyxreal/WacOS/releases/latest", "https://github.com/renzyxreal/WacOS/releases/download/"),
+        ("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json", "https://gitlab.com/renzyx/WacOS/"),
+    ];
+    let mut j = String::new();
+    let mut origem = "";
+    for (host, path, orig) in FONTES {
+        let b = String::from_utf8_lossy(&http_get(host, path, "application/json", None, &|_, _| {})).to_string();
+        if json_str(&b, "tag_name", 0).is_some_and(|x| !x.0.is_empty()) {
+            j = b;
+            origem = orig;
+            break;
+        }
+    }
     let mut r = Release::default();
     let mut err = String::new();
     if j.is_empty() {
-        // GitLab #3 (04/12/2026): sem o GitLab, nada de voltar para a página de releases do GitHub (a conta renzyxx foi
-        // suspensa; se o nome um dia ficar livre, quem o pegar publicaria "atualizações" para todo mundo)
         let api = HTTP_CODE.load(Ordering::SeqCst);
-        err = if api > 0 { cf!(t("O GitLab recusou a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitLab refused the request (HTTP %lu). Try again in a few minutes."), api as i32) } else { t("Não deu para falar com o GitLab. Confira a internet e tente de novo.", "Couldn't reach GitLab. Check your connection and try again.") };
+        err = if api > 0 { cf!(t("O GitHub e o GitLab recusaram a consulta (HTTP %lu). Tente de novo em alguns minutos.", "GitHub and GitLab refused the request (HTTP %lu). Try again in a few minutes."), api as i32) } else { t("Não deu para falar com o GitHub nem com o GitLab. Confira a internet e tente de novo.", "Couldn't reach GitHub or GitLab. Check your connection and try again.") };
         *REL.lock().unwrap() = Some((r, err));
         return;
     }
@@ -1282,12 +1360,12 @@ fn check_github() {
         }
         p_ = at + 1;
     }
-    // o pacote só do próprio projeto no GitLab (GitLab #3): o atualizacao.json não pode mandar baixar de outro lugar
-    if !r.url.starts_with("https://gitlab.com/renzyx/WacOS/") {
+    // o pacote só do próprio projeto (GitLab #3): a fonte não pode mandar baixar de outro lugar
+    if !r.url.starts_with(origem) {
         r.url.clear();
     }
     if r.tag.is_empty() || r.url.is_empty() {
-        err = t("A versão mais nova no GitLab não tem o pacote .zip.", "The latest release on GitLab has no .zip package.");
+        err = t("A versão mais nova não tem o pacote .zip.", "The latest release has no .zip package.");
     }
     *REL.lock().unwrap() = Some((r, err));
 }
@@ -1406,6 +1484,7 @@ fn do_update() {
 // ============================================================ interface (Direct2D, no visual do Instalador do macOS)
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
+    Lang,
     Intro,
     Home,
     Type,
@@ -1433,6 +1512,7 @@ const B_MODE0: i32 = 100;
 const B_HOME0: i32 = 200;
 const B_APP0: i32 = 300;
 const B_CHK0: i32 = 400;
+const B_LANG0: i32 = 500;
 
 struct App {
     hwnd: HWND,
@@ -1453,6 +1533,8 @@ struct App {
     installed: bool,
     from_pkg: bool,
     force_uninstall_only: bool,
+    /// a primeira tela é a do idioma (Voltar na Introdução e no Início leva a ela)
+    com_idioma: bool,
     hits: Vec<(RectF, i32)>,
     hover: i32,
     press: i32,
@@ -1497,10 +1579,10 @@ fn rt() -> ID2D1RenderTarget {
 }
 fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, title: bool, al: DWRITE_TEXT_ALIGNMENT) -> Option<IDWriteTextFormat> {
     let fam = if title { a().font_title.clone() } else { a().font_ui.clone() };
-    let f = cjk::format(dw(), &fam, wt, DWRITE_FONT_STYLE_NORMAL, size, if PT.load(Ordering::Relaxed) { "pt-BR" } else { "en-US" })?;
+    let f = cjk::format(dw(), &fam, wt, DWRITE_FONT_STYLE_NORMAL, size, comum::idioma::locale())?;
     unsafe {
-        let _ = f.SetTextAlignment(al);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::alinhar(&f, al);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_WRAP);
     }
     Some(f)
 }
@@ -1665,7 +1747,13 @@ fn steps() -> (Vec<String>, usize) {
         Flow::Uninstall => (vec![t("Desinstalar", "Uninstall"), t("Remoção", "Removal"), t("Resumo", "Summary")], if page == Page::Uninst { 0 } else if page == Page::Work { 1 } else { 2 }),
         Flow::Update => (vec![t("Atualização", "Software Update"), t("Instalação", "Installation"), t("Resumo", "Summary")], if page == Page::UpdCheck { 0 } else if page == Page::Work { 1 } else { 2 }),
         _ => {
-            let mut s = vec![t("Introdução", "Introduction"), t("Tipo de Instalação", "Installation Type")];
+            let mut s = Vec::new();
+            let li = a().com_idioma as usize;
+            if li == 1 {
+                s.push(t("Idioma", "Language"));
+            }
+            s.push(t("Introdução", "Introduction"));
+            s.push(t("Tipo de Instalação", "Installation Type"));
             let apps = matches!(a().ch.mode, Mode::Apps | Mode::AppsBars);
             if apps {
                 s.push("Apps".into());
@@ -1673,14 +1761,15 @@ fn steps() -> (Vec<String>, usize) {
             s.push(t("Instalação", "Installation"));
             s.push(t("Resumo", "Summary"));
             let cur = match page {
-                Page::Intro | Page::Home => 0,
-                Page::Type => 1,
-                Page::Apps => 2,
+                Page::Lang => 0,
+                Page::Intro | Page::Home => li,
+                Page::Type => li + 1,
+                Page::Apps => li + 2,
                 Page::Work => {
                     if apps {
-                        3
+                        li + 3
                     } else {
-                        2
+                        li + 2
                     }
                 }
                 _ => s.len() - 1,
@@ -1776,6 +1865,35 @@ fn paint() {
     let mut show_back = true;
     let (relr, relerr) = rel();
     match page {
+        Page::Lang => {
+            // como a primeira tela do Instalador do macOS: a lista de idiomas pelo nome nativo; a tela já muda de idioma
+            // ao escolher
+            heading(&t("Escolha o idioma", "Choose a Language"), &mut yy);
+            para(&t("O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.", "The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region."), 13.0, fg2(), &mut yy);
+            yy += 2.0;
+            let cur = comum::idioma::current();
+            let cw = (r_ - l - 12.0) / 2.0;
+            let linhas = comum::idioma::COUNT.div_ceil(2);
+            for (n, &li) in comum::idioma::MENU_ORDER.iter().enumerate() {
+                let (col, row) = (n / linhas, n % linhas);
+                let x = l + col as f32 * (cw + 12.0);
+                let y2 = yy + row as f32 * 34.0;
+                let r = rf(x, y2, x + cw, y2 + 30.0);
+                let id = B_LANG0 + li as i32;
+                let on = li == cur;
+                if on {
+                    fill(r, 6.0, accent());
+                } else if a().hover == id {
+                    fill(r, 6.0, if dark { hx(0xFFFFFF, 0.08) } else { hx(0, 0.05) });
+                }
+                text(comum::idioma::INFO[li].native, rf(x + 12.0, y2, x + cw - 30.0, y2 + 30.0), 13.5, if on { c1(0xFFFFFF) } else { fg() }, if on { DWRITE_FONT_WEIGHT_MEDIUM } else { REG }, false, LEAD, true);
+                if on {
+                    check(x + cw - 16.0, y2 + 15.0, 10.0, c1(0xFFFFFF), 1.8);
+                }
+                hit(r, id);
+            }
+            show_back = false;
+        }
         Page::Intro => {
             heading(&t("Bem-vindo ao instalador do WacOS", "Welcome to the WacOS Installer"), &mut yy);
             para(&t("O WacOS traz o macOS para o Windows 11: barra de menus, Dock, Finder, Spotlight, Central de Controle e Liquid Glass. Esta é a edição em Rust, instalada à parte da do C++.", "WacOS brings macOS to Windows 11: menu bar, Dock, Finder, Spotlight, Control Center and Liquid Glass. This is the Rust edition, installed separately from the C++ one."), 13.5, fg(), &mut yy);
@@ -1784,7 +1902,7 @@ fn paint() {
                 para(&format!("{}{}", t("Versão: ", "Version: "), a().pkg_ver), 12.0, fg2(), &mut yy);
             }
             para(&t("O WacOS é gratuito para uso pessoal e não comercial. O código-fonte está disponível para consulta, mas não é de código aberto. © 2026 renzyxx. Todos os direitos reservados. Apple, macOS e os nomes e ícones relacionados são da Apple Inc.; este projeto não é afiliado à Apple.", "WacOS is free for personal, non-commercial use. It is source-available, not open source. © 2026 renzyxx. All rights reserved. Apple, macOS and related names and icons belong to Apple Inc.; this project is not affiliated with Apple."), 11.5, fg2(), &mut yy);
-            show_back = false;
+            show_back = a().com_idioma;
         }
         Page::Home => {
             heading(&format!("WacOS {}", a().inst_ver), &mut yy);
@@ -1792,14 +1910,14 @@ fn paint() {
             yy += 4.0;
             let novo = a().from_pkg && a().pkg_ver != a().inst_ver && !a().pkg_ver.is_empty();
             let upd = if novo { format!("{}{}", t("Atualizar para ", "Update to "), a().pkg_ver) } else { t("Procurar atualizações", "Check for updates") };
-            let upd_d = if novo { t("Troca os programas por estes, com os seus ajustes e escolhas mantidos.", "Replaces the programs with these ones; your settings and choices stay.") } else { t("Procura a versão mais nova no GitLab e instala, com os seus ajustes mantidos.", "Looks for the latest version on GitLab and installs it; your settings stay.") };
+            let upd_d = if novo { t("Troca os programas por estes, com os seus ajustes e escolhas mantidos.", "Replaces the programs with these ones; your settings and choices stay.") } else { t("Procura a versão mais nova e instala, com os seus ajustes mantidos.", "Looks for the latest version and installs it; your settings stay.") };
             let hs = a().home_sel;
             radio_card(rf(l, yy, r_, yy + 64.0), &upd, &upd_d, hs == 0, B_HOME0);
             yy += 76.0;
             radio_card(rf(l, yy, r_, yy + 64.0), &t("Mudar o que está instalado", "Change what's installed"), &t("WacOS completo, só os apps ou só as barras de título.", "Full WacOS, only the apps, or only the title bars."), hs == 1, B_HOME0 + 1);
             yy += 76.0;
             radio_card(rf(l, yy, r_, yy + 64.0), &t("Desinstalar o WacOS", "Uninstall WacOS"), &t("Remove tudo e devolve o visual do Windows.", "Removes everything and brings back the Windows look."), hs == 2, B_HOME0 + 2);
-            show_back = false;
+            show_back = a().com_idioma;
         }
         Page::Type => {
             heading(&t("Tipo de instalação", "Installation Type"), &mut yy);
@@ -2041,6 +2159,10 @@ fn start_check() {
 fn next() {
     let dest = p().dest.clone();
     match a().page {
+        Page::Lang => {
+            LANG_ESCOLHIDO.store(true, Ordering::SeqCst);
+            a().page = if a().installed { Page::Home } else { Page::Intro };
+        }
         Page::Intro => {
             a().flow = Flow::Install;
             a().page = Page::Type;
@@ -2114,7 +2236,7 @@ fn next() {
             return;
         }
         Page::Error => {
-            shell_open("https://gitlab.com/renzyx/WacOS", None);
+            shell_open("https://github.com/renzyxreal/WacOS", None);
             unsafe {
                 let _ = PostMessageW(a().hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
             }
@@ -2127,6 +2249,7 @@ fn next() {
 fn back() {
     match a().page {
         Page::Type => a().page = if a().installed { Page::Home } else { Page::Intro },
+        Page::Intro | Page::Home if a().com_idioma => a().page = Page::Lang,
         Page::Apps => a().page = Page::Type,
         Page::UpdCheck | Page::Uninst => {
             if a().installed {
@@ -2171,6 +2294,7 @@ fn click(id: i32) {
             }
         }
         _ if (B_HOME0..B_HOME0 + 3).contains(&id) => a().home_sel = id - B_HOME0,
+        _ if (B_LANG0..B_LANG0 + comum::idioma::COUNT as i32).contains(&id) => set_lang((id - B_LANG0) as usize),
         _ if (B_APP0..B_APP0 + 100).contains(&id) => {
             let ap = &mut a().apps[(id - B_APP0) as usize];
             ap.on = !ap.on;
@@ -2331,6 +2455,7 @@ fn foto(dir: &str) {
         String::new(),
     ));
     let shots = [
+        ("0-idioma", Page::Lang, Flow::Install, Mode::Full, 0.0, true),
         ("1-intro", Page::Intro, Flow::Install, Mode::Full, 0.0, true),
         ("2-home", Page::Home, Flow::Install, Mode::Full, 0.0, true),
         ("3-tipo", Page::Type, Flow::Install, Mode::Full, 0.0, true),
@@ -2345,7 +2470,7 @@ fn foto(dir: &str) {
     for dark in [false, true] {
         for (name, page, flow, mode, pr, ok) in shots {
             let app = a();
-            (app.dark, app.page, app.flow, app.ch.mode) = (dark, page, flow, mode);
+            (app.dark, app.page, app.flow, app.ch.mode, app.com_idioma) = (dark, page, flow, mode, true);
             set_prog(pr);
             WORK_OK.store(ok, Ordering::SeqCst);
             *STATUS.lock().unwrap() = (t("Copiando WacOSFinder.exe", "Copying WacOSFinder.exe"), t("O WacOS não fechou. Feche-o com Ctrl+Alt+Shift+F12 e tente de novo.", "WacOS didn't quit."));
@@ -2388,12 +2513,15 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    let lang = unsafe { comum::windows::Win32::Globalization::GetUserDefaultUILanguage() };
-    PT.store(lang & 0x3FF == 0x16, Ordering::Relaxed); // LANG_PORTUGUESE
+    set_lang(lang_inicial());
     let me = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
     let dest = comum::edicao::pasta_instalacao();
     *P.get() = Some(Caminhos { me_dir: parent(&me), me: me.clone(), src: String::new(), log: format!("{dest}\\instalacao.log"), dest: dest.clone() });
     let args: String = std::env::args().skip(1).map(|x| if x.contains(' ') { format!("\"{x}\"") } else { x }).collect::<Vec<_>>().join(" ");
+    // --idioma <código>: força o idioma (fotos e testes)
+    if let Some(c) = arg_after(&args, "--idioma") {
+        set_lang(comum::idioma::from_code(&c));
+    }
     let want_uninst = args.contains("--desinstalar");
     let want_update = args.contains("--atualizar");
     let teste = args.contains("--foto") || args.contains("--diagnostico");
@@ -2436,6 +2564,7 @@ fn main() {
         installed,
         from_pkg,
         force_uninstall_only: false,
+        com_idioma: false,
         hits: Vec::new(),
         hover: -1,
         press: -1,
@@ -2456,6 +2585,7 @@ fn main() {
             ("WacOSClock", "Clock"),
             ("WacOSWeather", "Weather"),
             ("WacOSMaps", "Maps"),
+            ("WacOSAppStore", "App Store"),
             ("WacOSSafari", "Safari"),
             ("WacOSContacts", "Contacts"),
             ("WacOSPhotos", "Photos"),
@@ -2479,6 +2609,11 @@ fn main() {
     } else if !from_pkg {
         a().page = Page::Error;
         fail(&t("Esta pasta não tem os programas do WacOS. Baixe o pacote pronto (WacOS-<data>.zip) na página de downloads, extraia e abra o WacOSSetup.exe de dentro dele.", "This folder doesn't have the WacOS programs. Download the ready-made package (WacOS-<date>.zip) from the downloads page, extract it and open WacOSSetup.exe from inside it."));
+    }
+    // aberto pela pessoa (instalar ou mexer na instalação): primeiro a escolha do idioma
+    if !want_uninst && !want_update && matches!(a().page, Page::Intro | Page::Home) {
+        a().com_idioma = true;
+        a().page = Page::Lang;
     }
     // --diagnostico <arquivo>: consulta o GitHub, baixa o pacote, confere o SHA-256 e extrai num temporário, sem instalar
     if let Some(out) = arg_after(&args, "--diagnostico") {

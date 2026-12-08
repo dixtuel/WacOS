@@ -72,6 +72,8 @@ pub struct Picker {
     pub ext: String,
     pub result: String,
     pub owner: HWND,
+    /// o programa pediu esta pasta (SetFolder): não troca pela última lembrada
+    pub fixed: bool,
 }
 #[derive(Clone)]
 pub struct Fonts {

@@ -51,6 +51,8 @@ enum Kind {
     Ghost,
     /// pasta do usuário (issue #108)
     Folder,
+    /// o botão Mostrar Mesa, antes da Lixeira (pedido de vanerd no Discord; ajuste dock_mostrar_mesa, desligado)
+    Mesa,
 }
 #[derive(Clone, Copy)]
 struct It {
@@ -159,6 +161,14 @@ fn folder_name(p: &str) -> String {
         n.to_string()
     }
 }
+/// GitHub #6: o nome do ícone próprio de uma pasta fixada (o PNG na pasta dos ícones próprios, como o do Downloads):
+/// o nome da pasta e um resumo do caminho, para duas pastas de mesmo nome (ou um app chamado igual) não dividirem o ícone
+fn pasta_icone_nome(path: &str) -> String {
+    let p = path.trim_end_matches('\\');
+    let h = p.to_lowercase().bytes().fold(0x811c9dc5u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
+    let nome = p.rsplit('\\').next().unwrap_or("");
+    format!("Pasta {nome} {h:08x}")
+}
 /// o desenho do pacote para a pasta: as conhecidas têm glifo próprio (como no Mac); as demais, a pasta azul comum
 fn folder_icon(path: &str) -> &'static str {
     let a = path.trim_end_matches('\\').to_lowercase();
@@ -253,6 +263,7 @@ struct D {
     built_once: bool,
     poof: Poof,
     nudge: HashMap<String, u32>,
+    bounce_tail: HashMap<String, (f64, f64, f32)>,
     last_badge: HashMap<String, i32>,
     sb: ui::Surface,
     gi: ui::GpuSurface,
@@ -265,6 +276,7 @@ struct D {
     mouse_x: f32,
     last_mouse_x: f32,
     mag_amt: f32,
+    mag_spring: anim::Spring,
     last_frame: f64,
     hover: i32,
     press: i32,
@@ -276,6 +288,7 @@ struct D {
     fullscreen: bool,
     hidden: bool,
     reveal: f32,
+    reveal_spring: anim::Spring,
     bg: RectF,
     trash_full: bool,
     drop_hit: i32,
@@ -401,6 +414,7 @@ fn new_d() -> D {
         built_once: false,
         poof: Poof::default(),
         nudge: HashMap::new(),
+        bounce_tail: HashMap::new(),
         last_badge: HashMap::new(),
         sb: ui::Surface::default(),
         gi: ui::GpuSurface::default(),
@@ -413,6 +427,7 @@ fn new_d() -> D {
         mouse_x: -1.0,
         last_mouse_x: -1.0,
         mag_amt: 0.0,
+        mag_spring: anim::Spring::at(0.0, 28.0),
         last_frame: 0.0,
         hover: -1,
         press: -1,
@@ -424,6 +439,7 @@ fn new_d() -> D {
         fullscreen: false,
         hidden: false,
         reveal: 1.0,
+        reveal_spring: anim::Spring::at(1.0, 19.0),
         bg: rf(0.0, 0.0, 0.0, 0.0),
         trash_full: false,
         drop_hit: -1,
@@ -446,6 +462,10 @@ fn tahoe() -> bool {
 }
 fn leo() -> bool {
     liquid::leopard()
+}
+/// opt-in (dock_fisica=1): smoothstep magnification with exact-integral spacing and bounces that land on the ground
+fn physics_on() -> bool {
+    shell::setting("dock_fisica", "0") == "1"
 }
 fn pad_top() -> f32 {
     d().tile * if tahoe() { 0.156 } else if leo() { 0.06 } else { 0.099 }
@@ -584,7 +604,8 @@ fn dock_mon() -> HMONITOR {
     }
     static C: Global<(String, isize, u32)> = Global::new((String::new(), 0, 0));
     let c = C.get();
-    let want = shell::setting("dock_monitor", "");
+    // GitHub #14: com a barra do Windows nos outros monitores, o Dock fica no principal
+    let want = if crate::principal::barra_secundaria() { String::new() } else { shell::setting("dock_monitor", "") };
     let now = unsafe { GetTickCount() };
     if c.1 != 0 && want == c.0 && now.wrapping_sub(c.2) < 2000 {
         return HMONITOR(c.1 as *mut c_void);
@@ -842,12 +863,26 @@ fn build_items() {
         }
         keep
     });
+    if shell::setting("dock_mostrar_mesa", "0") == "1" {
+        st.items.push(It::new(Kind::Mesa, -1));
+    }
     st.items.push(It::new(Kind::Trash, -1));
     pedir_lixeira();
     fit_tile();
 }
+/// a lista de apps mudou desde o último build_items (um apps::refresh() sem dock::update(), como o do HSHELL_FLASH ou
+/// o do Win+W): os índices `it.app` apontam para a lista antiga. Um app que saiu do fim da lista derrubava o Shell com
+/// "index out of bounds" no próximo quadro da animação
+fn itens_velhos() -> bool {
+    let l = apps::list();
+    let p = &d().prev_apps;
+    l.len() != p.len() || l.iter().zip(p).any(|(a, q)| a.id != q.0)
+}
 /// posições e tamanhos (com ampliação), centralizado na tela
 fn layout() {
+    if itens_velhos() {
+        build_items();
+    }
     let st = d();
     let w = axis_len();
     let slot = slot();
@@ -860,7 +895,7 @@ fn layout() {
     }
     base += pad_x();
     let left0 = (w - base) / 2.0;
-    // Tahoe: curva cos² com alcance de ~3,5 ícones para cada lado
+    // Continuous-integral elastic magnification (smoothstep falloff + exact antiderivative shift)
     let (m, r) = (st.large / st.tile, if tahoe() { 3.5 } else { 2.6 });
     let mut wv = Vec::new();
     let mut total = pad_x() * 2.0;
@@ -868,26 +903,27 @@ fn layout() {
     // entrada da ampliação ele já nasce do tamanho final e os ícones crescem por dentro dele, sem sair pela borda)
     let mut total_cheio = pad_x() * 2.0;
     let mx = if st.mouse_x >= 0.0 { st.mouse_x } else { st.last_mouse_x };
+    let mag_on = st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && !st.dragging;
     for i in 0..st.items.len() {
         let mut s = 1.0;
         let mut s_cheio = 1.0;
         let kind = st.items[i].kind;
-        if st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && kind != Kind::Sep && !st.dragging {
+        if mag_on && kind != Kind::Sep {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
-                let k = (dd / r * std::f32::consts::PI / 2.0).cos();
-                s = 1.0 + (m - 1.0) * k * k * st.mag_amt;
-                s_cheio = 1.0 + (m - 1.0) * k * k;
+                let f = mag_curve(dd / r);
+                s = 1.0 + (m - 1.0) * f * st.mag_amt;
+                s_cheio = 1.0 + (m - 1.0) * f;
             }
         }
         let mut sep_s = 1.0;
         let mut sep_cheio = 1.0;
-        if tahoe() && st.magnify && mx >= 0.0 && st.mag_amt > 0.001 && kind == Kind::Sep && !st.dragging {
+        if tahoe() && mag_on && kind == Kind::Sep {
             let dd = (mx - (left0 + c0[i])).abs() / slot;
             if dd < r {
-                let k = (dd / r * std::f32::consts::PI / 2.0).cos();
-                sep_s = 1.0 + (40.0 / 31.0 - 1.0) * k * k * st.mag_amt;
-                sep_cheio = 1.0 + (40.0 / 31.0 - 1.0) * k * k;
+                let f = mag_curve(dd / r);
+                sep_s = 1.0 + (40.0 / 31.0 - 1.0) * f * st.mag_amt;
+                sep_cheio = 1.0 + (40.0 / 31.0 - 1.0) * f;
             }
         }
         st.items[i].size = if kind == Kind::Sep { 0.0 } else { st.tile * s };
@@ -966,12 +1002,32 @@ fn layout() {
             };
         }
     }
-    let mut x = (w - total) / 2.0 + pad_x();
-    for &i in &order {
-        let target = x + wv[i] / 2.0;
-        let it = &mut st.items[i];
-        it.cx = if st.dragging && it.cx > 0.0 { it.cx + (target - it.cx) * 0.35 } else { target };
-        x += wv[i];
+    let has_anim_slot = st.items.iter().any(|it| {
+        let f = if it.kind == Kind::MinWin { slot_factor(it) } else { app_factor(it) };
+        f < 0.999
+    });
+    if mag_on && drag < 0 && !has_anim_slot && physics_on() {
+        let range = (r * slot).max(1.0);
+        let strength = (m - 1.0) * st.mag_amt;
+        let cur_rel = mx - left0 - pad_x();
+        let rest_w = (base - pad_x() * 2.0).max(0.0);
+        let shift_of = |rx: f32| strength * range * mag_integral((rx - cur_rel) / range);
+        let (sl, sr) = (shift_of(0.0), shift_of(rest_w));
+        let centering = -(sl + sr) * 0.5;
+        let elastic_total = rest_w + (sr - sl) + pad_x() * 2.0;
+        total = elastic_total;
+        for &i in &order {
+            let rx = c0[i] - pad_x();
+            st.items[i].cx = left0 + pad_x() + rx + shift_of(rx) + centering;
+        }
+    } else {
+        let mut x = (w - total) / 2.0 + pad_x();
+        for &i in &order {
+            let target = x + wv[i] / 2.0;
+            let it = &mut st.items[i];
+            it.cx = if st.dragging && it.cx > 0.0 { it.cx + (target - it.cx) * 0.35 } else { target };
+            x += wv[i];
+        }
     }
     if drag >= 0 && st.drag_out {
         st.items[drag as usize].cx = -1000.0;
@@ -1366,8 +1422,36 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     d().bmps.insert(key, b.clone());
     b
 }
+/// magnification weight for distance d (in units of the reach): smoothstep when physics=true, else classic cos²
+fn mag_curve_with(d: f32, physics: bool) -> f32 {
+    if physics {
+        mag_falloff(d)
+    } else {
+        let k = (d.abs().min(1.0) * std::f32::consts::PI / 2.0).cos();
+        k * k
+    }
+}
+fn mag_curve(d: f32) -> f32 {
+    mag_curve_with(d, physics_on())
+}
+/// Inverted smoothstep magnification falloff: 1 at cursor, 0 at d >= 1.
+fn mag_falloff(d: f32) -> f32 {
+    let d = d.abs().min(1.0);
+    1.0 - 3.0 * d * d + 2.0 * d * d * d
+}
+/// Exact antiderivative of `mag_falloff` from 0 to u (clamped at +/-0.5).
+fn mag_integral(u: f32) -> f32 {
+    let d = u.abs().min(1.0);
+    (d - d * d * d + 0.5 * d * d * d * d).copysign(u)
+}
+/// Next ground-touch landing timestamp so a bounce never cuts off mid-air.
+fn bounce_end_of_hop(origin_ms: f64, now_ms: f64, period_ms: f64) -> f64 {
+    let hops = ((now_ms - origin_ms).max(0.0) / period_ms).floor() + 1.0;
+    origin_ms + hops * period_ms
+}
 /// pulo do Mac: cada salto é uma parábola (sobe freando e desce acelerando)
 fn bounce_offset(a: &App) -> f32 {
+    const HOP_MS: f64 = 620.0;
     let now = anim::tick();
     let hop = |ms: f64, period: f32| {
         let u = (ms / period as f64).rem_euclid(1.0) as f32;
@@ -1375,14 +1459,30 @@ fn bounce_offset(a: &App) -> f32 {
     };
     let t = d().tile;
     if a.launched_at != 0 && now - (a.launched_at as f64) < 8000.0 && shell::setting("animar_abertura", "1") == "1" {
-        return -hop(now - a.launched_at as f64, 620.0) * t * 0.5;
+        let orig = a.launched_at as f64;
+        let end = bounce_end_of_hop(orig, now, HOP_MS);
+        if physics_on() {
+            d().bounce_tail.insert(a.id.clone(), (orig, end, 0.5));
+        }
+        return -hop(now - orig, HOP_MS as f32) * t * 0.5;
     }
     if a.attention_at != 0 && now - (a.attention_at as f64) < 1860.0 {
-        return -hop(now - a.attention_at as f64, 620.0) * t * 0.65;
+        let orig = a.attention_at as f64;
+        let end = bounce_end_of_hop(orig, now, HOP_MS);
+        if physics_on() {
+            d().bounce_tail.insert(a.id.clone(), (orig, end, 0.65));
+        }
+        return -hop(now - orig, HOP_MS as f32) * t * 0.65;
+    }
+    if let Some(&(orig, end, amp)) = d().bounce_tail.get(&a.id) {
+        if now < end {
+            return -hop(now - orig, HOP_MS as f32) * t * amp;
+        }
+        d().bounce_tail.remove(&a.id);
     }
     if let Some(&n) = d().nudge.get(&a.id) {
-        if now - (n as f64) < 620.0 {
-            return -hop(now - n as f64, 620.0) * t * 0.45;
+        if now - (n as f64) < HOP_MS {
+            return -hop(now - n as f64, HOP_MS as f32) * t * 0.45;
         }
     }
     0.0
@@ -1500,6 +1600,10 @@ fn animating() -> bool {
     if d().nudge.values().any(|t| now.wrapping_sub(*t) < 640) {
         return true;
     }
+    let tick_now = anim::tick();
+    if d().bounce_tail.values().any(|&(_, end, _)| tick_now < end) {
+        return true;
+    }
     let nw = anim::now();
     if d().ghosts.iter().any(|g| nw - g.t0 < SLOT_MS + 20.0) || d().app_in.values().any(|t| nw - t < SLOT_MS + 20.0) {
         return true;
@@ -1510,22 +1614,29 @@ fn animating() -> bool {
     if d().poof.t0 > 0.0 && nw - d().poof.t0 < POOF_MS {
         return true;
     }
-    if d().magnify && ((d().mouse_x >= 0.0 && d().mag_amt < 0.999) || (d().mouse_x < 0.0 && d().mag_amt > 0.001)) {
+    if d().magnify && ((anim::springs_on() && !d().mag_spring.is_settled()) || (d().mouse_x >= 0.0 && d().mag_amt < 0.999) || (d().mouse_x < 0.0 && d().mag_amt > 0.001)) {
         return true;
     }
     if d().items.iter().any(|it| it.kind == Kind::MinWin && (it.leaving || slot_factor(it) < 0.999 || genio::busy(it.win))) {
         return true;
     }
-    d().dragging || (d().autohide && ((d().hidden && d().reveal > 0.0) || (!d().hidden && d().reveal < 1.0)))
+    d().dragging || (d().autohide && ((anim::springs_on() && !d().reveal_spring.is_settled()) || (d().hidden && d().reveal > 0.0) || (!d().hidden && d().reveal < 1.0)))
 }
 fn label(it: &It) -> String {
     let l = apps::list();
+    let app_label = || {
+        usize::try_from(it.app)
+            .ok()
+            .and_then(|idx| l.get(idx))
+            .map(|a| apps::nome_visivel(&icon_name(a), &icon_exe(a)))
+            .unwrap_or_default()
+    };
     match it.kind {
-        Kind::App => apps::nome_visivel(&icon_name(&l[it.app as usize]), &icon_exe(&l[it.app as usize])),
+        Kind::App => app_label(),
         Kind::MinWin => {
             let t = shell::window_text(it.win);
             if t.is_empty() {
-                apps::nome_visivel(&icon_name(&l[it.app as usize]), &icon_exe(&l[it.app as usize]))
+                app_label()
             } else {
                 t
             }
@@ -1540,6 +1651,7 @@ fn label(it: &It) -> String {
             }
         }
         Kind::Trash => tr("Lixeira"),
+        Kind::Mesa => tr("Mostrar Mesa"),
         _ => String::new(),
     }
 }
@@ -1898,6 +2010,9 @@ fn label_geom(lab: i32) -> Option<LabelBox> {
     let it = st.items[lab as usize];
     let tf = st.tf_label.clone()?;
     let mut t = label(&it);
+    if t.is_empty() {
+        return None; // sem nome (ex.: índice de uma lista de apps antiga): sem balão vazio
+    }
     let mut tw = ui::text_width(&tf, &t) + 22.0;
     let th = 26.0;
     let baseline = st.bg.top + pad_top() + st.tile;
@@ -2134,6 +2249,10 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
     let l = apps::list();
     for i in 0..st.items.len() {
         let it = st.items[i];
+        // um app saiu da lista e o Dock pintou antes de refazer os ícones: o índice velho derrubava o Shell
+        if matches!(it.kind, Kind::App | Kind::MinWin) && it.app as usize >= l.len() {
+            continue;
+        }
         if it.kind == Kind::Sep && leo {
             // Leopard: a "faixa de pedestres" do 10.5 em perspectiva
             let w = bg.right - bg.left;
@@ -2170,7 +2289,7 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 continue;
             }
             let tr_ = min_thumb_rect(&it, baseline);
-            let a = &mut l[it.app as usize];
+            let Some(a) = usize::try_from(it.app).ok().and_then(|idx| l.get_mut(idx)) else { continue };
             let bs = it.size * 0.40;
             let br2 = rf(tr_.right - bs * 0.78, tr_.bottom - bs * 0.78, tr_.right + bs * 0.22, tr_.bottom + bs * 0.22);
             rt.SetTransform(&base);
@@ -2197,6 +2316,9 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 rt.DrawBitmap(b, Some(&up(ir)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
             rt.SetTransform(&dock_t);
+            continue;
+        }
+        if it.kind == Kind::App && (it.app < 0 || (it.app as usize) >= l.len()) {
             continue;
         }
         let dy = if it.kind == Kind::App { bounce_offset(&l[it.app as usize]) } else { 0.0 };
@@ -2233,15 +2355,25 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             b.is_some()
         } {
             mac = true;
+        } else if it.kind == Kind::Folder && !leo && {
+            // GitHub #6: a pasta fixada com o ícone escolhido pelo usuário
+            b = folder_at(&it).and_then(|p| fixo_proprio(rt, &pasta_icone_nome(&p)));
+            b.is_some()
+        } {
+            mac = true;
         } else {
             let n = match it.kind {
                 Kind::Launchpad => "Launchpad",
                 Kind::Downloads => "folder downloads",
                 Kind::Folder if folder_at(&it).is_some() => folder_icon(&folder_at(&it).unwrap_or_default()),
+                Kind::Mesa => "Desktop", // as janelas sobre a mesa do pacote; sem ele, a pasta Mesa
                 _ if st.trash_full => "trashfull@2x",
                 _ => "trashempty@2x",
             };
             b = pack_bitmap(rt, n);
+            if b.is_none() && it.kind == Kind::Mesa {
+                b = pack_bitmap(rt, "folder desktop");
+            }
             mac = b.is_some();
         }
         // ícones do pacote já têm a margem do Mac; os do Windows (recortados) ficam com o mesmo corpo visual
@@ -2267,6 +2399,8 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                 ui::draw_folder(rt, iw, 0xE896);
             } else if it.kind == Kind::Folder {
                 ui::draw_folder(rt, iw, 0xE8B7);
+            } else if it.kind == Kind::Mesa {
+                ui::draw_folder(rt, iw, 0xE7F4); // o glifo da tela
             } else if it.kind == Kind::Trash {
                 ui::draw_trash(rt, iw, st.trash_full);
             }
@@ -2386,28 +2520,29 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
         }
     }
     // ícone sendo arrastado
-    if st.dragging && st.press >= 0 && st.items[st.press as usize].kind == Kind::App {
-        let strip = strip();
-        let a = &mut l[st.items[st.press as usize].app as usize];
-        let mut c = POINT::default();
-        let _ = GetCursorPos(&mut c);
-        let (mx, my) = ((c.x - strip.left) as f32 / k, (c.y - strip.top) as f32 / k);
-        let art = tile * if a.mac { art_pack() } else { art_win() };
-        let ir = rf(mx - art / 2.0, my - art / 2.0, mx + art / 2.0, my + art / 2.0);
-        if a.finder {
-            ui::draw_folder(rt, ir, 0xE8B7);
-        } else if let Some(b) = icon_bitmap(rt, a) {
-            rt.DrawBitmap(&b, Some(&ir), if st.drag_out { 0.5 } else { 1.0 }, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
-        }
-        if st.drag_out && !a.finder {
-            if let Some(tfl) = &tfl {
-                let t = tr("Remover");
-                let tw = ui::text_width(tfl, &t) + 22.0;
-                let r = rf(mx - tw / 2.0, ir.top - 34.0, mx + tw / 2.0, ir.top - 10.0);
-                br.SetColor(&col(0.17, 0.17, 0.18, 0.92));
-                rt.FillRoundedRectangle(&comum::rr(r, 6.0, 6.0), &br);
-                br.SetColor(&col(1.0, 1.0, 1.0, 0.92));
-                rt.DrawText(&w_(&t), tfl, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+    if st.dragging && st.press >= 0 && (st.press as usize) < st.items.len() && st.items[st.press as usize].kind == Kind::App {
+        if let Some(a) = usize::try_from(st.items[st.press as usize].app).ok().and_then(|idx| l.get_mut(idx)) {
+            let strip = strip();
+            let mut c = POINT::default();
+            let _ = GetCursorPos(&mut c);
+            let (mx, my) = ((c.x - strip.left) as f32 / k, (c.y - strip.top) as f32 / k);
+            let art = tile * if a.mac { art_pack() } else { art_win() };
+            let ir = rf(mx - art / 2.0, my - art / 2.0, mx + art / 2.0, my + art / 2.0);
+            if a.finder {
+                ui::draw_folder(rt, ir, 0xE8B7);
+            } else if let Some(b) = icon_bitmap(rt, a) {
+                rt.DrawBitmap(&b, Some(&ir), if st.drag_out { 0.5 } else { 1.0 }, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            }
+            if st.drag_out && !a.finder {
+                if let Some(tfl) = &tfl {
+                    let t = tr("Remover");
+                    let tw = ui::text_width(tfl, &t) + 22.0;
+                    let r = rf(mx - tw / 2.0, ir.top - 34.0, mx + tw / 2.0, ir.top - 10.0);
+                    br.SetColor(&col(0.17, 0.17, 0.18, 0.92));
+                    rt.FillRoundedRectangle(&comum::rr(r, 6.0, 6.0), &br);
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.92));
+                    rt.DrawText(&w_(&t), tfl, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                }
             }
         }
     }
@@ -2420,6 +2555,9 @@ fn hit_sep(x: f32, y: f32) -> bool {
     st.items.iter().any(|it| it.kind == Kind::Sep && (x - it.cx).abs() < sep_w() / 2.0)
 }
 fn hit_test(x: f32, y: f32) -> i32 {
+    if itens_velhos() {
+        layout(); // refaz os itens e as posições antes de dizer qual está sob o mouse
+    }
     let st = d();
     if y < st.bg.top - if st.magnify { st.large - st.tile } else { 0.0 } || y > st.bg.bottom + margin() {
         return -1;
@@ -2547,15 +2685,40 @@ fn context_menu(i: usize) {
             return;
         }
         Kind::Folder => {
-            // pasta do usuário: abrir, tirar do Dock (issue #108)
+            // pasta do usuário: abrir, tirar do Dock (issue #108); Opções > Alterar Ícone… (GitHub #6, como o Downloads)
             let Some(p) = folder_at(&it) else { return };
-            match show_menu(i, &[mi(&tr("Abrir no Finder"), 1), MItem::sep(), mi(&tr("Remover do Dock"), 2)]) {
+            let nome_ic = pasta_icone_nome(&p);
+            let mut menu = vec![mi(&tr("Abrir no Finder"), 1), MItem::sep()];
+            if !leo() {
+                let mut opts = mi(&tr("Opções"), 0);
+                opts.sub.push(mi(&tr("Alterar Ícone…"), 3));
+                if !apps::custom_icon(&nome_ic, "").is_empty() {
+                    opts.sub.push(mi(&tr("Restaurar Ícone Original"), 4));
+                }
+                menu.push(opts);
+                menu.push(MItem::sep());
+            }
+            menu.push(mi(&tr("Remover do Dock"), 2));
+            match show_menu(i, &menu) {
                 1 => open_finder(&p),
+                3 => apps::choose_icon(&nome_ic, ""),
+                4 => apps::restore_icon(&nome_ic, ""),
                 2 => {
                     folders().remove(it.folder as usize);
                     save_folders();
                     build_items();
                     paint();
+                }
+                _ => {}
+            }
+            return;
+        }
+        Kind::Mesa => {
+            match show_menu(i, &[mi(&tr("Mostrar Mesa"), 1), MItem::sep(), mi(&tr("Remover do Dock"), 2)]) {
+                1 => mesa::win_key('D' as u16),
+                2 => {
+                    shell::set_setting("dock_mostrar_mesa", "0");
+                    reload_settings();
                 }
                 _ => {}
             }
@@ -2872,6 +3035,8 @@ fn left_click(i: usize) {
                 ui::frame_clock(d().icons, WM_DOCKFRAME, true);
             }
             Kind::Trash => open_finder("shell:RecycleBinFolder"),
+            // minimiza tudo e mostra a mesa; de novo, devolve as janelas (o Win+D do Shell)
+            Kind::Mesa => mesa::win_key('D' as u16),
             Kind::Launchpad if leo() => open_apps_stack(),
             Kind::Launchpad => launchpad::toggle(),
             Kind::Downloads if shell::setting("pilhas", "1") == "1" => pilhas::show(to_screen(it.cx, d().bg.top - 4.0)),
@@ -3347,24 +3512,39 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             return LRESULT(0);
         }
         WM_DOCKFRAME => {
+            genio::vigia(); // um gênio sem fim deixaria o Dock animando para sempre (GitHub PR #67)
             let now = anim::now();
             let dt = if st.last_frame != 0.0 { ((now - st.last_frame) / 1000.0).clamp(0.0, 0.05) as f32 } else { 0.016 };
             st.last_frame = now;
-            // ampliação: chega ao alvo em ~0,15 s (exponencial por tempo, igual em 60 ou 144 Hz)
+            // Stateful critically damped spring for interruptible magnification & autohide reveal
             let target = if st.mouse_x >= 0.0 && !st.dragging { 1.0 } else { 0.0 };
-            st.mag_amt += (target - st.mag_amt) * (1.0 - (-dt / 0.05).exp());
-            if (target - st.mag_amt).abs() < 0.002 {
-                st.mag_amt = target;
+            let springs = anim::springs_on();
+            if springs {
+                st.mag_spring.target = target;
+                st.mag_amt = st.mag_spring.step(dt).clamp(0.0, 1.0);
+            } else {
+                // ampliação: chega ao alvo em ~0,15 s (exponencial por tempo, igual em 60 ou 144 Hz)
+                st.mag_amt += (target - st.mag_amt) * (1.0 - (-dt / 0.05).exp());
+                if (target - st.mag_amt).abs() < 0.002 {
+                    st.mag_amt = target;
+                }
+                st.mag_spring.snap(st.mag_amt);
             }
             if st.autohide {
                 st.hidden = want_hidden();
-                st.reveal = if anim::reduce_motion() {
-                    if st.hidden { 0.0 } else { 1.0 } // Reduzir movimento: aparece e some sem deslizar
+                if anim::reduce_motion() {
+                    st.reveal = if st.hidden { 0.0 } else { 1.0 }; // Reduzir movimento: aparece e some sem deslizar
+                    st.reveal_spring.snap(st.reveal);
+                } else if springs {
+                    st.reveal_spring.target = if st.hidden { 0.0 } else { 1.0 };
+                    st.reveal = st.reveal_spring.step(dt).clamp(0.0, 1.0);
                 } else {
-                    (st.reveal + if st.hidden { -dt } else { dt } / 0.32).clamp(0.0, 1.0)
-                };
+                    st.reveal = (st.reveal + if st.hidden { -dt } else { dt } / 0.32).clamp(0.0, 1.0);
+                    st.reveal_spring.snap(st.reveal);
+                }
             } else {
                 st.reveal = 1.0;
+                st.reveal_spring.snap(1.0);
             }
             if st.items.iter().any(|it| it.kind == Kind::MinWin && it.leaving && slot_factor(it) <= 0.001) {
                 build_items();
@@ -3547,6 +3727,9 @@ pub fn icons_changed() {
 }
 fn icons_changed_v() {
     clear_icons_v();
+    if itens_velhos() {
+        build_items();
+    }
     if !d().icons.0.is_null() {
         paint();
     }
@@ -3571,6 +3754,7 @@ fn reload_settings_v() {
         st.last_mouse_x = -1.0;
         st.hover = -1;
         st.mag_amt = 0.0;
+        st.mag_spring.snap(0.0);
         if st.resizing || st.dragging || st.press >= 0 {
             st.resizing = false;
             st.dragging = false;
@@ -3647,7 +3831,8 @@ fn sync_displays() {
     if primary().icons.0.is_null() || ctxmenu::is_open() || shell::foto() {
         return;
     }
-    let todos = shell::setting("dock_monitor", "") == "todos";
+    // GitHub #14: com a barra do Windows nos outros monitores, nenhum Dock extra
+    let todos = shell::setting("dock_monitor", "") == "todos" && !crate::principal::barra_secundaria();
     let mut mons: Vec<isize> = Vec::new();
     if todos {
         unsafe extern "system" fn cb(hm: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> BOOL {
@@ -3808,9 +3993,14 @@ pub fn apps_changed(clear_icons: bool) {
     }
 }
 
+/// os testes do Dock mexem nas listas globais (apps::list, EXTRA) e o cargo roda os testes em paralelo
+#[cfg(test)]
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 #[test]
 fn refresh_rebuilds_all_docks_after_an_app_disappears() {
+    let _trava = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let id = "wacos-test:closed-profile-picker";
     apps::list().push(App { id: id.into(), ..Default::default() });
     EXTRA.get().push(Box::new(new_d()));
@@ -3931,8 +4121,62 @@ pub fn foto(tela: RECT, escala: f32, mouse_no_app: Option<usize>) {
             d().mouse_x = d().items[i].cx;
             d().last_mouse_x = d().mouse_x;
             d().mag_amt = 1.0;
+            d().mag_spring.snap(1.0);
             layout();
         }
     }
     paint();
+}
+
+#[cfg(test)]
+#[test]
+fn label_of_an_app_index_outside_the_list_is_empty() {
+    let _trava = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let fora = apps::list().len() as i32 + 5;
+    assert_eq!(label(&It::new(Kind::App, fora)), "");
+    assert_eq!(label(&It::new(Kind::App, -1)), "");
+    assert_eq!(label(&It::new(Kind::MinWin, fora)), "");
+}
+
+#[cfg(test)]
+mod dock_physics_tests {
+    use super::*;
+
+    #[test]
+    fn end_of_hop_lands_cleanly_at_ground() {
+        let orig = 1000.0;
+        let period = 620.0;
+        assert!((bounce_end_of_hop(orig, 1000.0, period) - 1620.0).abs() < 1e-6);
+        assert!((bounce_end_of_hop(orig, 1310.0, period) - 1620.0).abs() < 1e-6);
+        assert!((bounce_end_of_hop(orig, 1625.0, period) - 2240.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mag_falloff_boundaries_and_symmetry() {
+        assert!((mag_falloff(0.0) - 1.0).abs() < 1e-6);
+        assert!(mag_falloff(1.0).abs() < 1e-6);
+        assert!(mag_falloff(1.5).abs() < 1e-6);
+        assert!((mag_falloff(-0.4) - mag_falloff(0.4)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mag_integral_matches_numerical_antiderivative() {
+        let h = 1e-4f32;
+        for i in -12..=12 {
+            let u = i as f32 * 0.1;
+            let deriv = (mag_integral(u + h) - mag_integral(u - h)) / (2.0 * h);
+            let expected = mag_falloff(u);
+            assert!((deriv - expected).abs() < 1e-3, "u={u}: {deriv} vs {expected}");
+        }
+    }
+
+    #[test]
+    fn classic_mag_curve_matches_cos_squared_when_physics_off() {
+        assert!((mag_curve_with(0.0, false) - 1.0).abs() < 1e-6);
+        assert!((mag_curve_with(0.5, false) - 0.5).abs() < 1e-6);
+        assert!(mag_curve_with(1.0, false).abs() < 1e-6);
+        assert!(mag_curve_with(1.5, false).abs() < 1e-6);
+        assert!((mag_curve_with(-0.3, false) - mag_curve_with(0.3, false)).abs() < 1e-6);
+        assert!((mag_curve_with(0.25, true) - mag_falloff(0.25)).abs() < 1e-6);
+    }
 }

@@ -3,83 +3,14 @@
 //! Num PC de mesa a consulta falha e a thread sai. Com brilho_mac=1 o valor vai para o aviso do Mac (som.rs).
 
 use comum::windows::core::*;
-use comum::windows::Win32::Foundation::*;
-use comum::windows::Win32::Graphics::Gdi::*;
 use comum::windows::Win32::System::Com::*;
-use comum::windows::Win32::System::SystemInformation::GetTickCount64;
 use comum::windows::Win32::System::Wmi::*;
-use comum::windows::Win32::UI::Accessibility::*;
-use comum::windows::Win32::UI::WindowsAndMessaging::*;
-use comum::Global;
 
 use crate::{ilha, log, shell, som};
-
-static NATIVE_INDICATOR: Global<(HWND, u64)> = Global::new((HWND(std::ptr::null_mut()), 0));
-
-fn is_hardware_indicator(window: HWND) -> bool {
-    unsafe {
-        if !IsWindowVisible(window).as_bool()
-            || shell::class_name(window) != "XamlExplorerHostIslandWindow"
-            || GetWindowTextLengthW(window) != 0
-        {
-            return false;
-        }
-        let mut pid = 0;
-        let mut explorer_pid = 0;
-        GetWindowThreadProcessId(window, Some(&mut pid));
-        GetWindowThreadProcessId(GetShellWindow(), Some(&mut explorer_pid));
-        if pid == 0 || pid != explorer_pid {
-            return false;
-        }
-        if FindWindowExW(
-            window, None, w!("Windows.UI.Composition.DesktopWindowContentBridge"),
-            w!("DesktopWindowXamlSource"),
-        ).is_err() {
-            return false;
-        }
-        let mut rect = RECT::default();
-        let mut monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowRect(window, &mut rect).is_err()
-            || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mut monitor).as_bool()
-        {
-            return false;
-        }
-        (1..=(monitor.rcMonitor.right - monitor.rcMonitor.left) / 3).contains(&(rect.right - rect.left))
-            && (1..=(monitor.rcMonitor.bottom - monitor.rcMonitor.top) / 5).contains(&(rect.bottom - rect.top))
-    }
-}
-
-fn hide_indicator(window: HWND) {
-    if is_hardware_indicator(window) {
-        unsafe { let _ = ShowWindowAsync(window, SW_HIDE); }
-    }
-}
-
-pub fn hide_duplicate() {
-    let indicator = NATIVE_INDICATOR.get();
-    indicator.1 = unsafe { GetTickCount64() } + 650;
-    hide_indicator(indicator.0);
-}
-
-unsafe extern "system" fn on_indicator(_: HWINEVENTHOOK, _: u32, window: HWND, object: i32, child: i32, _: u32, _: u32) {
-    if window.0.is_null() || object != OBJID_WINDOW.0 || child != 0
-        || !is_hardware_indicator(window)
-    {
-        return;
-    }
-    let indicator = NATIVE_INDICATOR.get();
-    indicator.0 = window;
-    if GetTickCount64() < indicator.1 {
-        hide_indicator(window);
-    }
-}
 
 pub fn start() {
     if shell::foto() {
         return;
-    }
-    unsafe {
-        let _ = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_indicator), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
     }
     std::thread::spawn(|| unsafe {
         if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() {

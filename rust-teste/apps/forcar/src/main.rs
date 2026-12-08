@@ -91,7 +91,7 @@ fn btn_h() -> f32 {
 }
 
 fn our_name(exe: &str) -> String {
-    const T: [(&str, &str, &str); 20] = [
+    const T: [(&str, &str, &str); 21] = [
         ("wacosfinder.exe", "Finder", "Finder"),
         ("wacossettings.exe", "Ajustes do Sistema", "System Settings"),
         ("wacosactivitymonitor.exe", "Monitor de Atividade", "Activity Monitor"),
@@ -106,6 +106,7 @@ fn our_name(exe: &str) -> String {
         ("wacosclock.exe", "Relógio", "Clock"),
         ("wacosweather.exe", "Clima", "Weather"),
         ("wacosmaps.exe", "Mapas", "Maps"),
+        ("wacosappstore.exe", "App Store", "App Store"),
         ("wacossafari.exe", "Safari", "Safari"),
         ("wacoscontacts.exe", "Contatos", "Contacts"),
         ("wacosphotos.exe", "Fotos", "Photos"),
@@ -224,7 +225,10 @@ extern "system" fn on_win(h: HWND, l: LPARAM) -> BOOL {
             ap.path = path.clone();
             ap.name = our_name(&exe);
             if ap.name.is_empty() {
-                ap.name = describe(&path);
+                ap.name = {
+                    let d = describe(&path);
+                    comum::util::nome_chromium(&path, &d).unwrap_or(d) // o Helium e outros Chromium não viram "Chrome"
+                };
             }
             if ap.name.contains('.') && !ap.name.contains(' ') {
                 let mut t = [0u16; 128];

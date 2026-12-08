@@ -7,7 +7,13 @@ pub fn g_mod() -> HINSTANCE {
 }
 pub const PROP: PCWSTR = w!("MacJanela"); // janela já tratada
 pub const PROP_MENU: PCWSTR = w!("MacJanelaMenu"); // a barra de menus guardada (a barra do Shell lê daqui)
-pub const PROP_INFO: PCWSTR = w!("MacJanelaInfo");
+/// o ponteiro para o Info desta cópia da DLL. O nome leva o endereço do módulo: cada instalação deixa outra cópia
+/// carregada nos apps abertos (o Ableton tinha 6) e, com um nome só, uma versão lia o Info de outra com o layout
+/// errado (lixo numa String do diagnóstico: o Ableton caía em memcpy e por falta de memória, 05/12/2026)
+pub fn prop_info() -> PCWSTR {
+    static NOME: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
+    PCWSTR(NOME.get_or_init(|| comum::util::wz(&format!("MacJanelaInfo-{:x}", g_mod().0 as usize))).as_ptr())
+}
 pub const SUBCLASS_ID: usize = 0x4D41434A;
 pub static G_MSG_TILE: AtomicU32 = AtomicU32::new(0); // "MacJanelaEncaixar"
 /// carregada pelo próprio app do WacOS (WacOSPropria, barra_mac.h), não pelo gancho do Shell
@@ -15,7 +21,7 @@ pub static G_PROPRIO: AtomicBool = AtomicBool::new(false);
 pub static G_MSG_UNDO: AtomicU32 = AtomicU32::new(0);
 pub static G_MSG_ZOOM: AtomicU32 = AtomicU32::new(0);
 /// barra própria: ler a tela custa ~5,5 ms e a foto do app até ~30 ms, na thread da janela DELE (não baixar sem medir)
-pub const RELE_COR_MS: u32 = 100;
+pub const RELE_COR_MS: u32 = 33; // logo depois de ativar/trocar o tema: a cor do app lida a cada quadro (antes 100 ms)
 pub const REFOTO_MS: u32 = 250;
 pub const CLR_INVALID: u32 = 0xFFFF_FFFF;
 
@@ -135,6 +141,9 @@ pub struct Info {
     pub recusa_n: u8,
     /// quantas vezes a recusa já trocou nesta janela
     pub recusa_trocas: u8,
+    /// quando foi a última troca confirmada (as trocas zeram 2 min depois) e até quando a faixa fica recusada depois de 4
+    pub recusa_troca_at: u32,
+    pub recusa_pausa_ate: u32,
     /// último desenho da barra por mudança de título (WM_SETTEXT)
     pub titulo_at: u32,
     pub capas_vis: RECT,
@@ -159,6 +168,46 @@ pub struct Info {
     /// então nada de grupo movido; com o lado esquerdo ocupado pelo app, os botões vão para a direita (direita)
     pub cromo: bool,
     pub direita: bool,
+    /// a última medida achou à esquerda algo que não anda (só para o shell.log não repetir)
+    pub sobra_avisada: bool,
+    /// a briga pela ordem das filhas com o WinUI: quantas vezes a faixa voltou ao topo neste segundo e desde quando
+    pub topo_n: u32,
+    pub topo_at: u32,
+    pub topo_avisado: bool,
+    /// a região dada à InputNonClientPointerSource do WinUI (janela, recorte, largura, altura)
+    pub regiao_entrada: (isize, RECT, i32, i32),
+    /// a última altura da barra medida pela esquerda que foi para o log (WhatsApp)
+    pub bar_h_esq_avisada: i32,
+    /// já houve uma medida da barra (as seguintes só mudam a recusa confirmada por uma segunda)
+    pub medida_feita: bool,
+    /// diagnóstico (linhas "barra:" a cada 5 s com atividade): pinturas, pinturas iguais à anterior (não enviadas à
+    /// composição), fotos da janela e o motivo da última
+    pub n_pint: u32,
+    pub n_igual: u32,
+    pub n_foto: u32,
+    /// as cópias (grupo, ˅, grupo da direita) mudaram de lugar ou tamanho
+    pub n_geo: u32,
+    /// x (px da faixa) do ponteiro em cima de uma cópia: o véu do realce vai no botão debaixo dele
+    pub sobre_x: i32,
+    /// altura (px) dos botões do Windows que o app desenha embaixo da faixa, pelo hit-test dele (HTCLOSE); 0 = não medida
+    pub botoes_h: i32,
+    pub n_cor: u32,
+    /// os botões do WinUI escondidos de novo (o app tirou a região) e a faixa posta de volta no topo das filhas
+    pub n_regiao: u32,
+    pub n_topo: u32,
+    /// a última troca de cor: esquerda antes/depois, direita antes/depois, altura antes/depois (sem String: nada no
+    /// heap só para o diagnóstico)
+    pub cor_ult: [u32; 6],
+    pub diag_at: u32,
+    pub foto_motivo: &'static str,
+    pub ultimo_hash: u64,
+    /// a cor da barra do app por estado ([inativa, ativa]): esquerda e direita. Lembrada no Registro por programa e
+    /// classe, a faixa já abre e troca de estado na cor certa, sem esperar a leitura da tela
+    pub cores_mem: [(u32, u32); 2],
+    pub cores_ok: [bool; 2],
+    pub ativou_at: u32,
+    pub cor_mudou_at: u32,
+    pub cor_conferida: bool,
     /// tamanho com que o recorte arredondado foi feito (0 = sem recorte)
     pub rgn: SIZE,
     pub il: i32,
@@ -242,6 +291,8 @@ impl Info {
             recusa: false,
             recusa_n: 0,
             recusa_trocas: 0,
+            recusa_troca_at: 0,
+            recusa_pausa_ate: 0,
             titulo_at: 0,
             capas_vis: RECT::default(),
             capas_at: 0,
@@ -259,6 +310,31 @@ impl Info {
             cor_foto_ativa: -1,
             cromo: false,
             direita: false,
+            sobra_avisada: false,
+            topo_n: 0,
+            topo_at: 0,
+            topo_avisado: false,
+            regiao_entrada: (0, RECT::default(), 0, 0),
+            bar_h_esq_avisada: 0,
+            medida_feita: false,
+            n_pint: 0,
+            n_igual: 0,
+            n_foto: 0,
+            n_geo: 0,
+            sobre_x: 0,
+            botoes_h: 0,
+            n_cor: 0,
+            n_regiao: 0,
+            n_topo: 0,
+            cor_ult: [0; 6],
+            diag_at: 0,
+            foto_motivo: "",
+            ultimo_hash: 0,
+            cores_mem: [(0, 0); 2],
+            cores_ok: [false; 2],
+            ativou_at: 0,
+            cor_mudou_at: 0,
+            cor_conferida: true,
             rgn: SIZE::default(),
             il: -1,
             it: 0,
@@ -279,7 +355,7 @@ impl Info {
 }
 /// o Info guardado na janela (propriedade "MacJanelaInfo")
 pub fn info_of(h: HWND) -> Option<&'static mut Info> {
-    let p = unsafe { GetPropW(h, PROP_INFO) }.0 as *mut Info;
+    let p = unsafe { GetPropW(h, prop_info()) }.0 as *mut Info;
     if p.is_null() {
         None
     } else {
@@ -512,7 +588,9 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     }
     // barra própria (Chrome, Discord, Electron): os três botões do Mac à esquerda e a faixa da cor da barra por cima
     // dos botões do Windows, SEM converter o maximizar (o F11 continua o dele) e sem recorte. barra_mac_propria=1 liga.
-    if (cap as f32) < 20.0 * sc && barra_propria() && st & WS_THICKFRAME.0 != 0 && st & WS_MAXIMIZEBOX.0 != 0 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0 && !fullscreen(h) {
+    // interface da direita para a esquerda (Spotify em árabe): o Chromium espelha a janela inteira (WS_EX_LAYOUTRTL), a
+    // faixa filha e as cópias saíam no lado errado e o app parava de responder aos cliques. Fica a barra do app
+    if (cap as f32) < 20.0 * sc && ex & WS_EX_LAYOUTRTL.0 == 0 && barra_propria() && st & WS_THICKFRAME.0 != 0 && st & WS_MAXIMIZEBOX.0 != 0 && ex & (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) == 0 && !fullscreen(h) {
         let cls = class_name(h);
         if ((cls == "Chrome_WidgetWin_1" && processo_chromium()) || jogos::classe_barra_propria(&cls)) && wr.right - wr.left >= 300 && wr.bottom - wr.top >= 200 {
             return 2;
@@ -906,7 +984,13 @@ pub fn bar_rect(i: &mut Info) -> RECT {
     }
     let mut f = frame_rect(i.owner);
     let sc = scale(i.owner);
-    let h = if i.bar_h != 0 { i.bar_h } else { (32.0 * sc) as i32 };
+    // nunca mais baixa que os botões do Windows do app: o Claude tem a barra de 35 px e o Fechar de 36; na linha de baixo
+    // o mouse de verdade chegava ao Fechar (dica "Close" e o vermelho)
+    let mut h = if i.bar_h != 0 { i.bar_h } else { (32.0 * sc) as i32 }.max(i.botoes_h);
+    // a cópia de uma aba levada (Windows Terminal) vai até o pé da barra, abaixo dos botões do app: a faixa também
+    if i.custom && i.chunk_w != 0 {
+        h = h.max(i.chunk_top + i.chunk_h);
+    }
     if i.capas {
         f.left = i.capas_vis.left;
         f.right = i.capas_vis.right;
@@ -1170,14 +1254,29 @@ pub fn paint(i: &mut Info) {
             let mut c = dst;
             let _ = ScreenToClient(i.owner, &mut c);
             let _ = GdiFlush();
+            i.n_pint += 1;
             if !bits.is_null() {
-                dc_faixa(i, bits, w_, h);
+                // igual à última (o mesmo desenho, do mesmo tamanho): não vai para a composição. Cada envio era um quadro
+                // novo do DWM, e o mouse passando pela barra mandava vários por segundo
+                let px = std::slice::from_raw_parts(bits as *const u64, (w_ * h / 2) as usize);
+                let mut hs = 0xcbf2_9ce4_8422_2325u64 ^ ((w_ as u64) << 32 | h as u64);
+                for v in px {
+                    hs = (hs ^ v).wrapping_mul(0x100_0000_01b3);
+                }
+                if hs == i.ultimo_hash && i.dc_w == w_ && i.dc_h == h {
+                    i.n_igual += 1;
+                } else {
+                    i.ultimo_hash = hs;
+                    dc_faixa(i, bits, w_, h);
+                }
             }
+            diag_barra(i);
             // só quando muda de lugar/tamanho ou não está no topo das filhas (a cada movimento o app redesenhava à toa)
             let cur = win_rect(i.overlay);
             let mut cc = POINT { x: cur.left, y: cur.top };
             let _ = ScreenToClient(i.owner, &mut cc);
-            if cc.x != c.x || cc.y != c.y || cur.right - cur.left != w_ || cur.bottom - cur.top != h || GetWindow(i.owner, GW_CHILD).unwrap_or_default() != i.overlay {
+            if cc.x != c.x || cc.y != c.y || cur.right - cur.left != w_ || cur.bottom - cur.top != h || !faixa_no_topo(i) {
+                i.n_topo += 1;
                 let _ = SetWindowPos(i.overlay, HWND_TOP, c.x, c.y, w_, h, SWP_NOACTIVATE);
             }
             // a faixa filha só onde ela desenha (PR #263). O Chromium desenha a linha das abas numa filha IRMÃ
@@ -1187,7 +1286,28 @@ pub fn paint(i: &mut Info) {
             if i.custom {
                 let f = frame_rect(i.owner);
                 let (ox, oy) = (f.left - r.left, f.top - r.top);
-                let rg = CreateRectRgn(0, 0, w_.min((patch_left(i) * sc).ceil() as i32), h);
+                let abas = !GetPropW(i.owner, w!("MacJanelaAbas")).0.is_null();
+                let pl = w_.min((patch_left(i) * sc).ceil() as i32);
+                // Chrome com o gancho: o "pé" curvo da 1ª aba (embaixo, ~8 pt de altura) entra na área reservada antes
+                // dela e a faixa cortava a curva num degrau quadrado (07/12/2026). Embaixo, abaixo do ˅ escondido, a
+                // faixa só vai até o fim do verde; o resto é do Chrome (mesma cor da linha, sem degrau)
+                let (lx0, lp, lr) = lights_layout(i);
+                let fim_verde = ((lx0 + 2.0 * lp + lr + 1.0) * sc).ceil() as i32;
+                let pe = if abas && i.bar_h > 0 && fim_verde < pl {
+                    let mut t0 = oy + i.bar_h - (10.0 * sc).ceil() as i32;
+                    if i.seta_w > 0 {
+                        t0 = t0.max(oy + i.seta_y + i.seta_h);
+                    }
+                    t0.clamp(0, h)
+                } else {
+                    h
+                };
+                let rg = CreateRectRgn(0, 0, pl, pe);
+                if pe < h {
+                    let p = CreateRectRgn(0, pe, fim_verde, h);
+                    let _ = CombineRgn(rg, rg, p, RGN_OR);
+                    let _ = DeleteObject(p);
+                }
                 let add = |l: i32, t: i32, rr: i32, bb: i32| {
                     let (l, t, rr, bb) = (l.max(0), t.max(0), rr.min(w_), bb.min(h));
                     if rr <= l || bb <= t {
@@ -1197,7 +1317,10 @@ pub fn paint(i: &mut Info) {
                     let _ = CombineRgn(rg, rg, p, RGN_OR);
                     let _ = DeleteObject(p);
                 };
-                add(w_ - (patch_r(i) * sc).ceil() as i32, 0, w_, if i.bar_h > 0 { h.min(i.bar_h) } else { h }); // a da direita: só a linha das abas
+                // a da direita: só a linha das abas no Chrome com o gancho; nos outros, a altura toda da faixa (os botões
+                // do Windows desenhados pelo app vão até embaixo, e a ponta vermelha do Fechar aceso aparecia por baixo)
+                // (no Chrome, até o fim do Fechar dele: sobrava a linha de baixo do Fechar aceso, um risco vermelho)
+                add(w_ - (patch_r(i) * sc).ceil() as i32, 0, w_, if i.bar_h > 0 && abas { h.min(i.bar_h.max(i.botoes_h)) } else { h });
                 if i.chunk_w > 0 {
                     add(ox + i.chunk_dst, oy + i.chunk_top, ox + i.chunk_dst + i.chunk_w, oy + i.chunk_top + i.chunk_h);
                 }
@@ -1292,13 +1415,19 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         if patch_left(i) > 0.0 {
             fill(i.left_color, rf(0.0, 0.0, patch_left(i), hh), true);
         }
-        fill(i.right_color, rf(ww - patch_r(i), 0.0, ww, hh), false);
+        // por cima dos botões do Windows: canto reto. Quem arredonda a janela é o DWM; o nosso arco de 8 pt não casava com o
+        // dele e a ponta do Fechar aceso (vermelho) aparecia no canto (Chrome, 06/12/2026)
+        b.SetColor(&cor_d2d(i.right_color, 1.0));
+        rt.FillRectangle(&rf(ww - patch_r(i), 0.0, ww, hh), b);
         if i.filho {
             // o grupo movido e o ˅ (cópias da foto do app), no lugar deles na faixa
             let fr = frame_rect(owner);
             let (ox, oy) = ((fr.left - r.left) as f32 / sc, (fr.top - r.top) as f32 / sc);
             // realce do mouse: o app não acende o botão com o mouse repassado por mensagem; a faixa põe um véu claro
+            // (no Chromium, nas cópias da direita, nada: o mouse não vai mais para o app ali e o véu era a única coisa que
+            // aparecia ao passar o mouse no canto do Claude; a cópia fica igual ao app parado)
             let dark_ = i.dark;
+            let sobre_x = i.sobre_x as f32 / sc;
             let img = |px: &[u32], iw: i32, ih: i32, dx: f32, dy: f32, realce: bool| {
                 if iw <= 0 || ih <= 0 || px.len() != (iw * ih) as usize {
                     return;
@@ -1306,19 +1435,26 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
                 let bp = D2D1_BITMAP_PROPERTIES { pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0 * sc, dpiY: 96.0 * sc };
                 let Ok(bm) = rt.CreateBitmap(D2D_SIZE_U { width: iw as u32, height: ih as u32 }, Some(px.as_ptr() as *const _), (iw * 4) as u32, &bp) else { return };
                 rt.DrawBitmap(&bm, Some(&rf(dx, dy, dx + iw as f32 / sc, dy + ih as f32 / sc)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None);
-                if realce && iw as f32 / sc <= 44.0 {
+                if realce {
                     b.SetColor(&if dark_ { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.07) });
-                    rt.FillRoundedRectangle(&rr(rf(dx + 1.0, dy + 1.0, dx + iw as f32 / sc - 1.0, dy + ih as f32 / sc - 1.0), 6.0, 6.0), b);
+                    let (x0, x1) = if iw as f32 / sc <= 44.0 {
+                        (dx + 1.0, dx + iw as f32 / sc - 1.0)
+                    } else {
+                        // grupo largo (o ⤢ e o ▭ do Claude): só o botão debaixo do ponteiro, ~28 pt
+                        let c = sobre_x.clamp(dx + 14.0, dx + iw as f32 / sc - 14.0);
+                        (c - 14.0, c + 14.0)
+                    };
+                    rt.FillRoundedRectangle(&rr(rf(x0, dy + 1.0, x1, dy + ih as f32 / sc - 1.0), 6.0, 6.0), b);
                 }
             };
             if i.chunk_w > 0 {
                 img(&i.img_grupo, i.chunk_w, i.chunk_h, ox + i.chunk_dst as f32 / sc, oy + i.chunk_top as f32 / sc, false);
             }
             if i.seta_w > 0 {
-                img(&i.img_seta, i.seta_w, i.seta_h, ww - 8.0 - i.seta_w as f32 / sc, oy + i.seta_y as f32 / sc, i.sobre == 2);
+                img(&i.img_seta, i.seta_w, i.seta_h, ww - 8.0 - i.seta_w as f32 / sc, oy + i.seta_y as f32 / sc, i.sobre == 2 && !i.cromo);
             }
             if i.gr_w > 0 {
-                img(&i.img_grupo_r, i.gr_w, i.gr_h, ww - 10.0 - i.gr_w as f32 / sc, oy + i.gr_top as f32 / sc, i.sobre == 3);
+                img(&i.img_grupo_r, i.gr_w, i.gr_h, ww - 10.0 - i.gr_w as f32 / sc, oy + i.gr_top as f32 / sc, i.sobre == 3 && !i.cromo);
             }
         }
         if i.capas && !zoomed(owner) {
@@ -1396,10 +1532,17 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         } else {
             col(0.0, 0.0, 0.0, 0.18)
         });
-        rt.FillEllipse(&ell(c, lr, lr), b);
+        // Golden Gate: a imagem do botão já traz a borda; o disco liso por baixo e o aro escuro por cima apareciam na
+        // borda semitransparente dela (contorno escuro, "anti-aliasing errado" no Chrome)
+        let gg = semaforo::aqua() && !leopard::on();
+        if !gg {
+            rt.FillEllipse(&ell(c, lr, lr), b);
+        }
         semaforo::gloss(rt, c, lr, b);
-        b.SetColor(&col(0.0, 0.0, 0.0, 0.12));
-        rt.DrawEllipse(&ell(c, lr - 0.25, lr - 0.25), b, 0.5, None);
+        if !gg {
+            b.SetColor(&col(0.0, 0.0, 0.0, 0.12));
+            rt.DrawEllipse(&ell(c, lr - 0.25, lr - 0.25), b, 0.5, None);
+        }
         if !i.hover_lights || !can[k] {
             continue;
         }
@@ -1533,6 +1676,81 @@ pub fn saved_color(h: HWND) -> u32 {
         return saved_color(HWND::default()); // diálogo novo: a do programa por enquanto
     }
     CLR_INVALID
+}
+/// barra própria: as duas cores (esquerda, direita) da barra do app ativa ou inativa, por programa e classe
+fn cores_nome(h: HWND, ativa: bool) -> String {
+    format!("{}|{}|{}", exe_name(), class_name(h), if ativa { "propria-ativa" } else { "propria-inativa" })
+}
+pub fn cores_lidas(h: HWND, ativa: bool) -> Option<(u32, u32)> {
+    let mut v = 0u64;
+    let mut cb = 8u32;
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, COLORS_KEY, pc(&wz(&cores_nome(h, ativa))), RRF_RT_REG_QWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut cb)) }
+        .is_ok()
+        .then_some(((v >> 32) as u32, v as u32))
+}
+pub fn cores_gravar(h: HWND, ativa: bool, c: (u32, u32)) {
+    let nome = cores_nome(h, ativa);
+    let _ = std::thread::Builder::new().spawn(move || unsafe {
+        let v = ((c.0 as u64) << 32 | c.1 as u64).to_le_bytes();
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, COLORS_KEY, pc(&wz(&nome)), REG_QWORD.0, Some(v.as_ptr() as *const _), 8);
+    });
+}
+/// a cor lembrada do estado `ativa` vai já para a faixa (abrir, ativar, desativar): false se não há
+pub fn cores_do_estado(i: &mut Info, ativa: bool) -> bool {
+    let k = ativa as usize;
+    if !i.cores_ok[k] {
+        return false;
+    }
+    let (l, r) = i.cores_mem[k];
+    i.left_color = l;
+    i.right_color = r;
+    i.dark = luma_escura_(l);
+    true
+}
+fn luma_escura_(c: u32) -> bool {
+    (get_r(c) as u32 * 299 + get_g(c) as u32 * 587 + get_b(c) as u32 * 114) / 1000 < 128
+}
+/// uma linha "barra:" a cada 5 s com atividade: quantas pinturas (e quantas iguais à anterior, que não foram para a
+/// composição) e fotos da janela, com o motivo da última foto
+pub fn diag_barra(i: &mut Info) {
+    let agora = tick() | 1;
+    if i.diag_at == 0 {
+        i.diag_at = agora;
+        return;
+    }
+    if agora.wrapping_sub(i.diag_at) < 5000 {
+        return;
+    }
+    if i.n_pint + i.n_foto + i.n_regiao + i.n_topo > 0 {
+        conta(
+            i.owner,
+            &format!(
+                "5 s: {} pinturas ({} iguais, não enviadas), {} fotos da janela{}, {} trocas de cor{}, {} vezes as cópias mudaram de lugar, {} botões do WinUI escondidos de novo, {} vezes a faixa de volta ao topo",
+                i.n_pint,
+                i.n_igual,
+                i.n_foto,
+                if i.n_foto > 0 { format!(" (última: {})", i.foto_motivo) } else { String::new() },
+                i.n_cor,
+                if i.n_cor > 0 {
+                    let c = i.cor_ult;
+                    format!(" (última: esq {:06X}->{:06X} dir {:06X}->{:06X} altura {}->{})", c[0], c[1], c[2], c[3], c[4], c[5])
+                } else {
+                    String::new()
+                },
+                i.n_geo,
+                i.n_regiao,
+                i.n_topo
+            ),
+        );
+    }
+    i.n_cor = 0;
+    i.n_regiao = 0;
+    i.n_topo = 0;
+    i.n_pint = 0;
+    i.n_igual = 0;
+    i.n_foto = 0;
+    i.n_geo = 0;
+    i.diag_at = agora;
 }
 /// grava em outra thread: escrever no Registro também espera o disco
 pub fn save_color(h: HWND, c: u32) {
@@ -1945,4 +2163,48 @@ pub fn update_shadow(i: &mut Info) {
     }
     i.shadow.update(i.active, Some(vis));
     update_corners(i, vis);
+}
+
+/// diagnóstico: conta ao Shell (shell.log, linhas "barra:") uma mudança da barra nesta janela. Só em mudanças de estado
+/// (pegar, soltar, recusar, lado, animação presa), por WM_COPYDATA com 50 ms de limite: nada de disco aqui
+pub fn conta(h: HWND, t: &str) {
+    let Some(sh) = find_window("ShellMensagens") else { return };
+    let s = format!("{} {:x} [{}] {}", exe_name(), h.0 as usize, class_name(h), t);
+    let w: Vec<u16> = s.encode_utf16().chain(std::iter::once(0)).collect();
+    let cd = COPYDATASTRUCT { dwData: 0x474F_4C4A, cbData: (w.len() * 2) as u32, lpData: w.as_ptr() as *mut _ }; // 'JLOG'
+    unsafe {
+        let _ = SendMessageTimeoutW(sh, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 50, None);
+    }
+}
+/// medindo os botões do app: o owner_proc devolve o hit-test real dele
+pub static MEDINDO_BOTOES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// barra própria: até onde vão os botões do Windows que o app desenha (o Fechar no canto direito), pelo hit-test dele
+pub fn medir_botoes(i: &mut Info) {
+    if !i.custom || zoomed(i.owner) && fullscreen(i.owner) {
+        return;
+    }
+    let f = frame_rect(i.owner);
+    let sc = scale(i.owner);
+    let x = f.right - (12.0 * sc) as i32;
+    let max = (64.0 * sc) as i32;
+    let mut fim = 0;
+    let mut y = 0;
+    // o hit-test do próprio app: com a faixa à mostra, o owner_proc troca os botões por "barra de título" e a medida
+    // voltava 0 (a faixa encolhia de novo e a última linha do Fechar do Chrome aparecia vermelha)
+    MEDINDO_BOTOES.store(true, std::sync::atomic::Ordering::SeqCst);
+    while y < max {
+        let l = LPARAM(((x as u16 as u32) | (((f.top + y) as u16 as u32) << 16)) as i32 as isize);
+        let ht = unsafe { SendMessageW(i.owner, WM_NCHITTEST, WPARAM(0), l) }.0 as u32;
+        if ht == HTCLOSE {
+            fim = y + 1;
+        } else if fim > 0 {
+            break;
+        }
+        y += 1;
+    }
+    MEDINDO_BOTOES.store(false, std::sync::atomic::Ordering::SeqCst);
+    if fim != i.botoes_h {
+        i.botoes_h = fim;
+        place_overlay(i);
+    }
 }

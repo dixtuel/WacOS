@@ -174,7 +174,7 @@ mod tiling {
             let th = ui::format(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_LEADING);
             for f in [&tf, &th] {
                 let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP);
             }
             let txt = |s: &str, f: &IDWriteTextFormat, r: RectF, c: Cor| {
                 br.SetColor(&c);

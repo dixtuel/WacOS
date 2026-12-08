@@ -188,7 +188,8 @@ pub fn picker_recall(start: &mut String) {
         s().view = crate::opcoes::view_from(s().pick_view);
     }
     let exe = owner_exe();
-    if exe.is_empty() {
+    // Discord (Ren!, 06/12): a pasta pedida pelo programa (a do projeto no FL Studio) ganha da lembrada
+    if exe.is_empty() || s().pick.fixed {
         return;
     }
     for (k, v) in memory() {

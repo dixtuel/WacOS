@@ -690,19 +690,23 @@ fn set_due(id: i32, opt: i32) {
     }
     save();
 }
+fn repeat_days(due: i64, days: i64) -> i64 {
+    let next = to_min(&local_days(due, days));
+    if next > due { next } else { due + days * 1440 }
+}
 fn advance(r: &mut Rem) {
     let now = now_min();
     loop {
         match r.repeat {
-            1 => r.due += 24 * 60,
+            1 => r.due = repeat_days(r.due, 1),
             2 => loop {
-                r.due += 24 * 60;
+                r.due = repeat_days(r.due, 1);
                 let d = from_min(r.due).wDayOfWeek;
                 if d != 0 && d != 6 {
                     break;
                 }
             },
-            3 => r.due += 7 * 24 * 60,
+            3 => r.due = repeat_days(r.due, 7),
             4 | 5 => {
                 let mut s = from_min(r.due);
                 (s.wYear, s.wMonth, s.wDay) = repeat::add_months(s.wYear, s.wMonth, s.wDay, if r.repeat == 4 { 1 } else { 12 });

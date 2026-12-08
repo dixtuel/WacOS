@@ -1450,9 +1450,9 @@ pub fn format(size: f32, wt: DWRITE_FONT_WEIGHT, icons: bool, a: DWRITE_TEXT_ALI
     let fam = if icons { icon_family() } else { family() };
     let tf = cjk::format(dw(), &fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").or_else(|| cjk::format(dw(), "Segoe UI", wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")).expect("fonte");
     unsafe {
-        let _ = tf.SetTextAlignment(a);
+        let _ = comum::cjk::alinhar(&tf, a);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     tf
 }
@@ -1464,7 +1464,7 @@ pub fn format_face(face: &str, size: f32, wt: DWRITE_FONT_WEIGHT) -> IDWriteText
     match cjk::format(dw(), face, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br") {
         Some(tf) => unsafe {
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             tf
         },
         None => fmt(size, wt),
@@ -1776,9 +1776,16 @@ fn reduz(img: Img, lado: u32) -> Img {
 /// quadrado da cor de destaque (vermelho no PC de quem relatou). A barra de tarefas usa o logo sem placa do pacote
 /// (<logo>.targetsize-N_altform-unplated.png): o mesmo aqui, o menor que cubra px (ou o maior que houver)
 fn logo_sem_placa(aumid: &str, px: i32) -> Option<Img> {
-    use comum::windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
     let (familia, app_id) = aumid.split_once('!')?;
-    let dir = unsafe {
+    let dir = pasta_do_pacote(familia)?;
+    let man = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+    logo_do_manifesto(&man, app_id, &dir, px)
+}
+/// a pasta instalada agora do pacote desta família (Nome_editor): muda a cada atualização do app
+/// (WindowsApps\Nome_versão_arquitetura__editor)
+pub fn pasta_do_pacote(familia: &str) -> Option<String> {
+    use comum::windows::Win32::Storage::Packaging::Appx::{GetPackagePathByFullName, GetPackagesByPackageFamily};
+    unsafe {
         let fam = wz(familia);
         let (mut n, mut buf) = (0u32, 0u32);
         let _ = GetPackagesByPackageFamily(pc(&fam), &mut n, None, &mut buf, PWSTR::null());
@@ -1799,9 +1806,11 @@ fn logo_sem_placa(aumid: &str, px: i32) -> Option<Img> {
         if GetPackagePathByFullName(PCWSTR(nomes[0].0), &mut len, PWSTR(p.as_mut_ptr())).is_err() {
             return None;
         }
-        from_w(&p)
-    };
-    let man = std::fs::read_to_string(format!("{dir}\\AppxManifest.xml")).ok()?;
+        Some(from_w(&p))
+    }
+}
+fn logo_do_manifesto(man: &str, app_id: &str, dir: &str, px: i32) -> Option<Img> {
+    let dir = dir.to_string();
     // o Square44x44Logo da <Application Id="..."> deste app (ou o primeiro do manifesto)
     let bloco = man.find(&format!("Id=\"{app_id}\"")).map(|i| &man[i..]).unwrap_or(&man);
     let k = bloco.find("Square44x44Logo=\"")? + "Square44x44Logo=\"".len();
@@ -1943,9 +1952,9 @@ pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
         let mx = (pg.left + pg.right) / 2.0;
         let text = |t: &str, fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, bx: RectF| {
             let Some(tf) = cjk::format(&dwf, fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br") else { return };
-            let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             let ws = w(t);
             rt.DrawText(&ws, &tf, &bx, &br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         };
@@ -1997,7 +2006,7 @@ pub fn doc_pixels(name: &str, px: i32) -> Option<Img> {
             }
             if glyph != 0 {
                 br.SetColor(&gc);
-                text(&String::from_utf16_lossy(&[glyph]), "Segoe Fluent Icons", (0.34 * s).round(), DWRITE_FONT_WEIGHT_NORMAL, rf(pg.left, pg.top + 0.15 * ph, pg.right, pg.top + 0.65 * ph));
+                text(&String::from_utf16_lossy(&[glyph]), &icon_family(), (0.34 * s).round(), DWRITE_FONT_WEIGHT_NORMAL, rf(pg.left, pg.top + 0.15 * ph, pg.right, pg.top + 0.65 * ph));
             }
             let label: String = ext.chars().take(4).collect::<String>().to_uppercase();
             if !label.is_empty() && s >= 28.0 {

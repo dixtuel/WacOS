@@ -38,6 +38,14 @@ pub enum Ev {
     ExtBaixada(String, String, bool),
     /// botão direito na página: o menu do motor vira o nosso (vidro do WacOS)
     Menu(Box<PedidoMenu>),
+    /// Ajustes > Geral > "Perguntar onde salvar": o diálogo abre depois, fora do evento
+    PerguntarDownload(Box<PedidoDownload>),
+    /// um site pediu câmera, microfone, localização...
+    Permissao(Box<PedidoPermissao>),
+    /// janela pop-up que a página abriu sozinha (bloqueada)
+    PopupBloqueado(String),
+    /// versão nova de uma extensão baixada (id no motor, pasta, pasta nova)
+    ExtAtualizada(String, String, String),
     /// a sincronização com o Chrome terminou (favoritos, visitas, extensões novos)
     Sincronizado(usize, usize, usize),
 }
@@ -54,6 +62,30 @@ pub struct ItemMotor {
     pub atalho: String,
     pub icone: Option<Vec<u8>>,
     pub filhos: Vec<ItemMotor>,
+}
+pub struct PedidoPermissao {
+    pub args: ICoreWebView2PermissionRequestedEventArgs,
+    pub adiar: ICoreWebView2Deferral,
+    pub dominio: String,
+    pub tipo: String,
+}
+/// o nome guardado de cada tipo de permissão
+pub fn tipo_permissao(k: COREWEBVIEW2_PERMISSION_KIND) -> &'static str {
+    match k {
+        COREWEBVIEW2_PERMISSION_KIND_MICROPHONE => "microphone",
+        COREWEBVIEW2_PERMISSION_KIND_CAMERA => "camera",
+        COREWEBVIEW2_PERMISSION_KIND_GEOLOCATION => "location",
+        COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS => "notifications",
+        COREWEBVIEW2_PERMISSION_KIND_CLIPBOARD_READ => "clipboard",
+        COREWEBVIEW2_PERMISSION_KIND_MULTIPLE_AUTOMATIC_DOWNLOADS => "downloads",
+        COREWEBVIEW2_PERMISSION_KIND_OTHER_SENSORS => "sensors",
+        _ => "other",
+    }
+}
+pub struct PedidoDownload {
+    pub args: ICoreWebView2DownloadStartingEventArgs,
+    pub adiar: ICoreWebView2Deferral,
+    pub sugerido: String,
 }
 pub struct PedidoMenu {
     pub args: ICoreWebView2ContextMenuRequestedEventArgs,
@@ -173,7 +205,9 @@ pub fn iniciar() {
         opts.set_are_browser_extensions_enabled(true);
         // barras de rolagem finas que somem, como as do macOS
         opts.set_scroll_bar_style(COREWEBVIEW2_SCROLLBAR_STYLE_FLUENT_OVERLAY);
-        opts.set_additional_browser_arguments("--disable-features=msSmartScreenProtection,msEdgeShoppingUI".into());
+        // Ajustes > Segurança: o aviso de site fraudulento é o SmartScreen do motor
+        let args_ = if a().ajustes.aviso_fraude { "--disable-features=msEdgeShoppingUI" } else { "--disable-features=msSmartScreenProtection,msEdgeShoppingUI" };
+        opts.set_additional_browser_arguments(args_.into());
     }
     let opts: ICoreWebView2EnvironmentOptions = opts.into();
     let dir = wz(&pasta_dados());
@@ -246,9 +280,13 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
             let _ = st.SetAreDevToolsEnabled(true);
             let _ = st.SetIsZoomControlEnabled(true);
             if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
-                // AutoPreenchimento: senhas e formulários (guardados no perfil do Chromium)
-                let _ = s4.SetIsPasswordAutosaveEnabled(true);
-                let _ = s4.SetIsGeneralAutofillEnabled(true);
+                // AutoPreenchimento: senhas e formulários (guardados no perfil do Chromium; Ajustes > Preenchimento)
+                let _ = s4.SetIsPasswordAutosaveEnabled(a().ajustes.autofill_senhas);
+                let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);
+            }
+            let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
+            if let Ok(s8) = st.cast::<ICoreWebView2Settings8>() {
+                let _ = s8.SetIsReputationCheckingRequired(a().ajustes.aviso_fraude);
             }
             if let Ok(s3) = st.cast::<ICoreWebView2Settings3>() {
                 // os atalhos do navegador ficam com a gente (AcceleratorKeyPressed), menos os da página
@@ -324,7 +362,14 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 if let Some(args) = args {
                     let u = texto_de(|p| args.Uri(p));
                     let _ = args.SetHandled(true);
-                    postar(Ev::NovaJanela(u));
+                    // Ajustes > Segurança > Bloquear janelas pop-up: só abre o que a pessoa pediu (clique)
+                    let mut pediu = BOOL(1);
+                    let _ = args.IsUserInitiated(&mut pediu);
+                    if a().ajustes.bloquear_popups && !pediu.as_bool() {
+                        postar(Ev::PopupBloqueado(u));
+                    } else {
+                        postar(Ev::NovaJanela(u));
+                    }
                 }
                 Ok(())
             })),
@@ -358,6 +403,26 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 &mut tk,
             );
         }
+        // permissões (câmera, microfone, localização, notificações...): a decisão fica guardada por site
+        let _ = wv.add_PermissionRequested(
+            &PermissionRequestedEventHandler::create(Box::new(move |_, args| {
+                let Some(args) = args else { return Ok(()) };
+                let u = texto_de(|p| args.Uri(p));
+                let dom = dados::dominio(&u);
+                let mut k = COREWEBVIEW2_PERMISSION_KIND::default();
+                let _ = args.PermissionKind(&mut k);
+                let tipo = tipo_permissao(k);
+                if let Some(sim) = dados::permissao(&dom, tipo) {
+                    let _ = args.SetState(if sim { COREWEBVIEW2_PERMISSION_STATE_ALLOW } else { COREWEBVIEW2_PERMISSION_STATE_DENY });
+                    return Ok(());
+                }
+                if let Ok(adiar) = args.GetDeferral() {
+                    postar(Ev::Permissao(Box::new(PedidoPermissao { args: args.clone(), adiar, dominio: dom, tipo: tipo.to_string() })));
+                }
+                Ok(())
+            })),
+            &mut tk,
+        );
         // botão direito: o nosso menu (o do motor tem a cara do Edge)
         if let Ok(w11) = wv.cast::<ICoreWebView2_11>() {
             let _ = w11.add_ContextMenuRequested(
@@ -425,9 +490,26 @@ fn configurar(id: u32, ctl: ICoreWebView2Controller) {
                 &DownloadStartingEventHandler::create(Box::new(move |_, args| {
                     if let Some(args) = args {
                         let _ = args.SetHandled(true);
+                        let mut caminho = texto_de(|p| args.ResultFilePath(p));
+                        // Ajustes > Geral: a pasta dos downloads e "perguntar onde salvar"
+                        if a().ajustes.perguntar_download {
+                            if let Ok(adiar) = args.GetDeferral() {
+                                postar(Ev::PerguntarDownload(Box::new(PedidoDownload { args: args.clone(), adiar, sugerido: caminho })));
+                                return Ok(());
+                            }
+                        }
+                        let pasta = a().ajustes.pasta_downloads.clone();
+                        if !pasta.is_empty() && std::path::Path::new(&pasta).is_dir() {
+                            if let Some(nome) = std::path::Path::new(&caminho).file_name() {
+                                let novo = std::path::Path::new(&pasta).join(nome).to_string_lossy().into_owned();
+                                let w_ = wz(&novo);
+                                if args.SetResultFilePath(pc(&w_)).is_ok() {
+                                    caminho = novo;
+                                }
+                            }
+                        }
                         if let Ok(op) = args.DownloadOperation() {
-                            let caminho = texto_de(|p| args.ResultFilePath(p));
-                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0 });
+                            a().downloads.push(crate::Download { op: Some(op), caminho, recebido: 0, total: 0, estado: 0, pausado: false });
                             postar(Ev::Download);
                         }
                     }
@@ -578,28 +660,63 @@ return [n,window.__sfI];}})()"#
 /// Leitor: o artigo limpo, na tipografia do Leitor do Safari (liga e desliga)
 pub fn leitor(wv: &ICoreWebView2, ligar: bool, escuro: bool) {
     if !ligar {
-        script(wv, "(function(){var d=document.getElementById('__wacos_leitor');if(d){d.remove();document.documentElement.style.overflow='';}})()", |_| {});
+        script(wv, "(function(){speechSynthesis.cancel();var d=document.getElementById('__wacos_leitor');if(d){d.remove();document.documentElement.style.overflow='';}})()", |_| {});
         return;
     }
-    let (bg, fg, sub) = if escuro { ("#1e1e1e", "#e6e6e6", "#9a9a9a") } else { ("#ffffff", "#1d1d1f", "#6e6e73") };
+    // o tema do Leitor (Safari: branco, sépia, cinza, preto; automático segue o modo escuro)
+    let tema = match a().ajustes.leitor_tema.as_str() {
+        "auto" => if escuro { "preto" } else { "branco" },
+        t => t,
+    };
+    let (bg, fg, sub) = match tema {
+        "sepia" => ("#f8f1e3", "#4f321c", "#8b6e55"),
+        "cinza" => ("#4a4a4d", "#d8d8da", "#a9a9ad"),
+        "preto" => ("#121212", "#d6d6d6", "#8e8e93"),
+        _ => ("#ffffff", "#1d1d1f", "#6e6e73"),
+    };
+    let fonte = match a().ajustes.leitor_fonte.as_str() {
+        "newyork" => "'New York','Iowan Old Style',Georgia,serif",
+        "georgia" => "Georgia,serif",
+        "palatino" => "'Palatino Linotype',Palatino,serif",
+        _ => "-apple-system,'SF Pro Text','Segoe UI Variable Text','Segoe UI',sans-serif",
+    };
+    let tam = a().ajustes.leitor_tam.clamp(14, 36);
     let js = format!(
-        r#"(function(){{if(document.getElementById('__wacos_leitor'))return;
+        r#"(function(){{var old=document.getElementById('__wacos_leitor');if(old)old.remove();
 function score(e){{var t=e.innerText||'';return t.length+e.querySelectorAll('p').length*120;}}
 var cand=[].slice.call(document.querySelectorAll('article,main,[role=main],.post,.entry-content,.article,#content,.content'));
 if(!cand.length)cand=[document.body];var best=cand[0];cand.forEach(function(c){{if(score(c)>score(best))best=c;}});
 var c=best.cloneNode(true);c.querySelectorAll('script,style,nav,aside,footer,form,iframe,button,svg,noscript,[aria-hidden=true],.ad,.ads,.share,.social,.comments').forEach(function(x){{x.remove();}});
 var h=document.querySelector('h1');var t=h?h.innerText:document.title;
 var d=document.createElement('div');d.id='__wacos_leitor';
-d.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow:auto;background:{bg};color:{fg};';
-d.innerHTML='<div style="max-width:680px;margin:0 auto;padding:56px 28px 120px;font:20px/1.6 -apple-system,\'SF Pro Text\',\'New York\',Georgia,serif"><div style="color:{sub};font:15px -apple-system,\'Segoe UI\',sans-serif;margin-bottom:6px">'+location.hostname.replace(/^www\./,'')+'</div><h1 style="font:700 34px/1.2 -apple-system,\'SF Pro Display\',\'Segoe UI\',sans-serif;margin:0 0 28px">'+t.replace(/</g,'&lt;')+'</h1><div id="__wl_c"></div></div>';
+d.style.cssText='position:fixed;inset:0;z-index:2147483647;overflow:auto;background:{bg};color:{fg};transition:background .25s,color .25s;';
+d.innerHTML='<div style="max-width:{larg}px;margin:0 auto;padding:56px 28px 120px;font:{tam}px/1.6 {fonte}"><div style="color:{sub};font:15px -apple-system,\'Segoe UI\',sans-serif;margin-bottom:6px">'+location.hostname.replace(/^www\./,'')+'</div><h1 style="font:700 {tit}px/1.2 {fonte};margin:0 0 28px">'+t.replace(/</g,'&lt;')+'</h1><div id="__wl_c"></div></div>';
 document.documentElement.appendChild(d);var body=d.querySelector('#__wl_c');body.appendChild(c);
 c.querySelectorAll('h1').forEach(function(x){{if(x.innerText===t)x.remove();}});
 c.querySelectorAll('*').forEach(function(x){{x.style.maxWidth='100%';x.style.background='transparent';x.style.color='inherit';x.style.position='static';x.style.float='none';x.style.fontFamily='inherit';}});
 c.querySelectorAll('img').forEach(function(x){{x.style.height='auto';x.style.borderRadius='8px';}});
 c.querySelectorAll('a').forEach(function(x){{x.style.color='#0a84ff';}});
-document.documentElement.style.overflow='hidden';}})()"#
+document.documentElement.style.overflow='hidden';}})()"#,
+        larg = 520 + tam * 8,
+        tit = tam * 17 / 10,
     );
     script(wv, &js, |_| {});
+}
+
+/// Ouvir a Página: a voz do sistema lê o Leitor (ou a página); de novo para parar
+pub fn ouvir(wv: &ICoreWebView2) {
+    script(wv, "(function(){if(speechSynthesis.speaking){speechSynthesis.cancel();return;}var e=document.getElementById('__wacos_leitor')||document.querySelector('article,main,[role=main]')||document.body;var u=new SpeechSynthesisUtterance((e.innerText||'').slice(0,30000));u.lang=document.documentElement.lang||navigator.language;speechSynthesis.speak(u);})()", |_| {});
+}
+
+/// Picture in Picture e Visualizador de Vídeo: com gesto do usuário (DevTools), senão o Chromium recusa
+pub fn video(wv: &ICoreWebView2, pip: bool) {
+    let js = if pip {
+        "(function(){var v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight;})[0];if(!v)return 'sem';if(document.pictureInPictureElement){document.exitPictureInPicture();return 'saiu';}v.requestPictureInPicture();return 'ok';})()"
+    } else {
+        "(function(){var v=[].slice.call(document.querySelectorAll('video')).sort(function(a,b){return b.clientWidth*b.clientHeight-a.clientWidth*a.clientHeight;})[0];if(!v)return 'sem';v.requestFullscreen();return 'ok';})()"
+    };
+    let json = serde_json::json!({ "expression": js, "userGesture": true }).to_string();
+    cdp(wv, "Runtime.evaluate", &json);
 }
 
 /// Destaques: o resumo que a página dá dela mesma (descrição, autor, data) para o menu da página
@@ -745,5 +862,84 @@ pub fn cdp(wv: &ICoreWebView2, metodo: &str, json: &str) {
     let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(|_, _| Ok(())));
     unsafe {
         let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// um método do DevTools com a resposta (JSON)
+pub fn cdp_resposta(wv: &ICoreWebView2, metodo: &str, json: &str, f: impl FnOnce(String) + 'static) {
+    let m = wz(metodo);
+    let p = wz(json);
+    let h = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, r| {
+        if hr.is_ok() {
+            f(r);
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = wv.CallDevToolsProtocolMethod(pc(&m), pc(&p), &h);
+    }
+}
+
+/// Lista de Leitura: guarda a página atual (MHTML) para ler offline; devolve o caminho por `f`
+pub fn guardar_offline(wv: &ICoreWebView2, url: &str, f: impl FnOnce(String) + 'static) {
+    let nome: String = url.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(80).collect();
+    let destino = dados::pasta_offline().join(format!("{nome}.mhtml"));
+    cdp_resposta(wv, "Page.captureSnapshot", r#"{"format":"mhtml"}"#, move |r| {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&r) {
+            if let Some(d) = v.get("data").and_then(|x| x.as_str()) {
+                if std::fs::write(&destino, d).is_ok() {
+                    f(destino.to_string_lossy().into_owned());
+                }
+            }
+        }
+    });
+}
+
+/// Ajustes > Preenchimento / Segurança: aplica em todas as abas abertas
+pub fn aplicar_seguranca() {
+    for t in &a().abas {
+        let Some(wv) = &t.wv else { continue };
+        unsafe {
+            if let Ok(st) = wv.Settings() {
+                let _ = st.SetIsScriptEnabled(a().ajustes.javascript);
+                if let Ok(s4) = st.cast::<ICoreWebView2Settings4>() {
+                    let _ = s4.SetIsPasswordAutosaveEnabled(a().ajustes.autofill_senhas);
+                    let _ = s4.SetIsGeneralAutofillEnabled(a().ajustes.autofill_geral);
+                }
+            }
+        }
+    }
+}
+
+/// Ajustes > Senhas: apaga as senhas (ou o resto do preenchimento) guardadas no perfil
+pub fn limpar_senhas(senhas: bool) {
+    let Some(wv) = a().abas.iter().find_map(|t| t.wv.clone()) else { return };
+    unsafe {
+        if let Ok(p) = wv.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) {
+            if let Ok(p2) = p.cast::<ICoreWebView2Profile2>() {
+                let k = if senhas { COREWEBVIEW2_BROWSING_DATA_KINDS_PASSWORD_AUTOSAVE } else { COREWEBVIEW2_BROWSING_DATA_KINDS_GENERAL_AUTOFILL };
+                let _ = p2.ClearBrowsingData(k, &ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(()))));
+            }
+        }
+    }
+}
+
+/// claro/escuro mudou: as páginas recebem o novo prefers-color-scheme
+pub fn esquema_de_cor(escuro: bool) {
+    for t in &a().abas {
+        let Some(wv) = &t.wv else { continue };
+        unsafe {
+            if let Ok(p) = wv.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) {
+                let _ = p.SetPreferredColorScheme(if escuro { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_LIGHT });
+            }
+        }
+        if let Some(c) = &t.ctl {
+            if let Ok(c2) = c.cast::<ICoreWebView2Controller2>() {
+                let bg = crate::ui::fundo_pagina();
+                unsafe {
+                    let _ = c2.SetDefaultBackgroundColor(COREWEBVIEW2_COLOR { A: 255, R: (bg.r * 255.0) as u8, G: (bg.g * 255.0) as u8, B: (bg.b * 255.0) as u8 });
+                }
+            }
+        }
     }
 }

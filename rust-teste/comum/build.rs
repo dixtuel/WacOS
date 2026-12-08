@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-const LINGUAS: [&str; 12] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi"];
+const LINGUAS: [&str; 13] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar"];
 
 /// Lê um literal L"..." do C a partir de `i` (aponta para o L). Devolve (texto, posição depois das aspas).
 fn literal(b: &[char], mut i: usize) -> (String, usize) {
@@ -102,16 +102,24 @@ fn main() {
     for l in LINGUAS {
         let p = raiz.join(format!("idioma_{l}.inc"));
         println!("cargo:rerun-if-changed={}", p.display());
-        let t = std::fs::read_to_string(&p).unwrap();
-        let t = t.trim_start_matches('\u{feff}');
-        let mut v = pares(t);
+        // Algumas línguas, como o árabe recém-adicionado, ainda não têm o
+        // arquivo legado em src/comum; nesses casos, os complementos Rust
+        // abaixo são a fonte completa das traduções disponíveis.
+        let mut v = std::fs::read_to_string(&p)
+            .map(|t| pares(t.trim_start_matches('\u{feff}')))
+            .unwrap_or_default();
         // complemento: traduções que entraram no main do C++ depois do ponto do porte (rust-teste/comum/idioma)
-        let extra = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("idioma").join(format!("idioma_{l}.inc"));
-        println!("cargo:rerun-if-changed={}", extra.display());
-        if let Ok(x) = std::fs::read_to_string(&extra) {
-            let novos = pares(x.trim_start_matches('\u{feff}'));
-            v.retain(|(a, _)| !novos.iter().any(|(n, _)| n == a));
-            v.extend(novos);
+        // e os arquivos de cada assunto (ajustes-windows_<l>.inc: o Configurações do Windows no Ajustes), à parte para
+        // várias sessões não mexerem no mesmo arquivo
+        let pasta = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("idioma");
+        // instalador_<l>.inc: os textos do WacOSSetup, com a chave "pt|en" (lida pelo tr_pick)
+        for extra in [pasta.join(format!("idioma_{l}.inc")), pasta.join(format!("ajustes-windows_{l}.inc")), pasta.join(format!("instalador_{l}.inc"))] {
+            println!("cargo:rerun-if-changed={}", extra.display());
+            if let Ok(x) = std::fs::read_to_string(&extra) {
+                let novos = pares(x.trim_start_matches('\u{feff}'));
+                v.retain(|(a, _)| !novos.iter().any(|(n, _)| n == a));
+                v.extend(novos);
+            }
         }
         writeln!(gen, "pub static T_{}: &[(&str, &str)] = &[", l.to_uppercase()).unwrap();
         for (a, b) in v {

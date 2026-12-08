@@ -194,8 +194,8 @@ unsafe fn draw_texto(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, body: Re
         if let Some(l) = &st.text_lay {
             // o formato pode vir centrado: aqui é do topo, à esquerda, quebrando nas palavras
             let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            let _ = l.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-            let _ = l.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = comum::cjk::alinhar(l, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = comum::cjk::quebrar(l, DWRITE_WORD_WRAPPING_WRAP);
             let mut tm = DWRITE_TEXT_METRICS::default();
             if l.GetMetrics(&mut tm).is_ok() {
                 st.text_h = tm.height;
@@ -815,7 +815,7 @@ fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, trim: bool)
     unsafe {
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         if trim {
-            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = tf.SetTrimming(&t, None);
         }
@@ -1196,7 +1196,7 @@ fn paint_ctl() {
                     st.tf_l = Some(fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, false));
                     st.tf_r = Some(fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_TRAILING, false));
                     for f in [&st.tf_l, &st.tf_r].into_iter().flatten() {
-                        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP);
                     }
                 }
                 let rt: ID2D1RenderTarget = rt2.cast().unwrap();
@@ -1265,7 +1265,7 @@ fn paint_at(wr: RECT) {
             rt.DrawLine(pt(cc.x - 2.4, cc.y - 2.4), pt(cc.x + 2.4, cc.y + 2.4), &br, 1.5, None);
             rt.DrawLine(pt(cc.x - 2.4, cc.y + 2.4), pt(cc.x + 2.4, cc.y - 2.4), &br, 1.5, None);
             let tf_t = ui::format_face("Lucida Sans Unicode", 12.0, DWRITE_FONT_WEIGHT_NORMAL);
-            let _ = tf_t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&tf_t, DWRITE_TEXT_ALIGNMENT_CENTER);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.92));
             text(&rt, &st.name, &tf_t, rf(30.0, 0.0, ww - 30.0, LB), &br, true);
             let body = rf(8.0, LB, ww - 8.0, hh - 8.0);

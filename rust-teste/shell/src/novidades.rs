@@ -214,9 +214,9 @@ fn marca_vista() {
 #[allow(clippy::too_many_arguments)]
 unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, size: f32, wgt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, r: RectF, c: Cor, display: bool) {
     let tf = if display { cjk::format(ui::dw(), "SF Pro Display", wgt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br") } else { None }.unwrap_or_else(|| ui::format(size, wgt, false, al));
-    let _ = tf.SetTextAlignment(al);
+    let _ = comum::cjk::alinhar(&tf, al);
     let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+    let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
     if let Ok(dots) = ui::dw().CreateEllipsisTrimmingSign(&tf) {
         let tr_ = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
         let _ = tf.SetTrimming(&tr_, &dots);
@@ -231,7 +231,7 @@ unsafe fn text(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, size
 unsafe fn paragrafo(dc: Option<&ID2D1DeviceContext>, br: &ID2D1SolidColorBrush, t: &str, size: f32, wgt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, x: f32, y: f32, wd: f32, c: Cor) -> f32 {
     let tf = ui::format(size, wgt, false, al);
     let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-    let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+    let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_WRAP);
     let tw = w(t);
     let Ok(lay) = ui::dw().CreateTextLayout(&tw, &tf, wd, 1000.0) else { return 0.0 };
     let mut m = DWRITE_TEXT_METRICS::default();

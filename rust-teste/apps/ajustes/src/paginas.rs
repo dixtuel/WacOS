@@ -62,7 +62,7 @@ pub fn display_fmt(size: f32, weight: DWRITE_FONT_WEIGHT) -> Option<IDWriteTextF
     let f = cjk::format(app2d::dw(), "SF Pro Display", weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
     unsafe {
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     Some(f)
 }
@@ -170,14 +170,14 @@ pub fn hero(glyph: u16, color: u32, title: &str, txt: &str) -> Row {
             let cx = (rr.left + rr.right) / 2.0;
             tile(c, rf(cx - 24.0, rr.top + 14.0, cx + 24.0, rr.top + 62.0), glyph, color, &symbol_for(&title));
             if let Some(tf) = display_fmt(15.0, DWRITE_FONT_WEIGHT_BOLD) {
-                let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
                 text(c, &title, rf(rr.left + 10.0, rr.top + 66.0, rr.right - 10.0, rr.top + 86.0), &tf, c.text);
             }
-            let _ = c.note.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_CENTER);
             let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             text(c, &txt, rf(rr.left + 40.0, rr.top + 87.0, rr.right - 40.0, rr.bottom), &c.note, c.text2);
             let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = c.note.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_LEADING);
         })),
         ..Default::default()
     }
@@ -266,6 +266,18 @@ pub fn minute_index(m: i32) -> i32 {
     }
     MINUTES[..MINUTES.len() - 1].iter().position(|&x| x >= m).map(|x| x as i32).unwrap_or(MINUTES.len() as i32 - 2)
 }
+/// o avatar do perfil de exemplo das fotos ("Alex"): a inicial num círculo colorido, nunca a foto da conta
+pub fn avatar_exemplo(c: &Ctx, m: Ponto, r: f32) {
+    unsafe {
+        fill_ellipse(c, m, r, col(0.35, 0.56, 0.98, 1.0));
+    }
+    if let Some(tf) = display_fmt(r * 0.95, DWRITE_FONT_WEIGHT_SEMI_BOLD) {
+        unsafe {
+            let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        crate::text_raw(c, "A", rf(m.x - r, m.y - r, m.x + r, m.y + r), &tf, col(1.0, 1.0, 1.0, 1.0));
+    }
+}
 pub fn account_picture() -> Option<ID2D1Bitmap> {
     let p = sys::account_picture_path();
     if p.is_empty() {
@@ -287,16 +299,18 @@ pub fn conta() -> Page {
                 c.rt.DrawBitmap(&pic, Some(&rf(m.x - 40.0, m.y - 40.0, m.x + 40.0, m.y + 40.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                 c.rt.PopLayer();
             }
+        } else if crate::modo_foto() {
+            avatar_exemplo(c, m, 40.0);
         } else {
             fill_ellipse(c, m, 40.0, col(0.6, 0.6, 0.63, 1.0));
         }
         if let Some(tf) = display_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD) {
-            let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
             text(c, &inf.full_name, rf(rr.left, rr.top + 100.0, rr.right, rr.top + 126.0), &tf, c.text);
         }
-        let _ = c.note.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_CENTER);
         text(c, &format!("{} · {}", inf.user, inf.computer), rf(rr.left, rr.top + 126.0, rr.right, rr.top + 144.0), &c.note, c.text2);
-        let _ = c.note.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_LEADING);
     });
     p.groups.push(plain(head));
     p.groups.push(g0(vec![uri("Informações Pessoais", "ms-settings:yourinfo", 0xE77B, C_GRAY), uri("Início de Sessão e Segurança", "ms-settings:signinoptions", 0xE72E, C_GRAY), uri("E-mail e Contas", "ms-settings:emailandaccounts", '@' as u16, C_BLUE)]));
@@ -404,6 +418,7 @@ pub fn wifi() -> Page {
             rebuild();
         }, "")]));
     }
+    p.groups.push(g0(vec![crate::w_rede::linha_redes_conhecidas()])); // esquecer redes salvas (WlanDeleteProfile)
     p.groups.push(plain(buttons(vec![("Avançado…", f0(|| open_uri("ms-settings:network-wifisettings")))])));
     p
 }
@@ -454,7 +469,11 @@ pub fn bluetooth() -> Page {
             c.rt.DrawEllipse(&ell(pt(cx, cy), 9.0, 9.0), &c.br, 1.2, None);
             text(c, "i", rf(cx - 9.0, cy - 9.0, cx + 9.0, cy + 9.0), &c.center, c.text2);
         });
-        mine.rows.push(on_click_at(r, |_, _| open_uri("ms-settings:bluetooth")));
+        let nm2 = d.name.clone();
+        mine.rows.push(on_click_at(r, move |_, _| {
+            let (n, c) = (nm2.clone(), con);
+            push(&n.clone(), Rc::new(move || crate::w_rede::bt_detalhe(n.clone(), c)));
+        }));
     }
     if mine.rows.is_empty() {
         mine.rows.push(note("Nenhum dispositivo emparelhado."));
@@ -464,6 +483,7 @@ pub fn bluetooth() -> Page {
         let s = std::env::var("SystemRoot").unwrap_or("C:\\Windows".into());
         shell_open(&format!("{s}\\System32\\DevicePairingWizard.exe"), None);
     }, "")], "Dispositivos Próximos", ""));
+    p.groups.push(crate::w_rede::grupo_bt());
     p.groups.push(plain(buttons(vec![("Avançado…", f0(|| open_uri("ms-settings:bluetooth")))])));
     p
 }
@@ -482,15 +502,16 @@ pub fn rede() -> Page {
         let (n1, up) = (n.clone(), n.up);
         let gl = if n.kind == "Ethernet" { 0xE839 } else { 0xE701 };
         ifs.rows.push(link_v(&n.name, move || {
-            let n2 = n1.clone();
-            push(&n1.name, Rc::new(move || rede_detalhe(&n2)));
+            let n2 = n1.name.clone();
+            push(&n1.name, Rc::new(move || crate::w_rede::detalhe(&n2)));
         }, gl, C_BLUE, move || if up { "Conectado".into() } else { "Não conectado".into() }));
     }
     if ifs.rows.is_empty() {
         ifs.rows.push(note("Nenhum adaptador de rede encontrado."));
     }
     p.groups.push(ifs);
-    p.groups.push(g(vec![uri("Firewall", "windowsdefender://network", 0xE83D, C_RED), uri("VPN", "ms-settings:network-vpn", 0xE705, C_BLUE), uri("Proxies", "ms-settings:network-proxy", 0xE774, C_GRAY)], "Outros Serviços", ""));
+    p.groups.push(g(vec![uri("Firewall", "windowsdefender://network", 0xE83D, C_RED), uri("VPN", "ms-settings:network-vpn", 0xE705, C_BLUE)], "Outros Serviços", ""));
+    p.groups.push(crate::w_rede::grupo_rede());
     p
 }
 
@@ -510,10 +531,25 @@ pub fn energia() -> Page {
     ]));
     // App Nap do Mac (shell\memoria.cpp): o Shell põe no modo eficiência do Windows quem está fora de vista
     let (a, b) = set_toggle("app_nap", "1");
-    p.groups.push(g0(vec![toggle("Soneca de Apps", a, b, "Programas com todas as janelas escondidas, minimizadas ou cobertas por 30 segundos passam a gastar menos processador, como o App Nap do Mac. Voltam ao normal assim que aparecem. Não vale para o que está tocando ou gravando som.")]));
+    let excluir_btn = button("Programas excluídos", "Editar…", || {
+        let current = setting("app_nap_excluir", "ableton*,audiocore*,insightful*,workpuls*,claude.exe");
+        ask_text(
+            &tr("Programas excluídos do App Nap"),
+            &tr("Separe por vírgula os nomes dos executáveis que não devem entrar em economia (ex.: app.exe)."),
+            "Salvar",
+            false,
+            Rc::new(|value| set_setting("app_nap_excluir", value.trim())),
+            &current,
+        );
+    }, "Lista local dos executáveis excluídos do App Nap.");
+    p.groups.push(g0(vec![
+        toggle("Soneca de Apps", a, b, "Programas com todas as janelas escondidas, minimizadas ou cobertas por 30 segundos passam a gastar menos processador, como o App Nap do Mac. Voltam ao normal assim que aparecem. Não vale para o que está tocando ou gravando som."),
+        excluir_btn,
+    ]));
     // Modo Jogo do Mac (shell\jogo.cpp): jogo na frente → o Shell desliga o que mais pesa até o jogo fechar
     let (a, b) = set_toggle("modo_jogo", "1");
     p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
+    p.groups.extend(crate::w_energia::grupos()); // tampa, botão de ligar, hibernar e Economia de Bateria
     p.groups.push(plain(buttons(vec![("Opções de Energia…", f0(|| open_uri("ms-settings:powersleep")))])));
     p
 }
@@ -535,7 +571,7 @@ pub fn sobre() -> Page {
         c.rt.FillRectangle(&rf(cx - 8.0, scr.bottom, cx + 8.0, scr.bottom + 12.0), &c.br);
         c.rt.FillRoundedRectangle(&comum::rr(rf(cx - 24.0, scr.bottom + 11.0, cx + 24.0, scr.bottom + 15.0), 2.0, 2.0), &c.br);
         if let Some(tf) = display_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD) {
-            let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
             text(c, &model, rf(rr.left, rr.top + 102.0, rr.right, rr.top + 128.0), &tf, c.text);
         }
     });
@@ -634,7 +670,12 @@ fn upd_check() {
             // bin\versao.txt e a mais nova direto do GitHub
             let versao = std::fs::read_to_string(format!("{}\\versao.txt", bin_dir())).unwrap_or_default();
             u.atual = versao.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().to_string();
-            match comum::rede::get("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json", "WacOS", 4 << 20) {
+            // primeiro a release mais nova do GitHub; sem resposta ou sem release, o atualizacao.json do GitLab
+            let achou = [("api.github.com", "/repos/renzyxreal/WacOS/releases/latest"), ("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json")]
+                .into_iter()
+                .filter_map(|(h, p)| comum::rede::get(h, p, "WacOS", 4 << 20))
+                .find(|b| !comum::rede::json_field(&String::from_utf8_lossy(b), "tag_name").is_empty());
+            match achou {
                 Some(b) => {
                     let j = String::from_utf8_lossy(&b).to_string();
                     u.novo = comum::rede::json_field(&j, "tag_name");
@@ -715,7 +756,7 @@ pub fn atualizacao() -> Page {
             let setup = format!("{}\\WacOSSetup.exe", upd_root());
             if !std::path::Path::new(&upd_script()).exists() {
                 // issue #326: sem a instalação normal, a página da versão nova (o WacOS-Rust.zip está nela)
-                shell_open("https://gitlab.com/renzyx/WacOS", None);
+                shell_open("https://github.com/renzyxreal/WacOS", None);
                 return;
             }
             if std::path::Path::new(&setup).exists() {
@@ -946,19 +987,26 @@ pub fn geral() -> Page {
             let cx = (rr.left + rr.right) / 2.0;
             tile(c, rf(cx - 25.0, rr.top + 25.0, cx + 25.0, rr.top + 75.0), 0xE713, C_GRAY, "gearshape.fill");
             if let Some(tf) = display_fmt(22.0, DWRITE_FONT_WEIGHT_BOLD) {
-                let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
                 text(c, "Geral", rf(rr.left, rr.top + 85.0, rr.right, rr.top + 113.0), &tf, c.text);
             }
             let ww = c.note_center.GetWordWrapping();
-            let _ = c.note_center.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = comum::cjk::quebrar(&c.note_center, DWRITE_WORD_WRAPPING_WRAP);
             text(c, "Gerencie a configuração geral e as preferências do computador, como atualizações de software, idioma, compartilhamento e mais.", rf(rr.left + 30.0, rr.top + 106.0, rr.right - 30.0, rr.top + 146.0), &c.note_center, c.text2);
-            let _ = c.note_center.SetWordWrapping(ww);
+            let _ = comum::cjk::quebrar(&c.note_center, ww);
         });
         p.groups.push(g0(vec![hero]));
     }
     p.groups.push(g0(vec![link("Sobre", || push_page("Sobre", sobre), 0xE7F4, C_GRAY), link("Atualização de Software", || push_page("Atualização de Software", atualizacao), 0xE895, C_GRAY), link("Novidades desta versão", abrir_novidades, 0xE734, C_ORANGE)]));
-    p.groups.push(g0(vec![link("Armazenamento", crate::storage::open, 0xEDA2, C_GRAY)]));
-    p.groups.push(g0(vec![uri("Compartilhamento por Proximidade", "ms-settings:crossdevice", 0xE72D, C_BLUE), link("Itens de Início", || push_page("Itens de Início", inicio), 0xE8FD, C_GRAY)]));
+    p.groups.push(g0(vec![
+        link("Armazenamento", crate::storage::open, 0xEDA2, C_GRAY),
+        link("Aplicativos", || push_page("Aplicativos", crate::w_apps::pagina), 0xE71D, C_BLUE),
+        link("Windows Update", || push_page("Windows Update", crate::w_update::pagina), 0xE895, C_GRAY),
+    ]));
+    // como o Geral do macOS 26/27: AirDrop e Continuidade, Preenchimento Automático e Senhas (w_mac.rs)
+    let mais = crate::w_mac::linhas_geral();
+    p.groups.push(g0(vec![mais[0].clone()]));
+    p.groups.push(g0(vec![mais[1].clone(), link("Itens de Início", || push_page("Itens de Início", inicio), 0xE8FD, C_GRAY)]));
     // Idioma do WacOS (idioma=<código> no ajustes.txt): o Shell troca na hora; este app também; os outros ao abrir
     let langs: Vec<String> = idioma::MENU_ORDER.iter().map(|&l| idioma::INFO[l].native.to_string()).collect();
     let mut lang = popup_v("Idioma", langs, || {
@@ -977,15 +1025,26 @@ pub fn geral() -> Page {
     lang.icon = 0xE774;
     lang.icon_color = C_BLUE;
     p.groups.push(g(vec![lang, note("O Shell muda na hora. Os apps abertos (Finder, Notas, Terminal…) mudam ao serem reabertos.")], "Idioma do WacOS", ""));
-    p.groups.push(g0(vec![uri("Idioma e Região", "ms-settings:regionlanguage", 0xE774, C_BLUE), link("Data e Hora", || push_page("Data e Hora", data_hora), 0xE787, C_BLUE)]));
-    p.groups.push(g0(vec![uri("Compartilhamento", "ms-settings:sharedexperiences", 0xE72D, C_GRAY), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
+    p.groups.push(g0(vec![link("Idioma e Região", || push_page("Idioma e Região", crate::w_hora::idioma_regiao), 0xE774, C_BLUE), link("Data e Hora", || push_page("Data e Hora", crate::w_hora::data_hora), 0xE787, C_BLUE)]));
+    p.groups.push(g0(vec![mais[2].clone(), mais[3].clone(), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
+    // Apps Padrão (GitHub #14): quais apps do WacOS ficam no lugar dos do Windows; desligado, o Windows abre o dele
     p.groups.push(g(vec![
-        toggle("Abrir ao entrar no Windows", shell_auto_start_cached, set_shell_auto_start_async, ""),
         toggle("Abrir pastas no Finder", || setting("finder_padrao", "1") == "1", |on| {
             set_setting("finder_padrao", if on { "1" } else { "0" });
             // numa thread: o Finder grava no Registro e o Ajustes esperava até 15 s parado
             std::thread::spawn(move || run_hidden(&format!("\"{}\\WacOSFinder.exe\" --quieto --padrao {}", bin_dir(), if on { "on" } else { "off" }), 15000));
         }, "Downloads do navegador, \"Mostrar na pasta\" e o Win+E também"),
+        toggle("Monitor de Atividade no lugar do Gerenciador de Tarefas", || setting("monitor_padrao", "1") == "1", |on| set_setting("monitor_padrao", if on { "1" } else { "0" }), "Ctrl+Shift+Esc e os menus abrem o Monitor de Atividade. Desligado, abrem o Gerenciador de Tarefas do Windows."),
+        toggle("Calculadora do WacOS no lugar da do Windows", || setting("calculadora_padrao", "1") == "1", |on| set_setting("calculadora_padrao", if on { "1" } else { "0" }), "Abrir a Calculadora pelo Launchpad, pelo Spotlight, pelo Dock ou pela mesa abre a do WacOS."),
+        toggle("Abrir música e vídeo no Música e no QuickTime", || setting("midia_padrao", "1") == "1", |on| set_setting("midia_padrao", if on { "1" } else { "0" }), "Pela mesa, pelas pilhas, pelo Spotlight e pelo Fotos. Desligado, abrem no app padrão do Windows."),
+        // App Store do WacOS no lugar da Microsoft Store (a janela da Store é trocada pela nossa; desligado de fábrica)
+        // o Utilitário de Arquivamento é opcional (pedido de 07/12/2026): desligado, some do Launchpad e do Spotlight e
+        // o Finder comprime/expande .zip sozinho
+        toggle("Usar o Utilitário de Arquivamento", || setting("arquivador_padrao", "0") == "1", |on| set_setting("arquivador_padrao", if on { "1" } else { "0" }), "Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows."),
+        toggle("Abrir a App Store no lugar da Microsoft Store", || setting("appstore_padrao", "0") == "1", |on| set_setting("appstore_padrao", if on { "1" } else { "0" }), "A Microsoft Store e os links ms-windows-store: abrem na App Store do WacOS."),
+    ], "Apps Padrão", ""));
+    p.groups.push(g(vec![
+        toggle("Abrir ao entrar no Windows", shell_auto_start_cached, set_shell_auto_start_async, ""),
         // pedido no Discord (04/12): cada pasta abre na visão em que foi deixada (o Finder lê na hora)
         toggle("Lembrar a visão de cada pasta no Finder", || setting("finder_vista_por_pasta", "0") == "1", |on| set_setting("finder_vista_por_pasta", if on { "1" } else { "0" }), "Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão."),
         // Só o Dock e a barra de menus (modo=dock): o resto fica com o Windows. Reinicia o Shell.

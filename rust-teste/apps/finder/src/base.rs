@@ -20,6 +20,7 @@ pub struct Entry {
     /// o que aparece: atalhos sem ".lnk", como no Windows
     pub label: String,
     pub dir: bool,
+    pub hidden: bool,
     /// símbolo gravado na pasta (Mesa, Documentos...)
     pub emblem: u16,
     pub mtime: u64,
@@ -316,7 +317,11 @@ pub fn local_st(ft: u64) -> SYSTEMTIME {
 }
 /// Grupo de um item: (ordem, título). Os títulos seguem o Finder em português.
 pub fn group_of(e: &Entry) -> (i32, String) {
-    match group_by() {
+    group_of_by(e, group_by())
+}
+/// o grupo de um item num agrupamento dado (a coluna da direita usa o da pasta dela)
+pub fn group_of_by(e: &Entry, gb: GroupBy) -> (i32, String) {
+    match gb {
         GroupBy::Kind => {
             if e.dir {
                 return (0, tr("Pastas"));
@@ -403,11 +408,17 @@ pub fn cmp_logical(a: &str, b: &str) -> std::cmp::Ordering {
 }
 /// Ordena items na ordem em que aparecem (grupo, depois a coluna escolhida).
 pub fn sort_items() {
-    let gb = group_by();
+    let items = std::mem::take(&mut s().items);
+    s().items = sort_entries(items, group_by());
+    s().child_path.clear(); // a ordem pode ter mudado: a coluna da direita é lida de novo, na ordem nova
+}
+/// Ordena uma lista de itens com o agrupamento `gb` e a ordem escolhida (coluna e sentido).
+/// GitHub #11: a coluna da direita (a pasta selecionada no modo Colunas) também passa por aqui; antes ela vinha
+/// na ordem da leitura (pastas primeiro, por nome) e só mudava quando a pessoa entrava nela.
+pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
     let (col, asc) = (s().sort_col, s().sort_asc);
-    let mut items = std::mem::take(&mut s().items);
     // as chaves de grupo e de tipo, uma vez por item
-    let keys: Vec<(i32, String)> = items.iter().map(|e| (if gb != GroupBy::None { group_of(e).0 } else { 0 }, if col == SortCol::Kind { kind_name(e) } else { String::new() })).collect();
+    let keys: Vec<(i32, String)> = items.iter().map(|e| (if gb != GroupBy::None { group_of_by(e, gb).0 } else { 0 }, if col == SortCol::Kind { kind_name(e) } else { String::new() })).collect();
     let mut idx: Vec<usize> = (0..items.len()).collect();
     idx.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
@@ -415,6 +426,15 @@ pub fn sort_items() {
             return keys[ia].0.cmp(&keys[ib].0);
         }
         use std::cmp::Ordering::*;
+        // GitLab #15: agrupado por data (a Downloads vem agrupada por Data de Adição) e ordenado por Nome, o padrão,
+        // cada grupo ficava em ordem alfabética e o arquivo mais novo se perdia no meio. Como no Mac, dentro dos
+        // grupos de data vem o mais novo primeiro. Discord (Recentes/My Songs): ordenado por Tamanho ou Tipo, o maior
+        // ficava no alto de "Hoje" e o arquivo mais novo aparecia embaixo dele; agora só uma ordem por data (Data de
+        // Modificação, Data de Criação, com o sentido escolhido) muda a ordem dentro dos grupos de data.
+        if !matches!(col, SortCol::Date | SortCol::Created) && matches!(gb, GroupBy::Date | GroupBy::Added) {
+            let t = |e: &Entry| if gb == GroupBy::Added && e.ctime != 0 { e.ctime } else { e.mtime };
+            return t(b).cmp(&t(a)).then_with(|| cmp_logical(&a.label, &b.label));
+        }
         let mut c = match col {
             SortCol::Letter if s().tag_view == VIEW_COMPUTER => {
                 let up = |p: &str| p.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
@@ -456,7 +476,7 @@ pub fn sort_items() {
     for i in idx {
         out.push(taken[i].take().unwrap());
     }
-    s().items = out;
+    out
 }
 /// Linhas da lista: cabeçalhos de grupo e itens, com a posição vertical de cada uma.
 #[derive(Clone)]

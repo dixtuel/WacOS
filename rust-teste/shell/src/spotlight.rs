@@ -60,6 +60,14 @@ const APP_CELL_H: f32 = 92.0;
 const APP_ICON: f32 = 77.0;
 const APP_COLS: f32 = 7.0;
 const APP_ICON_TOP: f32 = 1.0;
+/// GitHub #15: no Tahoe e no Golden Gate o Launchpad abre esta grade (Apps), que não lia o "Tamanho dos ícones do
+/// Launchpad" (launchpad_icones: 1 grande, 0,85 médio, 0,7 pequeno). A grade fica; o ícone encolhe no centro do lugar dele.
+fn app_icon() -> f32 {
+    APP_ICON * shell::setting("launchpad_icones", "1").replace(',', ".").parse::<f32>().unwrap_or(1.0).clamp(0.6, 1.0)
+}
+fn app_icon_top() -> f32 {
+    APP_ICON_TOP + (APP_ICON - app_icon()) / 2.0
+}
 const APP_NAME_TOP: f32 = 76.0;
 const WM_SP_FILES: u32 = WM_APP + 60;
 const WM_SP_ICON: u32 = WM_APP + 61;
@@ -334,6 +342,13 @@ struct S {
     query: String,
     sel_all: bool,
     caret_on: bool,
+    /// cursor e seleção dentro do campo
+    cur: crate::spot_cursor::Cursor,
+    /// o mouse está selecionando texto
+    arrasta_texto: bool,
+    /// onde o texto do campo começa (coordenadas da janela) e a fonte dele
+    campo_x: f32,
+    campo_tf: Option<IDWriteTextFormat>,
     closed_at: u32,
     prev_fg: HWND,
     regrabs: i32,
@@ -341,6 +356,9 @@ struct S {
     rows: Vec<Row>,
     sel: i32,
     scroll: f32,
+    /// rolagem da roda em andamento: (alvo, o valor que o passo escreveu por último). GitHub #5: a roda pulava
+    /// 72 pt de uma vez e a grade de Apps (o Launchpad do Tahoe) parecia travar; agora anda até o alvo a cada quadro
+    rola: Option<(f32, f32)>,
     files: Vec<Res>,
     calc: String,
     sugg: Vec<String>,
@@ -409,6 +427,10 @@ fn s() -> &'static mut S {
         query: String::new(),
         sel_all: false,
         caret_on: true,
+        cur: Default::default(),
+        arrasta_texto: false,
+        campo_x: 0.0,
+        campo_tf: None,
         closed_at: 0,
         prev_fg: HWND::default(),
         regrabs: 0,
@@ -416,6 +438,7 @@ fn s() -> &'static mut S {
         rows: Vec::new(),
         sel: -1,
         scroll: 0.0,
+        rola: None,
         files: Vec::new(),
         calc: String::new(),
         sugg: Vec::new(),
@@ -873,6 +896,7 @@ const OWN: &[(&str, &str, &str)] = &[
     (nomes::EXE_CLOCK, "Relógio", "clock alarme alarm cronometro stopwatch timer temporizador relogio mundial"),
     (nomes::EXE_WEATHER, "Clima", "weather tempo previsao temperatura chuva"),
     (nomes::EXE_SAFARI, "Safari", "safari browser navegador internet web chrome edge sites pesquisar"),
+    (nomes::EXE_APPSTORE, "App Store", "app store loja microsoft store apps instalar baixar atualizar install download update winget"),
     (nomes::EXE_MAPS, "Mapas", "maps apple maps mapa rotas direcoes endereco gps satelite navegacao trajeto"),
     (nomes::EXE_CONTACTS, "Contatos", "contacts agenda telefones pessoas vcard"),
     (nomes::EXE_PHOTOS, "Fotos", "photos imagens galeria fotografias"),
@@ -907,6 +931,9 @@ fn load_apps() {
     found.dedup_by(|a, b| a.lower == b.lower);
     let dir = shell::dir();
     for (exe, name, words) in OWN {
+        if *exe == nomes::EXE_ARCHIVE && shell::setting("arquivador_padrao", "0") != "1" {
+            continue; // o Utilitário de Arquivamento é opcional (Ajustes > Geral > Apps Padrão)
+        }
         let exe = format!("{dir}\\{exe}");
         if !std::path::Path::new(&exe).exists() {
             continue;
@@ -2297,12 +2324,12 @@ fn paint_leopard() {
         push_op(&dc, fade, None);
         thread_local!(static TFS: (IDWriteTextFormat, IDWriteTextFormat, IDWriteTextFormat) = {
             let h = ui::format_face("Lucida Sans Unicode", 11.0, DWRITE_FONT_WEIGHT_NORMAL);
-            unsafe { let _ = h.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING); }
+            unsafe { let _ = comum::cjk::alinhar(&h, DWRITE_TEXT_ALIGNMENT_TRAILING); }
             let all = (ui::format_face("Lucida Sans Unicode", 13.0, DWRITE_FONT_WEIGHT_BOLD), ui::format_face("Lucida Sans Unicode", 12.0, DWRITE_FONT_WEIGHT_NORMAL), h);
             unsafe {
                 for f in [&all.0, &all.1, &all.2] {
                     let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP);
                 }
             }
             all
@@ -2489,7 +2516,9 @@ pub fn paint() {
             }
         }
         backdrop::set_pieces(st.back, st.w * k, h * k, &pcs, tint, 10.0);
-    } else if liquid::golden() && real {
+    } else if liquid::golden() && (real || !compact_) {
+        // o campo e o painel de baixo são duas peças, com ou sem o vidro real (GitLab #16: sem ele o vidro era um
+        // retângulo só, da largura do painel, e ficava um desfoque largo dos dois lados do campo, mais estreito)
         let fpw = st.w.min(GG_BAR_W);
         let fx = (st.w - fpw) / 2.0;
         let mut pcs = vec![backdrop::Piece { r: rf(fx * k, 0.0, (fx + fpw) * k, st.field_h * k), radius: st.field_h / 2.0 * k, ..Default::default() }];
@@ -2635,7 +2664,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
     let field = if gg { rf(if st.query.is_empty() && st.mode != 0 { 58.0 } else { 20.0 }, 0.0, fpw - 38.0, fh) } else { rf(56.0, 0.0, fpw - 20.0, fh) };
     thread_local!(static TF_GG: IDWriteTextFormat = {
         let f = ui::fmt(22.0, DWRITE_FONT_WEIGHT_NORMAL);
-        unsafe { let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); }
+        unsafe { let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP); }
         f
     });
     let tf_f = if gg { TF_GG.with(|t| t.clone()) } else { tf(TF_FIELD) };
@@ -2678,14 +2707,18 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         }
     } else {
         let tw = ui::text_width(&tf_f, &st.query);
-        if st.sel_all {
+        st.campo_x = field.left + if gg { fx0 + 18.0 } else { 0.0 };
+        st.campo_tf = Some(tf_f.clone());
+        let selecao = if st.sel_all { Some((0, st.query.chars().count())) } else { st.cur.selecao(&st.query) };
+        if let Some((a, b)) = selecao {
             br.SetColor(&col(p.sel.r, p.sel.g, p.sel.b, 0.45));
-            dc.FillRectangle(&rf(field.left - 1.0, fh / 2.0 - 17.0, field.left + tw + 1.0, fh / 2.0 + 17.0), &br);
+            dc.FillRectangle(&rf(field.left - 1.0 + largura_ate(&tf_f, &st.query, a), fh / 2.0 - 17.0, field.left + 1.0 + largura_ate(&tf_f, &st.query, b), fh / 2.0 + 17.0), &br);
         }
         text(&rt, &st.query, &tf_f, field, &br, pf.text);
+        let no_fim = st.cur.pos(&st.query) == st.query.chars().count();
         // completa o melhor resultado em cinza ("saf" → "ari"), como no Mac
         let mut completou = false;
-        if !st.sel_all && st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
+        if selecao.is_none() && no_fim && st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
             let r = &st.res[st.rows[st.sel as usize].res as usize];
             let (ln, lq) = (r.name.to_lowercase(), st.query.to_lowercase());
             if !matches!(r.kind, Kind::Web | Kind::Calc | Kind::Ai) && ln.starts_with(&lq) && r.name.chars().count() > st.query.chars().count() {
@@ -2697,8 +2730,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             }
         }
         if st.caret_on && !st.sel_all && !completou {
+            let cx = field.left + largura_ate(&tf_f, &st.query, st.cur.pos(&st.query));
             br.SetColor(&p.sel);
-            dc.FillRectangle(&rf(field.left + tw + 1.0, fh / 2.0 - 16.0, field.left + tw + 3.0, fh / 2.0 + 16.0), &br);
+            dc.FillRectangle(&rf(cx + 0.5, fh / 2.0 - 16.0, cx + 2.5, fh / 2.0 + 16.0), &br);
         }
     }
     if mode_panel() && st.query.is_empty() && st.mode == 1 {
@@ -2862,7 +2896,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     dc.FillRoundedRectangle(&comum::rr(rf(r.left + 6.0, r.top + 4.0, r.right - 6.0, r.bottom - 4.0), 16.0, 16.0), &br);
                 }
                 let cx = (r.left + r.right) / 2.0;
-                let ir = rf(cx - APP_ICON / 2.0, r.top + APP_ICON_TOP, cx + APP_ICON / 2.0, r.top + APP_ICON_TOP + APP_ICON);
+                let (ai, at) = (app_icon(), app_icon_top());
+                let ir = rf(cx - ai / 2.0, r.top + at, cx + ai / 2.0, r.top + at + ai);
                 let mut b0 = Matrix3x2::default();
                 dc.GetTransform(&mut b0);
                 if edit {
@@ -2887,7 +2922,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 thread_local!(static TF_CELL_GG: IDWriteTextFormat = {
                     let f = ui::format(13.0, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
                     unsafe {
-                        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
                         let dots = ui::dw().CreateEllipsisTrimmingSign(&f).ok();
                         let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                         let _ = f.SetTrimming(&t, dots.as_ref());
@@ -2937,7 +2972,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 thread_local!(static TFG: (IDWriteTextFormat, IDWriteTextFormat) = {
                     let a = ui::fmt(17.0, DWRITE_FONT_WEIGHT_NORMAL);
                     let b = ui::fmt(15.0, DWRITE_FONT_WEIGHT_NORMAL);
-                    unsafe { for f in [&a, &b] { let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP); } }
+                    unsafe { for f in [&a, &b] { let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP); } }
                     (a, b)
                 });
                 let (tft, tfs) = TFG.with(|t| t.clone());
@@ -2997,7 +3032,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             }
         }
         if st.dragging && st.press >= 0 && (st.press as usize) < st.rows.len() && st.rows[st.press as usize].res >= 0 {
-            let kk = APP_ICON * 1.12;
+            let kk = app_icon() * 1.12;
             let rs = st.res[st.rows[st.press as usize].res as usize].clone();
             draw_icon(&rt, &br, &rs, rf(st.drag_pt.x - kk / 2.0, st.drag_pt.y - kk / 2.0, st.drag_pt.x + kk / 2.0, st.drag_pt.y + kk / 2.0), &p);
         }
@@ -3108,6 +3143,17 @@ fn step() -> bool {
         true
     };
     let mut moving = false;
+    if let Some((alvo, ult)) = st.rola {
+        if ult != st.scroll {
+            st.rola = None; // outra parte mexeu na rolagem (teclado, abrir, busca): ela vale
+        } else {
+            let mut v = st.scroll;
+            let anda = ease(&mut v, alvo, 0.06);
+            st.scroll = v;
+            st.rola = if anda { Some((alvo, v)) } else { None };
+            moving |= anda;
+        }
+    }
     let fh = st.field_h;
     if liquid::on() {
         let on_field = st.sp_hover.y >= 0.0 && st.sp_hover.y < fh;
@@ -3448,13 +3494,56 @@ fn paste() {
     let st = s();
     if let Some(t) = clipboard_get_text(st.wnd) {
         let t: String = t.chars().map(|c| if matches!(c, '\r' | '\n' | '\t') { ' ' } else { c }).take(200).collect();
-        if st.sel_all {
-            st.query.clear();
-            st.sel_all = false;
-        }
-        st.query += &t;
+        escreve(&t);
     }
     query_changed();
+}
+/// escreve no lugar do que está selecionado (ou no cursor)
+fn escreve(t: &str) {
+    let st = s();
+    if st.sel_all {
+        st.query.clear();
+        st.sel_all = false;
+        st.cur.fim();
+    }
+    st.cur.insere(&mut st.query, t, 200);
+    st.key_nav = false;
+}
+/// largura (DIP) dos primeiros `n` caracteres, contando os espaços do fim
+fn largura_ate(tf: &IDWriteTextFormat, q: &str, n: usize) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let t: String = q.chars().take(n).chain(std::iter::once('|')).collect();
+    ui::text_width(tf, &t) - ui::text_width(tf, "|")
+}
+/// o caractere do campo mais perto de `x` (coordenadas da janela)
+fn caractere_em(x: f32) -> usize {
+    let st = s();
+    let Some(tf) = st.campo_tf.clone() else { return st.query.chars().count() };
+    let alvo = x - st.campo_x;
+    (0..=st.query.chars().count()).min_by(|a, b| (largura_ate(&tf, &st.query, *a) - alvo).abs().total_cmp(&(largura_ate(&tf, &st.query, *b) - alvo).abs())).unwrap_or(0)
+}
+/// setas, Home e End dentro do texto
+fn move_cursor(vk: u16) {
+    let st = s();
+    let (ctrl, shift) = unsafe { (GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_SHIFT.0 as i32) < 0) };
+    let n = st.query.chars().count();
+    let v = VIRTUAL_KEY(vk);
+    if st.sel_all {
+        st.sel_all = false;
+        st.cur.fim();
+        if v == VK_LEFT || v == VK_HOME {
+            st.cur.vai(&st.query, 0, shift);
+        }
+    } else if v == VK_HOME || v == VK_END {
+        st.cur.vai(&st.query, if v == VK_HOME { 0 } else { n }, shift);
+    } else {
+        st.cur.anda(&st.query, if v == VK_LEFT { -1 } else { 1 }, ctrl, shift);
+    }
+    st.caret_on = true;
+    animate();
+    paint();
 }
 fn lp_pt(l: LPARAM) -> Ponto {
     let k = sc();
@@ -3766,10 +3855,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         WM_IME_SETCONTEXT => l = LPARAM(l.0 & !(ISC_SHOWUICOMPOSITIONWINDOW as isize)),
         WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION | WM_IME_ENDCOMPOSITION => {
             let mut mudou = false;
-            if st.sel_all && m == WM_IME_STARTCOMPOSITION {
-                st.query.clear();
-                st.sel_all = false;
-                mudou = true;
+            if m == WM_IME_STARTCOMPOSITION {
+                if st.sel_all {
+                    st.query.clear();
+                    st.sel_all = false;
+                    mudou = true;
+                }
+                st.cur.fim(); // a composição (chinês, japonês) escreve no fim
             }
             let mut q = std::mem::take(&mut st.query);
             let tratou = st.comp.trata(h, m, l, &mut q, &mut mudou);
@@ -3786,13 +3878,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if (c as u32) < 32 || c as u32 == 127 {
                 return LRESULT(0);
             }
-            if st.sel_all {
-                st.query.clear();
-                st.sel_all = false;
-            }
-            if st.query.chars().count() < 200 {
-                st.query.push(c);
-            }
+            escreve(c.encode_utf8(&mut [0; 4]));
             query_changed();
             return LRESULT(0);
         }
@@ -3842,6 +3928,18 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     }
                     move_sel(dir);
                 }
+                VK_HOME | VK_END if !st.query.is_empty() => move_cursor(vk),
+                // com texto no campo as setas andam nele; quem já desceu para a grade de apps continua andando nela
+                VK_LEFT | VK_RIGHT if !st.query.is_empty() && !(st.key_nav && st.sel >= 0 && matches!(st.rows[st.sel as usize].ty, RowType::Tile | RowType::App)) => move_cursor(vk),
+                VK_DELETE if !st.query.is_empty() => {
+                    if st.sel_all {
+                        st.query.clear();
+                        st.sel_all = false;
+                    } else {
+                        st.cur.apaga(&mut st.query, 1, ctrl);
+                    }
+                    query_changed();
+                }
                 VK_LEFT | VK_RIGHT => {
                     st.key_nav = true;
                     if st.sel >= 0 && matches!(st.rows[st.sel as usize].ty, RowType::Tile | RowType::App) {
@@ -3857,13 +3955,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     if st.sel_all {
                         st.query.clear();
                         st.sel_all = false;
-                    } else if ctrl {
-                        // apaga a palavra
-                        let t = st.query.trim_end().to_string();
-                        st.query = t.rsplit_once(' ').map(|x| format!("{} ", x.0)).unwrap_or_default();
                     } else {
-                        st.query.pop();
+                        st.cur.apaga(&mut st.query, -1, ctrl);
                     }
+                    st.key_nav = false;
                     query_changed();
                 }
                 _ => match vk {
@@ -3892,6 +3987,24 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     }
                     0x56 if ctrl => paste(),
                     0x43 if ctrl && st.sel_all => copy_text(&st.query.clone()),
+                    0x43 if ctrl => {
+                        if let Some(t) = st.cur.texto_selecionado(&st.query) {
+                            copy_text(&t);
+                        }
+                    }
+                    0x58 if ctrl => {
+                        // Ctrl+X: recorta o selecionado
+                        if st.sel_all {
+                            copy_text(&st.query.clone());
+                            st.query.clear();
+                            st.sel_all = false;
+                            query_changed();
+                        } else if let Some(t) = st.cur.texto_selecionado(&st.query) {
+                            copy_text(&t);
+                            st.cur.apaga(&mut st.query, -1, false);
+                            query_changed();
+                        }
+                    }
                     _ => {}
                 },
             }
@@ -3938,6 +4051,23 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     voz::ouvir(h, WM_SP_VOZ);
                     SetTimer(h, T_VOZ, 50, None);
                 }
+                paint();
+                return LRESULT(0);
+            }
+            // clique no texto do campo: cursor ali; arrastando, seleciona; dois cliques, tudo
+            if !st.query.is_empty() && p.y < st.field_h && p.x >= st.campo_x - 10.0 {
+                if m == WM_LBUTTONDBLCLK {
+                    st.sel_all = true;
+                } else {
+                    let shift = GetKeyState(VK_SHIFT.0 as i32) < 0;
+                    st.sel_all = false;
+                    let i = caractere_em(p.x);
+                    st.cur.vai(&st.query, i, shift);
+                    st.arrasta_texto = true;
+                    SetCapture(h);
+                }
+                st.caret_on = true;
+                animate();
                 paint();
                 return LRESULT(0);
             }
@@ -4030,6 +4160,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         }
         WM_MOUSEMOVE => {
             let p = lp_pt(l);
+            if st.arrasta_texto {
+                if w.0 & 1 != 0 {
+                    let i = caractere_em(p.x);
+                    st.cur.vai(&st.query, i, true);
+                    paint();
+                    return LRESULT(0);
+                }
+                st.arrasta_texto = false;
+            }
             if liquid::on() && st.open {
                 let was = st.sp_hover.y >= 0.0 && st.sp_hover.y < st.field_h;
                 let now = p.y < st.field_h;
@@ -4105,6 +4244,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         WM_LBUTTONUP => {
             let p = lp_pt(l);
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
+            if std::mem::take(&mut st.arrasta_texto) {
+                if GetCapture() == h {
+                    let _ = ReleaseCapture();
+                }
+                return LRESULT(0);
+            }
             if st.fpress >= 0 {
                 let i = st.fpress;
                 st.fpress = -1;
@@ -4137,7 +4282,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 if (i as usize) < st.rows.len() && st.rows[i as usize].res >= 0 {
                     let rr = st.rows[i as usize].r;
                     let cx = (rr.left + rr.right) / 2.0;
-                    let (xx, xy, y) = (cx - APP_ICON / 2.0 + 7.0, rr.top + APP_ICON_TOP + 7.0, p.y - list_top() + st.scroll);
+                    let (xx, xy, y) = (cx - app_icon() / 2.0 + 7.0, rr.top + app_icon_top() + 7.0, p.y - list_top() + st.scroll);
                     if (p.x - xx).powi(2) + (y - xy).powi(2) <= 196.0 {
                         hide_app(i);
                     }
@@ -4164,7 +4309,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
         WM_MOUSEWHEEL => {
             let list_h = panel_h() - list_top();
             let dz = ((w.0 >> 16) as u16 as i16) as f32 / 120.0;
-            st.scroll = (st.scroll - dz * ROW_H * 2.0).clamp(0.0, (layout() - list_h).max(0.0));
+            let max = (layout() - list_h).max(0.0);
+            // a roda acumula no alvo (vários cliques seguidos somam) e o passo anda até ele a cada quadro
+            let base = match st.rola {
+                Some((alvo, ult)) if ult == st.scroll => alvo,
+                _ => st.scroll,
+            };
+            let alvo = (base - dz * ROW_H * 2.0).clamp(0.0, max);
+            if anim::reduce_motion() {
+                st.scroll = alvo;
+                st.rola = None;
+            } else {
+                st.rola = Some((alvo, st.scroll));
+            }
             animate();
             return LRESULT(0);
         }
@@ -4297,7 +4454,7 @@ fn formats() {
     unsafe {
         for tf in &tfs[..5] {
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             let _ = tf.SetTrimming(&t, None);
         }
         let _ = tfs[TF_HEAD].SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -4446,6 +4603,8 @@ fn open_with(mode: i32) {
     st.sel_top = -1.0;
     st.sel_bot = -1.0;
     st.sel_all = !st.query.is_empty() && st.foto.is_none();
+    st.cur.fim();
+    st.arrasta_texto = false;
     rebuild();
     if !was_visible {
         st.pill = st.w;

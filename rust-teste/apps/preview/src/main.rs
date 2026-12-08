@@ -469,7 +469,7 @@ fn set_title() {
 }
 fn open(path: &str) {
     // vídeo ou música (Discord: um .mp4 abria aqui com "Não foi possível abrir"): vai para o QuickTime/Música
-    if a().foto.is_none() && !is_pdf(path) && !is_image(path) && comum::nomes::abrir_no_app_mac(path) {
+    if a().foto.is_none() && !is_pdf(path) && !is_image(path) && comum::nomes::abrir_no_app_mac_sempre(path) {
         return;
     }
     gif_para();
@@ -1989,9 +1989,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
 fn fmt(fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT, pa: DWRITE_PARAGRAPH_ALIGNMENT) -> IDWriteTextFormat {
     let f = cjk::format(dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "").or_else(|| cjk::format(dw(), "Segoe UI", wt, DWRITE_FONT_STYLE_NORMAL, size, "")).expect("fonte");
     unsafe {
-        let _ = f.SetTextAlignment(al);
+        let _ = comum::cjk::alinhar(&f, al);
         let _ = f.SetParagraphAlignment(pa);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
     }
     f
 }
@@ -2005,7 +2005,7 @@ fn main() {
     if foto.is_none() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let arqs: Vec<&String> = args.iter().enumerate().filter(|(i, s)| !s.starts_with("--") && (*i == 0 || args[i - 1] != "--lista")).map(|(_, s)| s).collect();
-        if arqs.len() == 1 && arg_valor("--lista").is_none() && !is_pdf(arqs[0]) && !is_image(arqs[0]) && comum::nomes::abrir_no_app_mac(arqs[0]) {
+        if arqs.len() == 1 && arg_valor("--lista").is_none() && !is_pdf(arqs[0]) && !is_image(arqs[0]) && comum::nomes::abrir_no_app_mac_sempre(arqs[0]) {
             std::process::exit(0);
         }
     }
@@ -2015,7 +2015,7 @@ fn main() {
     let tf_title = fmt(fam, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, lead, pc_);
     let tf_empty = fmt(fam, 14.0, DWRITE_FONT_WEIGHT_NORMAL, cen, pc_);
     unsafe {
-        let _ = tf_empty.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::quebrar(&tf_empty, DWRITE_WORD_WRAPPING_WRAP);
         if let Ok(e) = dw().CreateEllipsisTrimmingSign(&tf_title) {
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = tf_title.SetTrimming(&t, &e);

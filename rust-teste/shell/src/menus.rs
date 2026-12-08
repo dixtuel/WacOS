@@ -285,10 +285,10 @@ fn read_items(l: &mut Level) {
 fn formats() -> (IDWriteTextFormat, IDWriteTextFormat) {
     let st = s();
     if st.tf_icon.is_none() {
-        st.tf_icon = cjk::format(ui::dw(), "Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 13.0, "");
+        st.tf_icon = cjk::format(ui::dw(), cjk::icon_family(ui::dw()), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 13.0, "");
         if let Some(f) = &st.tf_icon {
             unsafe {
-                let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = comum::cjk::alinhar(f, DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             }
         }
@@ -415,7 +415,7 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
                 rt.DrawLine(pt(11.0, cy + 3.5), pt(16.5, cy - 4.0), &br, 1.6, None);
             }
         }
-        if it.icon != 0 && !it.checked {
+        if it.icon != 0 && !it.checked && cjk::icon_glyph_ok(ui::dw(), it.icon) {
             if let Some(fi) = &tf_icon {
                 rt.DrawText(&[it.icon], fi, &rf(13.0, it.r.top, 33.0, it.r.bottom), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             }

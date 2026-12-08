@@ -39,12 +39,9 @@ static ORG: Mutex<(i32, i32)> = Mutex::new((0, 0));
 static TAHOE: AtomicBool = AtomicBool::new(false);
 static THREAD: AtomicBool = AtomicBool::new(false);
 
+/// ms, vezes a velocidade das animações (Ajustes > Mesa e Dock)
 fn dur() -> f64 {
-    if TAHOE.load(Ordering::Relaxed) {
-        170.0
-    } else {
-        DUR_SEQUOIA
-    }
+    (if TAHOE.load(Ordering::Relaxed) { 170.0 } else { DUR_SEQUOIA }) * anim::velocidade() as f64
 }
 fn ov() -> HWND {
     HWND(OV.load(Ordering::Relaxed) as *mut _)

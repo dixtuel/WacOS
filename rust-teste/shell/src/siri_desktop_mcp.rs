@@ -2,7 +2,7 @@
 //! The process is started by `agy` for an ACP session and exits with its stdin.
 //! It never polls the screen and never keeps a capture session or D3D device alive.
 
-use agent_client_protocol::v1::schema::{McpServer, McpServerStdio};
+use agent_client_protocol::v1::schema::{EnvVariable, McpServer, McpServerStdio};
 use base64::Engine;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct3D::*;
@@ -60,13 +60,59 @@ unsafe fn uia_timeouts(uia: &IUIAutomation) {
 /// Attach the desktop bridge directly to an ACP session. ACP agents do not
 /// necessarily load workspace mcp_config.json, so pass the server in session/new
 /// and session/resume instead.
-pub fn acp_server() -> Option<McpServer> {
+pub fn acp_server(approval_file: &std::path::Path) -> Option<McpServer> {
     let Ok(exe) = std::env::current_exe() else {
         return None;
     };
     Some(McpServer::Stdio(
-        McpServerStdio::new("wacos_agent_desktop", exe).args(vec!["--desktop-mcp".into()]),
+        McpServerStdio::new("wacos_agent_desktop", exe)
+            .args(vec!["--desktop-mcp".into()])
+            .env(vec![EnvVariable::new(
+                "WACOS_AGENT_APPROVAL_FILE",
+                approval_file.to_string_lossy(),
+            )]),
     ))
+}
+
+/// Share a one-use confirmation with the separate MCP child process. The
+/// foreground and input timestamp are checked again by that process before it
+/// accepts the screenshot ticket.
+pub fn record_user_approval(path: &std::path::Path, snapshot_id: &str, foreground: isize) -> bool {
+    if snapshot_id.is_empty() || snapshot_id.len() > 128 {
+        return false;
+    }
+    unsafe {
+        if GetForegroundWindow().0 as isize != foreground || fullscreen_permission_deny() {
+            return false;
+        }
+        let Some(input_tick) = last_input() else {
+            return false;
+        };
+        let approved_at_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or_default();
+        let value = json!({
+            "snapshot_id": snapshot_id,
+            "foreground": foreground,
+            "input_tick": input_tick,
+            "approved_at_ms": approved_at_ms,
+        });
+        let Some(parent) = path.parent() else { return false };
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+        let temp = path.with_extension("tmp");
+        if std::fs::write(&temp, value.to_string()).is_err() {
+            return false;
+        }
+        if std::fs::rename(&temp, path).is_err() {
+            let _ = std::fs::remove_file(path);
+            std::fs::rename(temp, path).is_ok()
+        } else {
+            true
+        }
+    }
 }
 
 /// Remove entries written by earlier builds; the ACP session now owns the
@@ -99,26 +145,14 @@ pub fn remove_workspace_entry(workspace: &std::path::Path) -> bool {
     std::fs::write(config, data).is_ok()
 }
 
-/// Permission dialogs must never be raised over a fullscreen game/presentation.
-/// Permit only clearly read-only MCP requests there; deny anything ambiguous.
-pub fn fullscreen_permission_allow(title: &str) -> Option<bool> {
+/// Never raise ACP permission UI over a fullscreen app. Deny every request there;
+/// tool titles are model-controlled text and cannot establish that a call is read-only.
+pub fn fullscreen_permission_deny() -> bool {
     unsafe {
         let fg = GetForegroundWindow();
-        let mon = monitor_rect(fg)?;
-        if !fullscreen_foreground(fg, mon) {
-            return None;
-        }
+        let Some(mon) = monitor_rect(fg) else { return false };
+        fullscreen_foreground(fg, mon)
     }
-    let t = title.to_ascii_lowercase();
-    Some(
-        [
-            "wacos_windows_list",
-            "wacos_screen_capture",
-            "wacos_ui_inspect",
-        ]
-        .iter()
-        .any(|name| t.contains(name)),
-    )
 }
 
 pub fn run() {
@@ -186,7 +220,7 @@ fn tool_defs() -> Vec<Value> {
         json!({"name":"wacos_ui_inspect","description":"Read the current foreground window's UI Automation controls. Read-only.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_ui_invoke","description":"Invoke one uniquely identified UI Automation control in the same foreground window observed by the latest screenshot. Use automation_id when available; otherwise use the exact accessible name. Refuses fullscreen windows and stale snapshots.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"automation_id":{"type":"string"},"name":{"type":"string"}},"required":["snapshot_id"],"additionalProperties":false}}),
         json!({"name":"wacos_screen_click","description":"Click at screenshot-local pixel coordinates. Use button=right for a context click and click_count=2 for a double-click. Defaults to one left click. Requires a fresh snapshot; refuses fullscreen windows, focus changes, or any intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"x":{"type":"integer"},"y":{"type":"integer"},"button":{"type":"string","enum":["left","right"]},"click_count":{"type":"integer","minimum":1,"maximum":2}},"required":["snapshot_id","x","y"],"additionalProperties":false}}),
-        json!({"name":"wacos_type_text","description":"Type up to 500 characters into the currently focused control. Requires a fresh snapshot and refuses fullscreen windows, focus changes, or intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"text":{"type":"string"}},"required":["snapshot_id","text"],"additionalProperties":false}}),
+        json!({"name":"wacos_type_text","description":"Type up to 500 printable characters into the currently focused control. Control characters (including Enter, Tab, and other key commands) are rejected. Requires a fresh snapshot and refuses fullscreen windows, focus changes, or intervening user input.","inputSchema":{"type":"object","properties":{"snapshot_id":{"type":"string"},"text":{"type":"string"}},"required":["snapshot_id","text"],"additionalProperties":false}}),
     ]
 }
 
@@ -542,9 +576,12 @@ fn fresh_ticket(a: &Value) -> std::result::Result<Ticket, String> {
             *slot = None;
             return Err("Foreground window changed after the screenshot; capture again".into());
         }
-        if last_input() != Some(ticket.last_input) {
-            *slot = None;
-            return Err("The user moved the mouse or used the keyboard; action cancelled".into());
+        let current_input = last_input();
+        if current_input != Some(ticket.last_input) {
+            if !consume_permission_approval(&ticket, current_input) {
+                *slot = None;
+                return Err("The user moved the mouse or used the keyboard; action cancelled".into());
+            }
         }
         if fullscreen_foreground(HWND(ticket.foreground as *mut _), ticket.area) {
             *slot = None;
@@ -553,6 +590,38 @@ fn fresh_ticket(a: &Value) -> std::result::Result<Ticket, String> {
     }
     *slot = None; // tickets are single-use, including failed actions
     Ok(ticket)
+}
+
+fn consume_permission_approval(ticket: &Ticket, current_input: Option<u32>) -> bool {
+    let Some(path) = std::env::var_os("WACOS_AGENT_APPROVAL_FILE").map(std::path::PathBuf::from)
+    else {
+        return false;
+    };
+    let Ok(bytes) = std::fs::read(&path) else { return false };
+    let _ = std::fs::remove_file(&path);
+    if bytes.len() > 1024 {
+        return false;
+    }
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return false;
+    };
+    let Some(now_input) = current_input else { return false };
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or_default();
+    approval_matches(&value, ticket, now_input, now_ms)
+}
+
+fn approval_matches(value: &Value, ticket: &Ticket, current_input: u32, now_ms: u128) -> bool {
+    let approved_ms = value
+        .get("approved_at_ms")
+        .and_then(Value::as_u64)
+        .map(u128::from);
+    value.get("snapshot_id").and_then(Value::as_str) == Some(ticket.id.as_str())
+        && value.get("foreground").and_then(Value::as_i64) == Some(ticket.foreground as i64)
+        && value.get("input_tick").and_then(Value::as_u64) == Some(current_input as u64)
+        && approved_ms.is_some_and(|t| t <= now_ms && now_ms - t <= 10_000)
 }
 
 fn screen_click(a: &Value) -> Value {
@@ -673,8 +742,8 @@ fn type_text(a: &Value) -> Value {
     let Some(s) = a.get("text").and_then(Value::as_str) else {
         return err("text must be a string");
     };
-    if s.is_empty() || s.chars().count() > 500 {
-        return err("Text must contain between 1 and 500 characters.");
+    if !valid_type_text(s) {
+        return err("Text must contain 1–500 printable characters and no control characters.");
     }
     unsafe {
         if GetForegroundWindow().0 as isize != ticket.foreground
@@ -714,6 +783,53 @@ fn type_text(a: &Value) -> Value {
         } else {
             err("Windows accepted only part of the text input.")
         }
+    }
+}
+
+fn valid_type_text(s: &str) -> bool {
+    !s.is_empty() && s.chars().count() <= 500 && !s.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod type_text_tests {
+    use super::{Ticket, approval_matches, valid_type_text};
+    use serde_json::json;
+    use std::time::Instant;
+
+    #[test]
+    fn accepts_printable_text_and_rejects_control_keys() {
+        assert!(valid_type_text("Olá, mundo! 日本語"));
+        assert!(!valid_type_text(""));
+        assert!(!valid_type_text("linha 1\nlinha 2"));
+        assert!(!valid_type_text("tab\ttext"));
+        assert!(!valid_type_text("Ctrl\u{1b}"));
+        assert!(!valid_type_text(&"x".repeat(501)));
+    }
+
+    #[test]
+    fn approval_is_bound_to_fresh_snapshot_focus_and_input() {
+        let ticket = Ticket {
+            id: "snap-1".into(),
+            foreground: 42,
+            area: Default::default(),
+            last_input: 7,
+            captured_at: Instant::now(),
+        };
+        let approval = json!({
+            "snapshot_id": "snap-1",
+            "foreground": 42,
+            "input_tick": 9,
+            "approved_at_ms": 1000,
+        });
+        assert!(approval_matches(&approval, &ticket, 9, 1500));
+        assert!(!approval_matches(&approval, &ticket, 10, 1500));
+        assert!(!approval_matches(&json!({
+            "snapshot_id": "other",
+            "foreground": 42,
+            "input_tick": 9,
+            "approved_at_ms": 1000,
+        }), &ticket, 9, 1500));
+        assert!(!approval_matches(&approval, &ticket, 9, 12000));
     }
 }
 

@@ -238,6 +238,18 @@ unsafe extern "system" fn enum_inicio(h: HWND, _: LPARAM) -> BOOL {
     }
     TRUE
 }
+/// confere todas as janelas de novo daqui a pouco (ao acordar e quando a área de trabalho volta a ter a barra de menus):
+/// o Windows reposiciona as janelas contra a tela inteira nessa hora e elas ficavam debaixo da barra (Huli_Reece, #Discord)
+pub fn reconferir_todas() {
+    if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
+        return;
+    }
+    let st = s();
+    if st.rechecks.iter().filter(|(h, _)| *h == 0).count() >= 6 {
+        return; // já há conferências marcadas
+    }
+    later(0, &[700, 2500, 6000]);
+}
 pub fn start() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
         return;

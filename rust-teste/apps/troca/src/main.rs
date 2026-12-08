@@ -336,10 +336,14 @@ fn vigia() -> i32 {
 fn instalar() -> i32 {
     log("=== instalar: começo");
     let r = ps(r#"if (@(Procs $Rust).Count) { 'aberta'; return }
-$api = 'https://gitlab.com/renzyx/WacOS/-/raw/main/atualizacao.json'
 $tmp = Join-Path $env:TEMP ('wacos-rust-' + [guid]::NewGuid().ToString('N')); New-Item -ItemType Directory -Force $tmp | Out-Null
 try {
-  $j = & curl.exe -sL -H 'User-Agent: WacOS' $api | ConvertFrom-Json
+  # primeiro a release mais nova do GitHub; sem resposta ou sem release, o atualizacao.json do GitLab
+  $j = $null
+  foreach ($api in 'https://api.github.com/repos/renzyxreal/WacOS/releases/latest', 'https://gitlab.com/renzyx/WacOS/-/raw/main/atualizacao.json') {
+    try { $j = & curl.exe -sL -H 'User-Agent: WacOS' $api | ConvertFrom-Json } catch { $j = $null }
+    if ($j -and $j.tag_name) { break }
+  }
   $a = @($j.assets | Where-Object { $_.name -like 'WacOS-Rust*.zip' }) | Select-Object -First 1
   if (-not $a) { 'sem-asset'; return }
   & curl.exe -sL -o "$tmp\p.zip" $a.browser_download_url

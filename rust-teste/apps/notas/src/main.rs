@@ -1384,8 +1384,8 @@ unsafe fn draw_sheet(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pa
     let ml = dw().CreateTextLayout(&w(&sh.msg), &a().f.f11, wd - 40.0, 400.0).ok();
     let mut mh = 0.0;
     if let Some(ml) = &ml {
-        let _ = ml.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        let _ = ml.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::alinhar(ml, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::quebrar(ml, DWRITE_WORD_WRAPPING_WRAP);
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = ml.GetMetrics(&mut m);
         mh = m.height;
@@ -3472,9 +3472,9 @@ fn on_key_foco(h: HWND, k: u16, shift: bool, ctrl: bool) -> isize {
 fn mk_fmt(fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let f = cjk::format(dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").expect("fonte");
     unsafe {
-        let _ = f.SetTextAlignment(al);
+        let _ = comum::cjk::alinhar(&f, al);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
         if let Ok(e) = dw().CreateEllipsisTrimmingSign(&f) {
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = f.SetTrimming(&t, &e);

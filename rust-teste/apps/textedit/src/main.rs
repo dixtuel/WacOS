@@ -896,7 +896,7 @@ fn main() {
     let italico = |fam: &str, s: f32| {
         let t = cjk::format(dw(), fam, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_ITALIC, s, "").unwrap();
         unsafe {
-            let _ = t.SetTextAlignment(C);
+            let _ = comum::cjk::alinhar(&t, C);
             let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
         t

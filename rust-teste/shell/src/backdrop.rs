@@ -65,6 +65,9 @@ pub struct Piece {
     pub cap_r: f32,
     pub circ: Vec<D2D1_ELLIPSE>,
     pub broken: u32,
+    /// opacidade mínima da tinta, acima do ajuste de transparência (alertas e painéis de diálogo: no Mac o material
+    /// deles apaga o que está atrás; com a transparência no mínimo eles ficavam quase invisíveis). 0 = só o ajuste
+    pub piso: f32,
 }
 static STYLE: Global<Style> = Global::new(Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false });
 /// a opacidade da tinta dos menus de contexto conforme Ajustes > Transparência e Efeitos (backdrop.cpp, mg.alpha)
@@ -345,7 +348,7 @@ fn pecas_sem_real(e: &mut Entry, ativo: bool) -> Result<()> {
         kids.InsertAbove(&v, &below)?;
         e.pecas_fosco.push(v);
     }
-    let pt_ = adjust_tint(e.piece_tint);
+    let pt0 = adjust_tint(e.piece_tint);
     for (i, v) in e.pecas_fosco.iter().enumerate() {
         let k = i / 2;
         if k >= e.pieces.len() {
@@ -353,6 +356,7 @@ fn pecas_sem_real(e: &mut Entry, ativo: bool) -> Result<()> {
             continue;
         }
         let pc = &e.pieces[k];
+        let pt_ = Cor { a: pt0.a.max(pc.piso.min(1.0)), ..pt0 };
         let (pw, ph) = (pc.r.right - pc.r.left, pc.r.bottom - pc.r.top);
         v.SetOffset(Vector3 { X: pc.r.left, Y: pc.r.top, Z: 0.0 })?;
         v.SetSize(v2(pw, ph))?;
@@ -412,7 +416,8 @@ fn apply(e: &mut Entry) -> Result<()> {
             let p = e.pieces[0].clone();
             if p.r.left <= 1.0 && p.r.top <= 1.0 && p.r.right >= e.w - 1.0 && p.r.bottom >= e.h - 1.0 {
                 e.geo.SetCornerRadius(v2(p.radius, p.radius))?;
-                let pt_ = adjust_tint(e.piece_tint);
+                let mut pt_ = adjust_tint(e.piece_tint);
+                pt_.a = pt_.a.max(p.piso.min(1.0));
                 e.tint_brush.SetColor(ucol(pt_.r, pt_.g, pt_.b, pt_.a))?;
             } else {
                 pecas_sem_real(e, true)?;
@@ -427,7 +432,8 @@ fn apply(e: &mut Entry) -> Result<()> {
     let band = ((radius.max(8.0 * px) * 0.95).min(w.min(hgt) * 0.24)).min(22.0 * px);
     let k = s.refraction.clamp(0.0, 1.0);
     // contorno e reflexo: montados só quando o estilo, o tema ou a faixa mudam
-    let key = format!("{}{}{}{:.2}{:.2}{:.2}", dark as i32, (!s.tinted) as i32, s.real as i32, k, (band * 2.0).round() / 2.0, px);
+    let fio = comum::vidro::contorno(); // vidro_contorno (GitHub #3): a força do aro
+    let key = format!("{}{}{}{:.2}{:.2}{:.2}{:.2}", dark as i32, (!s.tinted) as i32, s.real as i32, k, (band * 2.0).round() / 2.0, px, fio);
     if e.rim_key != key {
         e.rim_key = key;
         if let Some(sb) = &e.sheen_brush {
@@ -461,7 +467,7 @@ fn apply(e: &mut Entry) -> Result<()> {
             } else {
                 0.10
             };
-            add(0.5 * px, px, &comp.CreateColorBrushWithColor(ucol(0.0, 0.0, 0.0, escura))?.cast()?)?;
+            add(0.5 * px, px, &comp.CreateColorBrushWithColor(ucol(0.0, 0.0, 0.0, (escura * fio).min(1.0)))?.cast()?)?;
             // fio de luz: um pouco mais claro em cima e embaixo, quase some dos lados (borda do Dock do Tahoe)
             let spec = comp.CreateLinearGradientBrush()?;
             spec.SetStartPoint(v2(0.0, 0.0))?;
@@ -472,6 +478,7 @@ fn apply(e: &mut Entry) -> Result<()> {
                 hi *= 0.3;
                 lo *= 0.3;
             }
+            (hi, lo) = ((hi * fio).min(1.0), (lo * fio).min(1.0));
             add_stop(&comp, &spec, 0.00, ucol(1.0, 1.0, 1.0, hi))?;
             add_stop(&comp, &spec, 0.35, ucol(1.0, 1.0, 1.0, lo))?;
             add_stop(&comp, &spec, 0.65, ucol(1.0, 1.0, 1.0, lo))?;
@@ -526,6 +533,7 @@ pub fn reload() {
     s.refraction = set("liquid_refracao", "0.6").parse::<f32>().unwrap_or(0.6).clamp(0.0, 1.0);
     s.reduce = set("reduzir_transparencia", "0") == "1";
     s.tint_k = set("vidro_tinta", "0.5").parse::<f32>().unwrap_or(0.5).clamp(0.0, 1.0);
+    comum::vidro::set_contorno(&set("vidro_contorno", "100")); // o aro do Liquid Glass (GitHub #3); os apply abaixo refazem
     let pedido = s.liquid && !s.reduce && set("vidro_real", "1") == "1";
     s.real = pedido && !rg::sem_captura(); // aparece nas gravações (montado pelas janelas)
     // modo jogo: o vidro real remontava o fundo a cada quadro do jogo atrás das peças; fica o vidro comum
@@ -943,8 +951,19 @@ pub unsafe fn foto_vidro(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: C
     }
     fill_tint(dc, r, radius, tint);
 }
+/// a foto de um painel com Piece::piso (alertas, Executar, Cores/Fontes): a tinta não desce abaixo da do painel, como
+/// ao vivo
+pub unsafe fn foto_vidro_piso(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
+    PISO_FOTO.with(|p| p.set(tint.a));
+    foto_vidro(dc, r, radius, tint);
+    PISO_FOTO.with(|p| p.set(0.0));
+}
+thread_local! {
+    static PISO_FOTO: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+}
 unsafe fn fill_tint(dc: &ID2D1DeviceContext, r: RectF, radius: f32, tint: Cor) {
-    let t = adjust_tint(tint);
+    let mut t = adjust_tint(tint);
+    t.a = t.a.max(PISO_FOTO.with(|p| p.get()));
     if let Ok(b) = dc.CreateSolidColorBrush(&t, None) {
         dc.FillRoundedRectangle(&comum::rr(r, radius, radius), &b);
     }

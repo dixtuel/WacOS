@@ -74,6 +74,11 @@ struct S {
     on_yes: Option<Box<dyn FnOnce()>>,
     /// pergunta de três respostas do próprio Shell (escolher): 1 = o botão azul, 2 = o terceiro, 0 = Cancelar
     on_choice: Option<Box<dyn FnOnce(i32)>>,
+    /// o alerta largo do Finder (Substituir: 404 de largura, semáforo, ícone à esquerda, três botões) em todos os temas
+    largo: bool,
+    /// contagem regressiva (o Desligar do Mac): o fim (anim::now) e o texto com {n}; no zero, o botão azul
+    contagem_fim: f64,
+    contagem_txt: String,
     title: String,
     info: String,
     yes: String,
@@ -111,7 +116,7 @@ fn golden() -> bool {
     liquid::golden()
 }
 fn golden_wide() -> bool {
-    golden() && g().id_third != 0
+    (golden() || g().largo) && g().id_third != 0 && !leo()
 }
 fn buttons() -> i32 {
     if g().single {
@@ -121,6 +126,18 @@ fn buttons() -> i32 {
     } else {
         2
     }
+}
+/// dois botões que não cabem lado a lado (GitLab #20: "Uruchom ponownie", o Reiniciar em polonês, saía do botão):
+/// como no Mac, ficam empilhados de borda a borda (confirmar em cima). Só no Sequoia e no Golden Gate; o Tahoe já empilha.
+fn empilha2() -> bool {
+    let st = g();
+    if st.single || st.id_third != 0 || leo() || golden_wide() || (tahoe() && !golden()) {
+        return false;
+    }
+    let (pad, gap) = if golden() { (G_BM, G_GAP) } else { (APAD, AGAP) };
+    let bw = (aw() - 2.0 * pad - gap) / 2.0;
+    let f = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+    [0usize, 1].iter().any(|&i| ui::text_width(&f, &label(i)) + 16.0 > bw)
 }
 fn aw() -> f32 {
     if leo() {
@@ -152,14 +169,26 @@ fn panel_h() -> f32 {
         return 120.0f32.max(34.0 + st.title_h + info(2.0) + 14.0 + 19.5 + 13.0);
     }
     if golden() {
-        let rows = if buttons() == 3 { 3.0 } else { 1.0 };
+        let rows = if buttons() == 3 {
+            3.0
+        } else if empilha2() {
+            2.0
+        } else {
+            1.0
+        };
         return G_IY + G_ICON + 19.0 + st.title_h + info(10.0) + 17.0 + rows * G_BTN + (rows - 1.0) * G_GAP + G_BM;
     }
     if tahoe() {
         let n = buttons() as f32;
         return T_TOP + T_ICON + 12.0 + st.title_h + info(6.0) + 18.0 + n * T_BTN + (n - 1.0) * T_GAP + T_BM;
     }
-    APAD + AICON + 12.0 + st.title_h + info(6.0) + 16.0 + ABTN + if st.id_third != 0 { 2.0 * (ABTN + AGAP) } else { 0.0 } + APAD
+    APAD + AICON + 12.0 + st.title_h + info(6.0) + 16.0 + ABTN + if st.id_third != 0 {
+        2.0 * (ABTN + AGAP)
+    } else if empilha2() {
+        ABTN + AGAP
+    } else {
+        0.0
+    } + APAD
 }
 fn sc() -> f32 {
     if g().foto {
@@ -188,7 +217,10 @@ fn set_icon(exe: &str) {
             ui::load_png(&p)
         }
     };
-    st.icon_img = if let Some(n) = exe.strip_prefix("pack:") {
+    st.icon_img = if let Some(n) = exe.strip_prefix("doc:") {
+        // o documento do tipo do arquivo (a folha do Mac com a extensão); o triângulo de aviso é desenhado por cima
+        ui::doc_pixels(n, 128).or_else(|| png("GenericDocumentIcon"))
+    } else if let Some(n) = exe.strip_prefix("pack:") {
         png(n).or_else(|| ui::shell_image("shell:MyComputerFolder", 128, true))
     } else if exe.is_empty() {
         png("trashfull@2x").or_else(|| ui::shell_image("shell:RecycleBinFolder", 128, true))
@@ -229,7 +261,7 @@ fn exe_of(h: HWND) -> String {
 fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT, wrap: bool) -> IDWriteTextFormat {
     let tf = ui::format(size, wt, false, a);
     unsafe {
-        let _ = tf.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
         if wrap {
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         }
@@ -239,7 +271,7 @@ fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT, wrap: bool) 
 fn leo_fmt(size: f32, wt: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
     let tf = ui::format_face("Lucida Sans Unicode", size, wt);
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_WRAP);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
     tf
@@ -279,6 +311,33 @@ unsafe fn draw_icone(dc: &ID2D1DeviceContext, r: RectF) {
     if let Some(b) = &st.icon {
         dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
     }
+    if st.icon_of.starts_with("doc:") {
+        aviso(dc, r);
+    }
+}
+/// o triângulo amarelo de aviso no canto de baixo à direita do ícone (o "Substituir" do Finder)
+unsafe fn aviso(dc: &ID2D1DeviceContext, r: RectF) {
+    let s = (r.right - r.left) * 0.56;
+    let (x0, y0) = (r.right - s, r.bottom - s * 0.9);
+    let Ok(geo) = ui::d2d().CreatePathGeometry() else { return };
+    let Ok(sink) = geo.Open() else { return };
+    sink.BeginFigure(pt(x0 + s / 2.0, y0), comum::windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_BEGIN_FILLED);
+    sink.AddLine(pt(x0 + s, y0 + s * 0.88));
+    sink.AddLine(pt(x0, y0 + s * 0.88));
+    sink.EndFigure(comum::windows::Win32::Graphics::Direct2D::Common::D2D1_FIGURE_END_CLOSED);
+    let _ = sink.Close();
+    let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 0.80, 0.0, 1.0), None) else { return };
+    let so = D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() };
+    let style = ui::d2d().CreateStrokeStyle(&so, None).ok();
+    br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+    dc.DrawGeometry(&geo, &br, s * 0.12, style.as_ref());
+    br.SetColor(&col(1.0, 0.80, 0.0, 1.0));
+    dc.FillGeometry(&geo, &br, None);
+    dc.DrawGeometry(&geo, &br, s * 0.05, style.as_ref());
+    br.SetColor(&col(0.0, 0.0, 0.0, 0.85));
+    let cx = x0 + s / 2.0;
+    dc.FillRoundedRectangle(&rr(rf(cx - s * 0.045, y0 + s * 0.28, cx + s * 0.045, y0 + s * 0.62), s * 0.04, s * 0.04), &br);
+    dc.FillEllipse(&ell(pt(cx, y0 + s * 0.73), s * 0.055, s * 0.055), &br);
 }
 fn label(i: usize) -> String {
     let st = g();
@@ -310,7 +369,7 @@ unsafe fn paint_leopard(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f
         txt(dc, br, &st.info, &ti, rf(L_TX, y, w_ - 20.0, y + st.info_h + 4.0));
     }
     let tbtn = ui::format_face("Lucida Sans Unicode", 13.0, DWRITE_FONT_WEIGHT_NORMAL);
-    let _ = tbtn.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+    let _ = comum::cjk::alinhar(&tbtn, DWRITE_TEXT_ALIGNMENT_CENTER);
     let _ = tbtn.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     g().btn = [rf(0.0, 0.0, 0.0, 0.0); 3];
     let pill = |i: usize, r: RectF, blue: bool| {
@@ -442,6 +501,10 @@ unsafe fn paint_golden(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f3
         }
     } else if st.single {
         rects.push((1, rf(G_BM, bottom - G_BTN, w_ - G_BM, bottom)));
+    } else if empilha2() {
+        // rótulo comprido: confirmar em cima, cancelar embaixo
+        rects.push((1, rf(G_BM, bottom - 2.0 * G_BTN - G_GAP, w_ - G_BM, bottom - G_BTN - G_GAP)));
+        rects.push((0, rf(G_BM, bottom - G_BTN, w_ - G_BM, bottom)));
     } else {
         let bw = (w_ - 2.0 * G_BM - G_GAP) / 2.0;
         rects.push((0, rf(G_BM, bottom - G_BTN, G_BM + bw, bottom)));
@@ -501,8 +564,15 @@ unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f
     let tbtn = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
     let brr = 7.0;
     let n = if st.id_third != 0 { 3 } else { 2 };
+    let pilha2 = empilha2();
     for i in 0..n {
         let mut r = rf(APAD + i as f32 * (bw + AGAP), y, APAD + i as f32 * (bw + AGAP) + bw, y + ABTN);
+        if pilha2 {
+            // rótulo comprido (GitLab #20): confirmar em cima, cancelar embaixo, de borda a borda
+            let row = if i == 1 { 0.0 } else { 1.0 };
+            let y0 = h - APAD - 2.0 * ABTN - AGAP + row * (ABTN + AGAP);
+            r = rf(APAD, y0, w_ - APAD, y0 + ABTN);
+        }
         if st.id_third != 0 {
             // três botões: empilhados (confirmar, o terceiro, cancelar), como no Mac
             let row = match i {
@@ -555,11 +625,13 @@ fn tint() -> (Cor, f32) {
     } else if golden_wide() {
         (if dark { col(0.16, 0.16, 0.17, 0.98) } else { col(1.0, 1.0, 1.0, 0.98) }, 30.0)
     } else if golden() {
-        (if dark { col(0.16, 0.16, 0.17, 0.82) } else { col(0.96, 0.95, 0.94, 0.80) }, 30.0)
+        (if dark { col(0.15, 0.15, 0.16, 0.88) } else { col(0.97, 0.96, 0.95, 0.86) }, 30.0)
     } else if tahoe() {
-        (if dark { col(0.16, 0.16, 0.17, 0.82) } else { col(0.96, 0.96, 0.97, 0.86) }, 30.0)
+        // o material do NSAlert do macOS 26 (guia, layers_alert_sheet): o fundo vira uma faixa de brilho de 0,2 a 0,6
+        // com 35 % de preto por cima; aqui, desfoque largo e tinta quase fechada (o que está atrás só aparece apagado)
+        (if dark { col(0.15, 0.15, 0.16, 0.88) } else { col(0.97, 0.97, 0.98, 0.86) }, 30.0)
     } else {
-        (if dark { col(0.16, 0.16, 0.17, 0.80) } else { col(0.94, 0.94, 0.95, 0.70) }, 30.0)
+        (if dark { col(0.17, 0.17, 0.18, 0.88) } else { col(0.95, 0.95, 0.96, 0.85) }, 30.0)
     }
 }
 fn paint() {
@@ -576,7 +648,7 @@ fn paint() {
         };
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
         if st.foto && !leo() {
-            backdrop::foto_vidro(&dc, rf(0.0, 0.0, aw(), h), if golden_wide() { 16.0 } else { r_ }, tint().0);
+            backdrop::foto_vidro_piso(&dc, rf(0.0, 0.0, aw(), h), if golden_wide() { 16.0 } else { r_ }, tint().0);
         }
         if leo() {
             paint_leopard(&dc, &br, h, r_);
@@ -607,7 +679,7 @@ fn paint() {
     }
     let (tn, frost) = tint();
     if st.glass {
-        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: if golden_wide() { 16.0 } else { r_ } * k, ..Default::default() }], tn, frost);
+        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: if golden_wide() { 16.0 } else { r_ } * k, piso: tn.a, ..Default::default() }], tn, frost);
     }
     let mo = anim::panel_in(anim::now() - st.open_at); // aparece com a mola comum, em volta do centro
     ui::gpu_motion(&st.s, mo.scale, wpx as f32 / 2.0, hpx as f32 / 2.0, mo.fade);
@@ -694,6 +766,12 @@ fn close() {
     st.target = HWND::default();
     st.on_yes = None;
     st.on_choice = None;
+    st.largo = false;
+    st.contagem_fim = 0.0;
+    st.contagem_txt.clear();
+    unsafe {
+        let _ = KillTimer(st.wnd, 5);
+    }
     st.id_yes = 0;
     st.id_no = 0;
     st.id_third = 0;
@@ -1161,12 +1239,25 @@ pub fn confirm(titulo: &str, texto: &str, botao: &str, ok: Box<dyn FnOnce()>, ic
 /// Windows: Desligar, Reiniciar, Cancelar). `f` recebe 1 (`sim`, o botão azul), 2 (`terceiro`) ou 0 (`nao`, Esc).
 /// Devolve false (e não chama `f`) se já houver um alerta na tela.
 pub fn escolher(titulo: &str, texto: &str, sim: &str, nao: &str, terceiro: &str, f: Box<dyn FnOnce(i32)>, icone: &str) -> bool {
+    escolher_em(false, titulo, texto, sim, nao, terceiro, f, icone)
+}
+/// o mesmo, no formato largo do Finder (o conflito de cópia, como o "Substituir" do Mac)
+pub fn escolher_largo(titulo: &str, texto: &str, sim: &str, nao: &str, terceiro: &str, f: Box<dyn FnOnce(i32)>, icone: &str) -> bool {
+    escolher_em(true, titulo, texto, sim, nao, terceiro, f, icone)
+}
+fn escolher_em(largo: bool, titulo: &str, texto: &str, sim: &str, nao: &str, terceiro: &str, f: Box<dyn FnOnce(i32)>, icone: &str) -> bool {
     let st = g();
     if aberto() {
         return false;
     }
+    st.largo = largo;
     st.title = titulo.into();
     st.info = texto.into();
+    if largo && !texto.is_empty() {
+        // no alerta largo do Finder a pergunta é um parágrafo só
+        st.title = format!("{titulo} {texto}");
+        st.info.clear();
+    }
     st.yes = sim.into();
     st.no = nao.into();
     st.third = terceiro.into();
@@ -1184,6 +1275,52 @@ pub fn escolher(titulo: &str, texto: &str, sim: &str, nao: &str, terceiro: &str,
     show((mi.rcWork.left + mi.rcWork.right) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 3);
     g().target = HWND::default();
     true
+}
+/// contagem regressiva no alerta aberto (o Desligar do Mac: "Se você não fizer nada, o computador será desligado
+/// automaticamente em 60 segundos."): `modelo` tem {n}; o texto muda a cada segundo e, no zero, vale o botão azul
+pub fn contagem(segundos: u32, modelo: &str) {
+    let st = g();
+    if !aberto() {
+        return;
+    }
+    st.contagem_fim = anim::now() + segundos as f64 * 1000.0;
+    st.contagem_txt = modelo.to_string();
+    st.info = modelo.replace("{n}", &segundos.to_string());
+    medir();
+    show_mesmo_lugar();
+    unsafe {
+        SetTimer(st.wnd, 5, 250, None);
+    }
+}
+/// refaz o tamanho do alerta aberto sem mudar de lugar (o texto mudou)
+fn show_mesmo_lugar() {
+    let st = g();
+    if st.foto {
+        paint();
+        return;
+    }
+    unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(st.wnd, &mut r);
+        show((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    }
+}
+fn passa_contagem() {
+    let st = g();
+    if st.contagem_fim == 0.0 || !aberto() {
+        return;
+    }
+    let falta = ((st.contagem_fim - anim::now()) / 1000.0).ceil().max(0.0) as u32;
+    if falta == 0 {
+        log!("alertas: a contagem chegou a zero");
+        answer(true, false);
+        return;
+    }
+    let novo = st.contagem_txt.replace("{n}", &falta.to_string());
+    if novo != st.info {
+        st.info = novo;
+        paint();
+    }
 }
 /// aviso do próprio Shell com um botão só (o "Sobre" dos apps do WacOS, issue #548): fecha no OK, Esc ou Enter
 pub fn informar(titulo: &str, texto: &str, icone: &str) {
@@ -1321,6 +1458,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                         take(st.tentando);
                     }
                 }
+                5 => passa_contagem(),
                 3 => {
                     let _ = KillTimer(h, 3);
                     if IsWindow(st.pendente).as_bool() {
@@ -1490,20 +1628,28 @@ pub fn foto_de(tela_w: f32, tela_h: f32, qual: &str) {
     let tres = qual == "tres";
     if qual == "desligar" {
         st.title = tr("Tem certeza de que deseja desligar o computador agora?");
-        st.info.clear();
+        st.info = tr("Se você não fizer nada, o computador será desligado automaticamente em {n} segundos.").replace("{n}", "60");
         st.yes = tr("Desligar");
         st.no = tr("Cancelar");
         st.third = tr("Reiniciar");
         st.id_third = 7;
         set_icon("sym:pc");
+    } else if qual == "reiniciar" {
+        // dois botões com rótulo que pode não caber lado a lado (GitLab #20, polonês)
+        st.title = tr("Tem certeza de que deseja reiniciar o computador agora?");
+        st.info.clear();
+        st.yes = tr("Reiniciar");
+        st.no = tr("Cancelar");
+        set_icon("sym:pc");
     } else if qual == "conflito" {
-        st.title = format!("{}relatorio.pdf{}", tr("Já existe um item chamado “"), tr("” neste local."));
-        st.info = tr("Deseja substituí-lo pelo que você está copiando?");
+        st.title = format!("{}relatorio.pdf{} {}", tr("Já existe um item chamado “"), tr("” neste local."), tr("Deseja substituí-lo pelo que você está copiando?"));
+        st.info.clear();
         st.yes = tr("Substituir");
         st.no = tr("Parar");
         st.third = tr("Ignorar");
         st.id_third = 7;
-        set_icon("pack:Finder");
+        st.largo = true;
+        set_icon("doc:relatorio.pdf");
     } else if tres {
         st.title = tr("Deseja salvar as alterações feitas no documento?");
         st.info = tr("Suas alterações serão perdidas se você não salvá-las.");

@@ -2,6 +2,8 @@
 //! ícone (ao lado, com o Dock na esquerda ou na direita) mostra as janelas dele como miniaturas vivas do DWM, com o
 //! título embaixo. Clicar numa miniatura traz aquela janela (a minimizada volta). Passar para outro app troca o painel
 //! na hora; sair do Dock e do painel fecha. Ajuste `dock_previa` (padrão desligado, Ajustes > Mesa e Dock).
+//! Com o ponteiro sobre uma miniatura, o botão vermelho de fechar aparece no canto de cima à esquerda dela: fecha
+//! aquela janela (WM_CLOSE, como o X dela) e a tira do painel (pedido de Ren! no Discord).
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
@@ -53,6 +55,10 @@ struct S {
     fade_t0: u64,
     aberto: bool,
     rastreando: bool,
+    /// o ponteiro sobre o botão de fechar da miniatura em `hover`
+    x_hover: bool,
+    /// as janelas que mandamos fechar há pouco (e quando): o Dock ainda as lista até o app fechar de fato
+    fechadas: Vec<(HWND, u64)>,
 }
 static G: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -105,6 +111,9 @@ fn cria() -> bool {
 /// o Dock: o ponteiro está sobre um app com estas janelas (vazio = não está sobre um app aberto)
 pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
     let st = s();
+    let agora = agora_ms();
+    st.fechadas.retain(|f| agora.saturating_sub(f.1) < 2000);
+    let wins: Vec<(HWND, String)> = wins.into_iter().filter(|w| !st.fechadas.iter().any(|f| f.0 == w.0)).collect();
     if wins.is_empty() || !ligado() {
         solta();
         return;
@@ -238,8 +247,8 @@ fn fonte() -> Option<IDWriteTextFormat> {
     if st.tf.is_none() {
         unsafe {
             if let Ok(tf) = ui::dw().CreateTextFormat(&HSTRING::from(ui::family()), None, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 11.5, w!("")) {
-                let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-                let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
                 if let Ok(sinal) = ui::dw().CreateEllipsisTrimmingSign(&tf) {
                     let tr_ = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -333,7 +342,10 @@ fn mostra() {
             };
             // a miniatura no meio da caixa, sem deformar
             let src = DwmQueryThumbnailSourceSize(th).unwrap_or_default();
-            let c = st.cells[i];
+            // um respiro em volta, para o botão de fechar no canto não ficar embaixo da miniatura (o DWM a pinta por cima)
+            let ins = (4.0 * k).round() as i32;
+            let c0 = st.cells[i];
+            let c = RECT { left: c0.left + ins, top: c0.top + ins, right: c0.right - ins, bottom: c0.bottom - ins };
             let (cw, ch) = ((c.right - c.left) as f32, (c.bottom - c.top) as f32);
             let f = if src.cx > 0 && src.cy > 0 { (cw / src.cx as f32).min(ch / src.cy as f32).min(1.0) } else { 1.0 };
             let (tw, th_) = ((src.cx as f32 * f).round() as i32, (src.cy as f32 * f).round() as i32);
@@ -344,6 +356,7 @@ fn mostra() {
         }
         st.wins = novas;
         st.hover = -1;
+        st.x_hover = false;
         st.aberto = true;
         SetTimer(st.wnd, T_VIGIA, 250, None);
         // já na tela (outro ícone, ou sumindo): só muda e volta a 1, sem piscar; nova: entra do 0
@@ -397,6 +410,19 @@ fn pinta() {
                     b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
                     rt.FillRoundedRectangle(&rr(caixa, 6.0 * k, 6.0 * k), &b);
                 }
+                if i as i32 == st.hover {
+                    // o botão de fechar no canto da miniatura (com o "x" escuro, como o semáforo da janela)
+                    let (cx, cy, r) = botao_fechar(i);
+                    b.SetColor(&comum::semaforo::close());
+                    rt.FillEllipse(&ell(pt(cx, cy), r, r), &b);
+                    comum::semaforo::gloss(&rt, pt(cx, cy), r, &b);
+                    b.SetColor(&col(0.75, 0.2, 0.18, 0.6));
+                    rt.DrawEllipse(&ell(pt(cx, cy), r - 0.25, r - 0.25), &b, 0.5, None);
+                    b.SetColor(&col(0.30, 0.0, 0.0, if st.x_hover { 0.9 } else { 0.7 }));
+                    let q = r * 0.42;
+                    rt.DrawLine(pt(cx - q, cy - q), pt(cx + q, cy + q), &b, 1.2 * k, None);
+                    rt.DrawLine(pt(cx - q, cy + q), pt(cx + q, cy - q), &b, 1.2 * k, None);
+                }
                 if let (Some(tf), Some((_, titulo))) = (&tf, st.wins.get(i)) {
                     b.SetColor(&if escuro { col(1.0, 1.0, 1.0, 0.90) } else { col(0.0, 0.0, 0.0, 0.85) });
                     let t = rf(caixa.left, caixa.bottom + 2.0 * k, caixa.right, caixa.bottom + st.titulo_h as f32);
@@ -421,6 +447,42 @@ fn hit(x: i32, y: i32) -> i32 {
         }
     }
     -1
+}
+
+/// o centro e o raio (px) do botão de fechar da miniatura `i`: no canto de cima à esquerda, fora da imagem
+fn botao_fechar(i: usize) -> (f32, f32, f32) {
+    let st = s();
+    let k = st.sc;
+    let c = st.cells.get(i).copied().unwrap_or_default();
+    (c.left as f32 - 2.0 * k, c.top as f32 - 2.0 * k, 6.5 * k)
+}
+/// o ponteiro sobre o botão de fechar da miniatura com o hover (ele só aparece nela)
+fn no_fechar(x: i32, y: i32) -> bool {
+    let st = s();
+    if st.hover < 0 {
+        return false;
+    }
+    let (cx, cy, r) = botao_fechar(st.hover as usize);
+    let (dx, dy) = (x as f32 - cx, y as f32 - cy);
+    dx * dx + dy * dy <= (r + 3.0 * st.sc).powi(2)
+}
+/// fecha a janela `i` (WM_CLOSE, como o X dela: o app ainda pode perguntar se salva) e a tira do painel
+fn fecha(i: usize) {
+    let st = s();
+    let Some((h, _)) = st.wins.get(i).cloned() else { return };
+    unsafe {
+        let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    log!("dock: prévia fechou uma janela");
+    st.fechadas.push((h, agora_ms()));
+    let resto: Vec<(HWND, String)> = st.wins.iter().filter(|w| w.0 != h).cloned().collect();
+    if resto.is_empty() {
+        esconde();
+        return;
+    }
+    // remonta com as outras, no mesmo lugar (já na tela: sem piscar)
+    st.quer = resto;
+    mostra();
 }
 
 fn ativa(i: usize) {
@@ -487,9 +549,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let _ = TrackMouseEvent(&mut tme);
                 st.rastreando = true;
             }
-            let i = hit((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
-            if i != st.hover {
+            let (x, y) = ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
+            // no botão de fechar (que sai um pouco da miniatura), a miniatura continua com o hover
+            let sobre_x = no_fechar(x, y);
+            let i = if sobre_x { st.hover } else { hit(x, y) };
+            if i != st.hover || sobre_x != st.x_hover {
                 st.hover = i;
+                st.x_hover = sobre_x;
                 let _ = InvalidateRect(h, None, FALSE);
             }
             return LRESULT(0);
@@ -498,13 +564,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             st.rastreando = false;
             if st.hover >= 0 {
                 st.hover = -1;
+                st.x_hover = false;
                 let _ = InvalidateRect(h, None, FALSE);
             }
             SetTimer(h, T_FECHA, 350, None);
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
-            let i = hit((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
+            let (x, y) = ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32);
+            if no_fechar(x, y) {
+                fecha(st.hover as usize);
+                return LRESULT(0);
+            }
+            let i = hit(x, y);
             if i >= 0 {
                 ativa(i as usize);
             }

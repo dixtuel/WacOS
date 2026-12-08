@@ -47,7 +47,9 @@ fn run(c: usize) {
         "janelas" => unsafe {
             let fg = GetForegroundWindow();
             let root = if fg.0.is_null() { HWND::default() } else { GetAncestor(fg, GA_ROOTOWNER) };
-            apps::refresh();
+            if apps::refresh() {
+                crate::dock::update();
+            }
             if !root.0.is_null() && !apps::is_shell_window(root) {
                 if let Some(ap) = apps::of_window(root) {
                     missioncontrol::toggle_app(&apps::expose_id_of(&ap.id, &ap.exe), &ap.name.clone());

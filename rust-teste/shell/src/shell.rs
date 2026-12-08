@@ -397,6 +397,9 @@ pub fn abrir(verb: Option<&str>, file: &str, args: &str, dir: &str, show: SHOW_W
     if foto() || file.is_empty() {
         return;
     }
+    if crate::configuracoes::desvia(file) {
+        return; // ms-settings: no nosso Ajustes (ajustes_no_lugar_windows)
+    }
     unsafe {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
@@ -432,8 +435,12 @@ pub fn abrir_simples(file: &str, args: &str) {
 fn exe_nosso(nome: &str) -> String {
     format!("{}\\{nome}", dir())
 }
-/// alvo é a Calculadora do Windows: abre a nossa; sem ela, segue a do Windows (false)
+/// alvo é a Calculadora do Windows: abre a nossa; sem ela (ou com calculadora_padrao=0, Apps Padrão), segue a do
+/// Windows (false)
 pub fn open_calculator(target: &str) -> bool {
+    if setting("calculadora_padrao", "1") == "0" {
+        return false;
+    }
     let t = target.to_lowercase();
     let calc = t.contains("microsoft.windowscalculator") || t == "calc.exe" || t == "calc" || t.ends_with("\\calc.exe") || t.ends_with("calculatorapp.exe") || t.ends_with("\\calculadora.exe") || t.ends_with("\\wacoscalculator.exe");
     if !calc {
@@ -446,10 +453,11 @@ pub fn open_calculator(target: &str) -> bool {
     abrir_simples(&exe, "");
     true
 }
-/// Monitor de Atividade; sem ele, o Gerenciador de Tarefas
+/// Monitor de Atividade; sem ele (ou com monitor_padrao=0, GitHub #14: Ajustes > Geral > Apps Padrão), o Gerenciador
+/// de Tarefas
 pub fn open_monitor() {
     let mut exe = exe_nosso(nomes::EXE_MONITOR);
-    if !std::path::Path::new(&exe).exists() {
+    if setting("monitor_padrao", "1") == "0" || !std::path::Path::new(&exe).exists() {
         exe = "taskmgr.exe".into();
     }
     abrir_simples(&exe, "");
@@ -502,6 +510,15 @@ pub fn pasta_protegida(path0: &str) -> bool {
 /// toca sons\mac\<name>.wav, sem esperar
 pub fn sound(name: &str) {
     if foto() {
+        return;
+    }
+    // Ajustes > Som > Efeitos Sonoros: o estalo do volume ("Pop") e os sons da interface têm cada um a sua chave; o aviso
+    // das notificações segue as Notificações
+    if name == "Pop" {
+        if setting("som_volume_feedback", "1") == "0" {
+            return;
+        }
+    } else if name != "notificacao" && setting("sons_interface", "1") == "0" {
         return;
     }
     let p = install_dir().join("sons").join("mac").join(format!("{name}.wav"));

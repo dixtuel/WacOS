@@ -428,7 +428,7 @@ fn build_layouts(rt: &ID2D1RenderTarget, width: f32) {
             let Ok(tl) = dw().CreateTextLayout(&s, &fmts[p.style as usize], l.w, 10000.0) else { continue };
             let _ = tl.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, m.line, m.line * 0.8);
             if p.kind == K_ROW {
-                let _ = tl.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = comum::cjk::quebrar(&tl, DWRITE_WORD_WRAPPING_NO_WRAP);
                 let _ = tl.SetIncrementalTabStop(l.col_w);
             }
             let n = p.text.len();
@@ -771,9 +771,9 @@ pub fn set_formats(fam: &str, mono: &str) {
     ed.mono = mono.into();
     ed.fmt = (0..5)
         .map(|s| {
-            let f = cjk::format(dw(), if s == S_MONO as usize { mono } else { fam }, SM[s].w, DWRITE_FONT_STYLE_NORMAL, SM[s].size, "pt-br").expect("fonte");
+            let f = cjk::format_ltr(dw(), if s == S_MONO as usize { mono } else { fam }, SM[s].w, DWRITE_FONT_STYLE_NORMAL, SM[s].size, "pt-br").expect("fonte");
             unsafe {
-                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_WRAP);
             }
             f
         })
@@ -915,7 +915,7 @@ unsafe fn draw_file(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, p: &Para,
         }
         let fam = e().family.clone();
         if let Some(t1) = cjk::format(dw(), &fam, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_FONT_STYLE_NORMAL, 13.0, "pt-br") {
-            let _ = t1.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&t1, DWRITE_WORD_WRAPPING_NO_WRAP);
             let trm = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = t1.SetTrimming(&trm, None);
             br.SetColor(&text_color());
@@ -970,7 +970,7 @@ pub fn draw(rt: &ID2D1RenderTarget, a: RectF) {
         }
         // data no alto, centralizada e cinza
         if let Some(tf) = cjk::format(dw(), &e().family, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 12.0, "pt-br") {
-            let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
             br.SetColor(&text2());
             rt.DrawText(&w(&crate::long_date(nn().modified)), &tf, &rf(ox, oy + 6.0, a.right, oy + 24.0), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
         }

@@ -611,7 +611,7 @@ fn hit_test(x: f32, y: f32) -> i32 {
 fn trimmed(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let tf = ui::format(size, wt, false, a);
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
         if let Ok(sign) = ui::dw().CreateEllipsisTrimmingSign(&tf) {
             let _ = tf.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, &sign);
         }
@@ -931,7 +931,7 @@ fn pergunta_do_mac(sn: &WinSnap) -> bool {
     let titulo = if nome.is_empty() { tr("Já existe um item com este nome neste local.") } else { format!("{}{nome}{}", tr("Já existe um item chamado “"), tr("” neste local.")) };
     let info = if mover { tr("Deseja substituí-lo pelo que você está movendo?") } else { tr("Deseja substituí-lo pelo que você está copiando?") };
     let (win, tile, ch) = (t.win, t.id.clone(), chave.clone());
-    let ok = alertas::escolher(
+    let ok = alertas::escolher_largo(
         &titulo,
         &info,
         &tr("Substituir"),
@@ -941,7 +941,7 @@ fn pergunta_do_mac(sn: &WinSnap) -> bool {
             perguntados().insert(ch, unsafe { GetTickCount() }.max(1));
             command(win, &tile, if r == 1 { "IdTileKeepSource" } else if r == 2 { "IdTileKeepDest" } else { "eltCancelButton" });
         }),
-        "pack:Finder",
+        &format!("doc:{nome}"),
     );
     if !ok {
         return false;
@@ -1284,8 +1284,8 @@ pub fn foto(tela_w: f32, tela_h: f32) {
     let st = s();
     st.foto = true;
     st.visible = true;
-    let t1 = Tile { start: "Copying 3 items from ".into(), from: "Downloads".into(), to: "Documentos".into(), summary: "44% complete".into(), time: "About 3 minutes".into(), remaining: "2 (509 MB)".into(), pause_name: "Pause".into(), ..Default::default() };
-    let t2 = Tile { start: "Moving 1 item from ".into(), from: "Mesa".into(), to: "Projetos".into(), item: "Relatorio.pdf".into(), ..Default::default() };
+    let t1 = Tile { start: "Copying 3 items from ".into(), from: "Downloads".into(), to: tr("Documentos"), summary: "44% complete".into(), time: "About 3 minutes".into(), remaining: "2 (509 MB)".into(), pause_name: "Pause".into(), ..Default::default() };
+    let t2 = Tile { start: "Moving 1 item from ".into(), from: tr("Mesa"), to: tr("Projetos"), item: "Relatorio.pdf".into(), ..Default::default() };
     st.rows = vec![make_row(&t1), make_row(&t2)];
     for r in st.rows.iter_mut() {
         r.shown = r.pct.max(0.0);

@@ -415,6 +415,7 @@ fn identify(p: &mut Proc) {
     p.name = base;
     if !p.sys {
         let d = file_description(&p.path);
+        let d = comum::util::nome_chromium(&p.path, &d).unwrap_or(d); // o Helium e outros Chromium não viram "Chrome"
         if !d.is_empty() && d.chars().count() < 60 {
             p.name = d;
         }
@@ -894,9 +895,9 @@ fn colors() -> Pal {
 fn mk_fmt(size: f32, wt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let f = cjk::format(dw(), &a().family, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").expect("fonte");
     unsafe {
-        let _ = f.SetTextAlignment(al);
+        let _ = comum::cjk::alinhar(&f, al);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
         if let Ok(e) = dw().CreateEllipsisTrimmingSign(&f) {
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = f.SetTrimming(&t, &e);
@@ -1209,7 +1210,7 @@ unsafe fn draw_toolbar_leopard(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush
     draw_lights(rt, br);
     let lu = |sz: f32| {
         let f = cjk::format(dw(), "Lucida Sans Unicode", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, sz, "pt-br").unwrap();
-        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         f
     };
@@ -1699,7 +1700,7 @@ unsafe fn sheet_button(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &
 fn wrap_fmt(size: f32, wt: DWRITE_FONT_WEIGHT, al: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let f = mk_fmt(size, wt, al);
     unsafe {
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_WRAP);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
     f

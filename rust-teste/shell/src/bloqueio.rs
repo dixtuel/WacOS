@@ -266,8 +266,8 @@ fn load_user() {
 fn lay(t: &str, fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, box_w: f32, wrap: bool) -> Option<IDWriteTextLayout> {
     let tf = cjk::format(ui::dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").or_else(|| cjk::format(ui::dw(), &ui::family(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br"))?;
     unsafe {
-        let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-        let _ = tf.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
         ui::dw().CreateTextLayout(&w(t), &tf, box_w, 2000.0).ok()
     }
 }
@@ -900,12 +900,41 @@ fn submit(h: HWND) {
         }
     });
 }
+/// Repouso (menu da Apple, tela de bloqueio, Ilha). GitHub #23: "clico e não acontece nada". O SetSuspendState sem o
+/// privilégio de desligar (SeShutdownPrivilege, ligado só no Desligar/Reiniciar) falha calado, e nos notebooks com
+/// Modern Standby (sem o S3) ele não faz nada mesmo com o privilégio. Agora liga o privilégio, usa o S3 quando o PC tem,
+/// e senão (ou se falhar) desliga a tela, que é como esses PCs entram em espera.
+pub fn repousar() {
+    unsafe {
+        let mut tok = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut tok).is_ok() {
+            let mut tp = TOKEN_PRIVILEGES { PrivilegeCount: 1, ..Default::default() };
+            let _ = LookupPrivilegeValueW(None, SE_SHUTDOWN_NAME, &mut tp.Privileges[0].Luid);
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            let _ = AdjustTokenPrivileges(tok, false, Some(&tp), 0, None, None);
+            let _ = CloseHandle(tok);
+        }
+        let mut cap = SYSTEM_POWER_CAPABILITIES::default();
+        let tem = GetPwrCapabilities(&mut cap).as_bool();
+        let (s3, aoac) = (tem && cap.SystemS3.as_bool(), tem && cap.AoAc.as_bool());
+        if s3 && !aoac {
+            log!("repouso: S3");
+            if SetSuspendState(false, false, false).as_bool() {
+                return;
+            }
+            log!("repouso: SetSuspendState falhou ({:?}); desligando a tela", GetLastError());
+        } else {
+            log!("repouso: sem S3 (Modern Standby {aoac}); desligando a tela");
+        }
+        let _ = PostMessageW(HWND_BROADCAST, WM_SYSCOMMAND, WPARAM(SC_MONITORPOWER as usize), LPARAM(2));
+    }
+}
 fn power(i: i32) {
     s().menu_open = false;
     unsafe {
         if i == 0 {
             log!("bloqueio: suspender");
-            let _ = SetSuspendState(false, false, false);
+            repousar();
             return;
         }
         let mut tok = HANDLE::default();

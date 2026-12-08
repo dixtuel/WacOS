@@ -676,9 +676,9 @@ fn font(size: f32, wt: DWRITE_FONT_WEIGHT, serif: bool, fam: i32) -> IDWriteText
     };
     let tf = cjk::format(dw(), &family, wt, if serif { DWRITE_FONT_STYLE_ITALIC } else { DWRITE_FONT_STYLE_NORMAL }, size, "pt-br").unwrap();
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_LEADING);
         let mut b = size * 0.8;
         if let Ok(l) = dw().CreateTextLayout(&w("0"), &tf, 1000.0, 1000.0) {
             let mut lm = [DWRITE_LINE_METRICS::default()];
@@ -2644,7 +2644,7 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
         }
         leopard::metal(rt, rf(0.0, 0.0, cw, 22.0), a().active, false, true, 0.0);
         let tt = cjk::format(dw(), "Lucida Sans Unicode", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 13.0, "pt-br").unwrap();
-        let _ = tt.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&tt, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = tt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         br.SetColor(&rgb(0, 0, 0, if a().active { 0.85 } else { 0.45 }));
         rt.DrawText(&w(&tr("Calculadora")), &tt, &rf(80.0, 0.0, cw - 80.0, 22.0), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -3040,7 +3040,9 @@ fn history_menu(i: i32, scr: POINT) {
 }
 fn toggle_sidebar() {
     a().hist_scroll = 0.0;
-    let foto = a().foto_size.is_some() || a().hwnd.0.is_null();
+    // Reduzir movimento (Ajustes > Acessibilidade): abre e fecha na hora, como antes da animação
+    let foto = a().foto_size.is_some() || a().hwnd.0.is_null()
+        || comum::ajustes::ler_padrao().get("reduzir_movimento").map(|v| v == "1").unwrap_or(false);
     let an = ANIM_LATERAL.get();
     let abrir = !a().sidebar || (an.on && an.para <= 0.0);
     if foto {

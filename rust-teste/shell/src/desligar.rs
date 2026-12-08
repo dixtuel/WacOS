@@ -1,5 +1,6 @@
 //! "Desligar o Windows" (Alt+F4 na área de trabalho, "What do you want the computer to do?") no alerta do Mac:
-//! "Tem certeza de que deseja desligar o computador agora?" com Desligar, Reiniciar e Cancelar, o mesmo do menu da
+//! "Tem certeza de que deseja desligar o computador agora?" com a contagem de 60 s do Mac (sem resposta, desliga) e
+//! Desligar, Reiniciar e Cancelar, o mesmo do menu da
 //! Apple. `desligar_mac=1` liga; desligado por padrão; fica de fora no Leopard.
 //! A janela do Windows é reconhecida pelos ids (não pelo título) e recebe Cancelar; quem desliga é o Shell, como no
 //! menu da Apple (menubar::shutdown). Quem vê a janela aparecer é o gancho da Executar (executar.rs), o mesmo evento.
@@ -37,7 +38,7 @@ pub fn take(dlg: HWND) {
     }
     let ok = alertas::escolher(
         &tr("Tem certeza de que deseja desligar o computador agora?"),
-        "",
+        &tr("Se você não fizer nada, o computador será desligado automaticamente em {n} segundos.").replace("{n}", "60"),
         &tr("Desligar"),
         &tr("Cancelar"),
         &tr("Reiniciar"),
@@ -48,6 +49,10 @@ pub fn take(dlg: HWND) {
         }),
         menubar::icone_pc(),
     );
+    if ok {
+        // como o Desligar do Mac: sem resposta, desliga sozinho em 60 s
+        alertas::contagem(60, &tr("Se você não fizer nada, o computador será desligado automaticamente em {n} segundos."));
+    }
     if !ok {
         unsafe {
             let _ = SetWindowPos(dlg, HWND_TOP, wr.left, wr.top, 0, 0, SWP_NOSIZE | SWP_ASYNCWINDOWPOS);

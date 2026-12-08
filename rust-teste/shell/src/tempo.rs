@@ -248,9 +248,9 @@ fn date_text(t: u64, full: bool) -> String {
 fn font(size: f32, bold: bool, al: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let f = ui::format_face("Lucida Sans Unicode", size, if bold { DWRITE_FONT_WEIGHT_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL });
     unsafe {
-        let _ = f.SetTextAlignment(al);
+        let _ = comum::cjk::alinhar(&f, al);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = f.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, None);
     }
     f

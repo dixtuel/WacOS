@@ -532,7 +532,7 @@ unsafe fn draw_quick_look_leopard(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBru
         }
     } else if bmp.is_some() && !audio {
         let sz = bmp.as_ref().unwrap().GetPixelSize();
-        draw_big_icon(rt, e, fit(body, sz.width as f32, sz.height as f32), b);
+        draw_big_icon_raw(rt, e, fit(body, sz.width as f32, sz.height as f32), b);
     } else if txt {
         load_ql_text(&e.path);
         let page = rf(body.left + 6.0, body.top + 2.0, body.right - 6.0, body.bottom - 2.0);
@@ -554,7 +554,7 @@ unsafe fn draw_quick_look_leopard(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBru
                 let (w_, h) = (sz.width as f32 * k, sz.height as f32 * k);
                 rt.DrawBitmap(bm, Some(&rf(cx - w_ / 2.0, top + (size - h) / 2.0, cx + w_ / 2.0, top + (size + h) / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
-            _ => draw_big_icon(rt, e, rf(cx - size / 2.0, top, cx + size / 2.0, top + size), b),
+            _ => draw_big_icon_raw(rt, e, rf(cx - size / 2.0, top, cx + size / 2.0, top + size), b),
         }
         let y = top + size + 14.0;
         let name = if audio && !s().ql_media_title.is_empty() { s().ql_media_title.clone() } else { e.label.clone() };
@@ -731,7 +731,7 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
             }
             rt.DrawBitmap(bm, Some(&ar), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         } else {
-            draw_big_icon(rt, &e, art, b);
+            draw_big_icon_raw(rt, &e, art, b);
         }
         let title = if s().ql_media_title.is_empty() { e.label.clone() } else { s().ql_media_title.clone() };
         let y = art.bottom + 18.0;
@@ -753,7 +753,7 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
             s().ql_body = body;
             s().ql_zoom_fill = gg;
             s().ql_zoom_wh = (sz.width, sz.height);
-            draw_big_icon(rt, &e, ql_photo_rect(body, sz.width, sz.height, gg), b);
+            draw_big_icon_raw(rt, &e, ql_photo_rect(body, sz.width, sz.height, gg), b);
             rt.PopLayer();
         }
     } else if txt {
@@ -770,7 +770,7 @@ pub unsafe fn draw_quick_look(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1So
         let size = 200f32.min((body.bottom - body.top) - 120.0);
         let cx = (body.left + body.right) / 2.0;
         let top = body.top + 8f32.max(((body.bottom - body.top) - size - 100.0) / 2.0);
-        draw_big_icon(rt, &e, rf(cx - size / 2.0, top, cx + size / 2.0, top + size), b);
+        draw_big_icon_raw(rt, &e, rf(cx - size / 2.0, top, cx + size / 2.0, top + size), b);
         let y = top + size + 16.0;
         let (pn, pi) = (s().f.preview_name.clone(), s().f.preview_info.clone());
         b.SetColor(&pal.text);

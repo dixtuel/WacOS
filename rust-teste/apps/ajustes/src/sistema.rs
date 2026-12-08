@@ -1039,6 +1039,12 @@ pub fn about() -> &'static Info {
             buf = [0u16; 256];
             i.full_name = if GetUserNameExW(NameDisplay, PWSTR(buf.as_mut_ptr()), &mut n).as_bool() && buf[0] != 0 { from_w(&buf) } else { i.user.clone() };
         }
+        if crate::modo_foto() {
+            // as fotos (vídeo, guia) com um perfil de exemplo, nunca a conta de verdade
+            i.user = "Alex".into();
+            i.full_name = "Alex".into();
+            i.computer = "Alex-PC".into();
+        }
         i
     })
 }
@@ -1250,6 +1256,9 @@ pub fn set_snap_enabled(on: bool) {
 
 // ================= Usuários e impressoras
 pub fn local_users() -> Vec<String> {
+    if crate::modo_foto() {
+        return vec!["Alex".into()];
+    }
     let mut r = Vec::new();
     unsafe {
         let mut buf: *mut u8 = std::ptr::null_mut();
@@ -1306,6 +1315,9 @@ pub fn set_printer_default(name: &str) {
 pub fn account_picture_path() -> &'static str {
     static P: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     P.get_or_init(|| unsafe {
+        if crate::modo_foto() {
+            return String::new(); // a foto desenha o avatar de exemplo (crate::paginas::avatar_exemplo)
+        }
         let mut tok = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut tok).is_err() {
             return String::new();

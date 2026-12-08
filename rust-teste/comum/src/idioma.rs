@@ -25,7 +25,8 @@ pub const RU: usize = 9;
 pub const PL: usize = 10;
 pub const TR: usize = 11;
 pub const VI: usize = 12; // vietnamita (tiếng Việt), PR #277
-pub const COUNT: usize = 13;
+pub const AR: usize = 13; // árabe (العربية): texto da direita para a esquerda (cjk::format, rtl())
+pub const COUNT: usize = 14;
 
 pub struct Info {
     pub code: &'static str,
@@ -46,12 +47,14 @@ pub const INFO: [Info; COUNT] = [
     Info { code: "pl", locale: "pl-PL", native: "Polski" },
     Info { code: "tr", locale: "tr-TR", native: "Türkçe" },
     Info { code: "vi", locale: "vi-VN", native: "Tiếng Việt" },
+    // ar-EG: calendário gregoriano (o ar-SA do Windows usa o Hijri) e algarismos latinos, como o macOS em árabe
+    Info { code: "ar", locale: "ar-EG", native: "العربية" },
 ];
-pub const MENU_ORDER: [usize; COUNT] = [EN, PT, ES, FR, DE, IT, PL, RU, TR, VI, JA, KO, ZH];
+pub const MENU_ORDER: [usize; COUNT] = [EN, PT, ES, FR, DE, IT, PL, RU, TR, VI, AR, JA, KO, ZH];
 
 static LANG: Global<Option<usize>> = Global::new(None);
 static DICTS: Global<[Option<HashMap<&'static str, &'static str>>; COUNT]> =
-    Global::new([None, None, None, None, None, None, None, None, None, None, None, None, None]);
+    Global::new([None, None, None, None, None, None, None, None, None, None, None, None, None, None]);
 
 pub fn from_code(c: &str) -> usize {
     let c = c.to_lowercase();
@@ -83,6 +86,10 @@ pub fn en() -> bool {
 pub fn pt() -> bool {
     current() == PT
 }
+/// idioma escrito da direita para a esquerda (árabe): os formatos de texto do cjk::format saem RTL
+pub fn rtl() -> bool {
+    current() == AR
+}
 pub fn set(l: usize) {
     *LANG.get() = Some(if l < COUNT { l } else { EN });
 }
@@ -104,6 +111,7 @@ fn tabela(l: usize) -> Option<&'static [(&'static str, &'static str)]> {
         PL => gen::T_PL,
         TR => gen::T_TR,
         VI => gen::T_VI,
+        AR => gen::T_AR,
         _ => return None,
     })
 }
@@ -185,6 +193,8 @@ const PADROES: [[&str; 5]; COUNT] = [
     ["d MMMM dddd", "d MMM ddd", "d MMMM yyyy", "MMMM yyyy", "d MMM yyyy"],
     // vi: como o macOS em vietnamita ("Thứ Sáu, 20 tháng 11"): o mês em número, não o nome do Windows
     ["dddd, d 'tháng' M", "ddd d 'thg' M", "d 'tháng' M, yyyy", "'tháng' M 'năm' yyyy", "d 'thg' M, yyyy"],
+    // ar: "الجمعة، 20 نوفمبر", "الجمعة 20 نوفمبر", "20 نوفمبر 2026"
+    ["dddd، d MMMM", "ddd d MMM", "d MMMM yyyy", "MMMM yyyy", "d MMM yyyy"],
 ];
 
 pub fn date_pattern(kind: usize) -> &'static str {
@@ -258,7 +268,7 @@ pub fn day_name(d: i32, forma: i32) -> String {
 }
 
 pub fn decimal_comma() -> bool {
-    !matches!(current(), EN | JA | ZH | KO)
+    !matches!(current(), EN | JA | ZH | KO | AR)
 }
 
 pub fn compass(k: usize) -> &'static str {
@@ -276,6 +286,7 @@ pub fn compass(k: usize) -> &'static str {
         ["N", "E", "S", "W"],
         ["K", "D", "G", "B"],
         ["B", "Đ", "N", "T"],
+        ["ش", "ق", "ج", "غ"],
     ];
     C[current()][k & 3]
 }

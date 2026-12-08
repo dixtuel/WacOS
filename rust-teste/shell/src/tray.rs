@@ -113,6 +113,30 @@ fn explorer_tray() -> HWND {
         }
     }
 }
+/// O ITaskbarList3 (progresso e miniaturas na barra de tarefas) procura a primeira Shell_TrayWnd e lê dela a propriedade
+/// "TaskbandHWND" (a lista de botões do Explorador). A nossa fica na frente e não tinha: o HrInit devolvia E_NOTIMPL, e
+/// programas que não conferem isso caíam (o NanaZip 7.0.1882 ao extrair: M2Team/NanaZip#1065). Copiamos a do
+/// Explorador (escondido): as chamadas vão para a barra dele, como no Windows com a barra escondida. A cada keepalive,
+/// porque o Explorador pode reiniciar com outra.
+fn copia_taskband() {
+    let t = s().tray;
+    if t.0.is_null() {
+        return;
+    }
+    unsafe {
+        let ex = explorer_tray();
+        let dele = if ex.0.is_null() { HANDLE::default() } else { GetPropW(ex, w!("TaskbandHWND")) };
+        if GetPropW(t, w!("TaskbandHWND")) == dele {
+            return;
+        }
+        if dele.0.is_null() {
+            let _ = RemovePropW(t, w!("TaskbandHWND"));
+        } else {
+            let _ = SetPropW(t, w!("TaskbandHWND"), dele);
+        }
+        log!("bandeja: TaskbandHWND do Explorador {:?}", dele.0);
+    }
+}
 fn find(n: &NotifyIconData32) -> Option<usize> {
     let (flags, guid, hwnd, uid) = (n.flags, n.guid, n.hwnd, n.uid);
     // PR #461 (Enesuygurs): com NIF_GUID o Windows identifica o ícone só pelo GUID. Dois ícones de GUIDs diferentes na
@@ -377,6 +401,7 @@ pub fn start(changed: Box<dyn Fn()>) {
         let _ = CreateWindowExW(WINDOW_EX_STYLE(0), w!("TrayNotifyWnd"), PCWSTR::null(), WS_CHILD, 0, 0, 1, 1, s().tray, None, shell::inst(), None);
     }
     crate::apps::ours().push(s().tray);
+    copia_taskband();
     if outro_shell_com_bandeja() {
         s().aviso_pendente = true;
         s().aviso_desde = unsafe { GetTickCount() };
@@ -415,6 +440,7 @@ pub fn keepalive() {
         if !s().tray.0.is_null() && FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default() != s().tray {
             let _ = SetWindowPos(s().tray, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         }
+        copia_taskband();
         // PR #461 (Enesuygurs): ícones de janelas que morreram sem NIM_DELETE (app fechado à força, ou o DELETE foi à
         // barra do Windows) ficavam na lista como fantasmas até alguém clicar neles. A cada 2 s
         static LIMPEZA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

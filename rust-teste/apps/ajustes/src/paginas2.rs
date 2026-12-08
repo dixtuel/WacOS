@@ -150,6 +150,15 @@ pub fn transparencia_efeitos() -> Page {
     refr.enabled = liquid && !reduce;
     refr.has_def = true;
     refr.def = 0.6;
+    // GitHub #3: a força do contorno (aro de luz) do Liquid Glass, 0 a 200 % (vidro_contorno; 100 = o original)
+    let mut fio = slider("Contorno do vidro", 0.0, 2.0, || num("vidro_contorno", "100") / 100.0, |v| {
+        let t = format!("{}", (v * 100.0).round() as i32);
+        set_setting("vidro_contorno", &t);
+        comum::vidro::set_contorno(&t); // os ícones de vidro deste app também
+    }, "Nenhum", "Forte");
+    fio.enabled = liquid && !reduce;
+    fio.has_def = true;
+    fio.def = 1.0;
     let mut redo = button("Se o vidro ficar fosco, preto ou parado, refaz o Liquid Glass sem reiniciar o Shell.", "Reiniciar o Liquid Glass", || {
         let msg = reg_msg("ShellReiniciarVidro");
         if let Some(sh) = shell_msg_window() {
@@ -202,12 +211,12 @@ pub fn transparencia_efeitos() -> Page {
         }
     }
     if liquid && !reduce && leve_on {
-        p.groups.push(g(vec![mat, lg, real, note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), refr, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), refr, fio, redo], "Vidro", sub));
     } else if reduce {
         // issue #140: as opções de vidro ficam cinza; aqui diz por quê
-        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, refr, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, refr, fio, redo], "Vidro", sub));
     } else {
-        p.groups.push(g(vec![mat, lg, real, refr, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, refr, fio, redo], "Vidro", sub));
     }
     let red = toggle("Reduzir transparência", is1("reduzir_transparencia", "0"), flag_set_rb("reduzir_transparencia"), "Deixa o vidro quase opaco (e desliga o Liquid Glass).");
     let mut tint = slider("Transparência do vidro", 0.0, 1.0, || num("vidro_tinta", "0.5"), set_num2("vidro_tinta"), "Transparente", "Opaco");
@@ -460,9 +469,86 @@ pub fn central_controle() -> Page {
         show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
         show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
         show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
+        // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
+        show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
     ], "Módulos da Central de Controle", "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus."));
     // pedido do Discord (alipp): um controle de brilho para cada tela no detalhe da Tela; desligado por padrão
     p.groups.push(g(vec![with_icon(toggle("Brilho de cada tela", is1("cc_brilho_por_monitor", "0"), flag_set("cc_brilho_por_monitor"), "Com mais de uma tela, o módulo Tela da Central de Controle mostra um controle de brilho para cada uma (as que aceitam DDC/CI e a tela do notebook)."), 0xE706, C_BLUE)], "Tela", ""));
+    p.groups.extend(barra_menus().groups);
+    p
+}
+
+// ================= Barra de Menus (os grupos dela, embaixo dos módulos da Central de Controle)
+fn barra_menus() -> Page {
+    let mut p = Page::default();
+    // issue #179 (PR #187): a barra pode sair de vez (para usar outra, como a YASB). Como na Ilha Dinâmica, o resto
+    // da página só aparece com ela ligada
+    let on = setting("barra_desligada", "0") != "1";
+    let mut barra = vec![toggle("Barra de Menus", || setting("barra_desligada", "0") != "1", |v| {
+        set_setting("barra_desligada", if v { "0" } else { "1" });
+        rebuild();
+    }, "Desligada, a barra de menus não aparece e as janelas usam o topo da tela.")];
+    if !on {
+        p.groups.push(g(barra, "Barra de Menus", ""));
+        return p;
+    }
+    let clock = with_icon(popup("Relógio", &["Dia, data e hora", "Só a hora"], || (setting("relogio_curto", "0") == "1") as i32, |i| set_setting("relogio_curto", if i == 1 { "1" } else { "0" })), 0xE787, C_GRAY);
+    // issue #43: 24 horas ou 12 horas (AM/PM); Automático segue o formato de hora do Windows
+    let formato = with_icon(popup("Formato da hora", &["Automático", "24 horas", "12 horas (AM/PM)"], || match setting("relogio_formato", "auto").as_str() {
+        "24" => 1,
+        "12" => 2,
+        _ => 0,
+    }, |i| set_setting("relogio_formato", match i {
+        1 => "24",
+        2 => "12",
+        _ => "auto",
+    })), 0xE916, C_GRAY);
+    // issues #247 e #264: Celsius ou Fahrenheit (widgets, app Tempo); Automático segue a região do Windows
+    let temp = with_icon(popup("Temperatura", &["Automático", "Celsius (°C)", "Fahrenheit (°F)"], || match setting("temperatura", "auto").as_str() {
+        "c" => 1,
+        "f" => 2,
+        _ => 0,
+    }, |i| set_setting("temperatura", match i {
+        1 => "c",
+        2 => "f",
+        _ => "auto",
+    })), 0xE9CA, C_GRAY);
+    let segundos = with_icon(toggle("Mostrar os segundos", is1("relogio_segundos", "0"), flag_set("relogio_segundos"), ""), 0xE916, C_GRAY);
+    let todos = with_icon(toggle("Mostrar a barra de menus em todos os monitores", not0("barra_todos_monitores", "1"), flag_set("barra_todos_monitores"), "Desligado, a barra de menus fica só no monitor principal e os outros usam a tela inteira."), 0xE7F4, C_GRAY);
+    let priv_ = with_icon(toggle("Mostrar o uso do microfone e da câmera", not0("barra_privacidade", "1"), flag_set("barra_privacidade"), "Uma bolinha laranja (microfone) ou verde (câmera) aparece ao lado da data enquanto um app usa um deles."), 0xE720, C_ORANGE);
+    let baixo = with_icon(toggle("Barra de menus embaixo, junto do Dock", is1("barra_embaixo", "0"), flag_set("barra_embaixo"), "Os menus ficam à esquerda do Dock e os ícones e o relógio à direita. Precisa do Dock embaixo, no monitor principal; não vale no tema Leopard."), 0xE90E, C_GRAY);
+    let ocultar = with_icon(toggle("Ocultar e mostrar a barra de menus automaticamente", is1("barra_ocultar", "0"), flag_set("barra_ocultar"), "As janelas usam a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer."), 0xE8A7, C_GRAY);
+    // Discord: modo imersivo, a barra some com uma janela maximizada na frente
+    let imersivo = with_icon(toggle("Ocultar a barra de menus com uma janela maximizada", is1("barra_ocultar_maximizada", "0"), flag_set("barra_ocultar_maximizada"), "Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer."), 0xE740, C_GRAY);
+    let tela_cheia = with_icon(toggle("Mostrar a barra de menus em tela cheia", is1("barra_tela_cheia", "1"), flag_set("barra_tela_cheia"), "Com um app em tela cheia, leve o ponteiro até o topo da tela para a barra aparecer. Nunca em jogos."), 0xE740, C_GRAY);
+    // issue #68: a altura da barra (a do tema, menos 3 ou mais 6 pt)
+    let altura = with_icon(
+        popup(
+            "Altura da barra de menus",
+            &["Menor", "Padrão", "Maior"],
+            || {
+                let a = setting("barra_altura", "padrao");
+                if a == "menor" {
+                    0
+                } else if a == "maior" {
+                    2
+                } else {
+                    1
+                }
+            },
+            |i| set_setting("barra_altura", if i == 0 { "menor" } else if i == 2 { "maior" } else { "padrao" }),
+        ),
+        0xE8A7,
+        C_GRAY,
+    );
+    // issue #150: o logo do Windows no lugar da maçã, no canto da barra
+    let logo = with_icon(
+        popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
+        0xE80F, // o E782 não existe na Segoe MDL2 Assets do Windows 10 (o ícone saía quebrado)
+        C_GRAY,
+    );
+    // Discord (12951, 05/12/2026): a escuta do nome do assistente (o próprio WacOS) não acende a bolinha laranja
+    let priv_wacos = with_icon(toggle("Não mostrar a escuta do assistente", is1("privacidade_sem_wacos", "0"), flag_set("privacidade_sem_wacos"), "Enquanto o assistente da Ilha só espera ouvir o nome dele, a bolinha laranja não aparece. Ao ouvir um comando, ela acende, como no Mac."), 0xE720, C_ORANGE);
     // ícones da bandeja: guardados, na setinha » ou todos na barra
     let tray = with_icon(popup("Ícones dos aplicativos", &["Guardados (botão direito na Central de Controle)", "Agrupados no menu »", "Sempre na barra de menus"], || {
         if setting("barra_icones_todos", "0") == "1" {
@@ -493,70 +579,15 @@ pub fn central_controle() -> Page {
     })), 0xE790, C_GRAY);
     // EN/AR (idioma) em vez de A/SA (país do layout)
     let kb_label = with_icon(popup("Sigla do teclado na barra de menus", &["País (A, BR…)", "Idioma (EN, AR…)"], || (setting("barra_sigla_teclado", "pais") == "idioma") as i32, |i| set_setting("barra_sigla_teclado", if i == 1 { "idioma" } else { "pais" })), 0xE765, C_GRAY);
-    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "Barra de Menus", "Ícones que os aplicativos põem na área de notificação do Windows."));
     // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
     let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
+    barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
+    p.groups.push(g(barra, "Barra de Menus", ""));
+    p.groups.push(g0(vec![clock, formato, segundos, temp]));
+    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
     p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade."));
     // o tempo na barra de menus (pedido do Discord; desligado por padrão), com os dados do widget Tempo
-    p.groups.push(g(vec![with_icon(toggle("Tempo", is1("barra_clima", "0"), flag_set("barra_clima"), ""), 0xE753, C_BLUE)], "Tempo na Barra de Menus", "Mostra o tempo e a temperatura de agora na barra de menus, no local do app Tempo. Clique para abrir o Tempo."));
-    let clock = with_icon(popup("Relógio", &["Dia, data e hora", "Só a hora"], || (setting("relogio_curto", "0") == "1") as i32, |i| set_setting("relogio_curto", if i == 1 { "1" } else { "0" })), 0xE787, C_GRAY);
-    // issue #43: 24 horas ou 12 horas (AM/PM); Automático segue o formato de hora do Windows
-    let formato = with_icon(popup("Formato da hora", &["Automático", "24 horas", "12 horas (AM/PM)"], || match setting("relogio_formato", "auto").as_str() {
-        "24" => 1,
-        "12" => 2,
-        _ => 0,
-    }, |i| set_setting("relogio_formato", match i {
-        1 => "24",
-        2 => "12",
-        _ => "auto",
-    })), 0xE916, C_GRAY);
-    // issues #247 e #264: Celsius ou Fahrenheit (widgets, app Tempo); Automático segue a região do Windows
-    let temp = with_icon(popup("Temperatura", &["Automático", "Celsius (°C)", "Fahrenheit (°F)"], || match setting("temperatura", "auto").as_str() {
-        "c" => 1,
-        "f" => 2,
-        _ => 0,
-    }, |i| set_setting("temperatura", match i {
-        1 => "c",
-        2 => "f",
-        _ => "auto",
-    })), 0xE9CA, C_GRAY);
-    let segundos = with_icon(toggle("Mostrar os segundos", is1("relogio_segundos", "0"), flag_set("relogio_segundos"), ""), 0xE916, C_GRAY);
-    let todos = with_icon(toggle("Mostrar a barra de menus em todos os monitores", not0("barra_todos_monitores", "1"), flag_set("barra_todos_monitores"), "Desligado, a barra de menus fica só no monitor principal e os outros usam a tela inteira."), 0xE7F4, C_GRAY);
-    let priv_ = with_icon(toggle("Mostrar o uso do microfone e da câmera", not0("barra_privacidade", "1"), flag_set("barra_privacidade"), "Uma bolinha laranja (microfone) ou verde (câmera) aparece ao lado da data enquanto um app usa um deles."), 0xE720, C_ORANGE);
-    let baixo = with_icon(toggle("Barra de menus embaixo, junto do Dock", is1("barra_embaixo", "0"), flag_set("barra_embaixo"), "Os menus ficam à esquerda do Dock e os ícones e o relógio à direita. Precisa do Dock embaixo, no monitor principal; não vale no tema Leopard."), 0xE90E, C_GRAY);
-    let ocultar = with_icon(toggle("Ocultar e mostrar a barra de menus automaticamente", is1("barra_ocultar", "0"), flag_set("barra_ocultar"), "As janelas usam a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer."), 0xE8A7, C_GRAY);
-    let tela_cheia = with_icon(toggle("Mostrar a barra de menus em tela cheia", is1("barra_tela_cheia", "1"), flag_set("barra_tela_cheia"), "Com um app em tela cheia, leve o ponteiro até o topo da tela para a barra aparecer. Nunca em jogos."), 0xE740, C_GRAY);
-    // issue #68: a altura da barra (a do tema, menos 3 ou mais 6 pt)
-    let altura = with_icon(
-        popup(
-            "Altura da barra de menus",
-            &["Menor", "Padrão", "Maior"],
-            || {
-                let a = setting("barra_altura", "padrao");
-                if a == "menor" {
-                    0
-                } else if a == "maior" {
-                    2
-                } else {
-                    1
-                }
-            },
-            |i| set_setting("barra_altura", if i == 0 { "menor" } else if i == 2 { "maior" } else { "padrao" }),
-        ),
-        0xE8A7,
-        C_GRAY,
-    );
-    // issue #150: o logo do Windows no lugar da maçã, no canto da barra
-    let logo = with_icon(
-        popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
-        0xE782,
-        C_GRAY,
-    );
-    // issue #179 (PR #187): tira a barra de menus de vez (para usar outra, como a YASB); volta desligando aqui
-    let desligar = with_icon(toggle("Desligar a barra de menus", is1("barra_desligada", "0"), flag_set("barra_desligada"), "A barra de menus não aparece e as janelas usam o topo da tela. Para ela voltar, desligue esta opção aqui (abra o Ajustes pelo Spotlight ou por Win+I)."), 0xE8A7, C_GRAY);
-    // Discord (12951, 05/12/2026): a escuta do nome do assistente (o próprio WacOS) não acende a bolinha laranja
-    let priv_wacos = with_icon(toggle("Não mostrar a escuta do assistente", is1("privacidade_sem_wacos", "0"), flag_set("privacidade_sem_wacos"), "Enquanto o assistente da Ilha só espera ouvir o nome dele, a bolinha laranja não aparece. Ao ouvir um comando, ela acende, como no Mac."), 0xE720, C_ORANGE);
-    p.groups.push(g0(vec![clock, formato, segundos, temp, desligar, ocultar, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]));
+    p.groups.push(g(vec![with_icon(toggle("Tempo", is1("barra_clima", "0"), flag_set("barra_clima"), ""), 0xE753, C_BLUE), with_icon(toggle("Ícones coloridos no painel", not0("clima_painel_cor", "1"), flag_set("clima_painel_cor"), ""), 0xE790, C_GRAY)], "Tempo na Barra de Menus", "Mostra o tempo e a temperatura de agora na barra de menus, no local do app Tempo. Clique para abrir o Tempo."));
     p
 }
 
@@ -826,7 +857,10 @@ pub fn ilha_dinamica() -> Page {
             }
             ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
             ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
-            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa as permissões e o modo de sessão informados pelo ACP; Auto só aparece quando o CLI e a conta oferecem suporte. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa ACP em modo seguro e pede confirmação antes de executar cada ferramenta. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            if setting("ilha_ia_agente", "0") == "1" {
+                ia.push(toggle("Modo agente com serviços por chave", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede."));
+            }
             ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
             if setting("ilha", "0") != "1" {
                 // com a ilha ligada, a opção fica no grupo dela

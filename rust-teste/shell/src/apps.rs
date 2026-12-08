@@ -178,11 +178,30 @@ fn exe_of_window(h: HWND) -> String {
     if !d.exe.is_empty() || d.pid == 0 {
         return d.exe;
     }
-    let exe = exe_of_process(d.pid);
+    let mut exe = exe_of_process(d.pid);
+    if let Some(s) = steam_de_helper(&exe) {
+        exe = s;
+    }
     if !exe.is_empty() {
         guarda(h, &d, |g| g.exe = exe.clone());
     }
     exe
+}
+/// Discord (Kappo, "Steam apps won't run from dock"): as janelas da Steam são do steamwebhelper.exe (Steam\bin\cef\...),
+/// e o Dock guardava ele ("Steam Client WebHelper"), que aberto sozinho não faz nada. Conta como o steam.exe da pasta da Steam.
+fn steam_de_helper(exe: &str) -> Option<String> {
+    if !exe.to_lowercase().ends_with("\\steamwebhelper.exe") {
+        return None;
+    }
+    let mut p = std::path::Path::new(exe).parent();
+    while let Some(d) = p {
+        let s = d.join("steam.exe");
+        if s.is_file() {
+            return Some(s.to_string_lossy().into_owned());
+        }
+        p = d.parent();
+    }
+    None
 }
 fn aumid_of_window(h: HWND) -> String {
     let d = guardado(h);
@@ -246,6 +265,7 @@ pub fn our_name(exe: &str) -> String {
         ("wacosclock.exe", "Relógio", "Clock"),
         ("wacosweather.exe", "Clima", "Weather"),
         ("wacosmaps.exe", "Mapas", "Maps"),
+        ("wacosappstore.exe", "App Store", "App Store"),
         ("wacossafari.exe", "Safari", "Safari"),
         ("wacoscontacts.exe", "Contatos", "Contacts"),
         ("wacosphotos.exe", "Fotos", "Photos"),
@@ -253,8 +273,21 @@ pub fn our_name(exe: &str) -> String {
         ("wacosmusic.exe", "Música", "Music"),
         ("wacosquicktime.exe", "QuickTime Player", "QuickTime Player"),
         ("wacosforcequit.exe", "Forçar Encerrar Aplicativos", "Force Quit Applications"),
+        ("wacosarchiveutility.exe", "Utilitário de Arquivamento", "Archive Utility"),
     ];
     NAMES.iter().find(|n| n.0 == f).map(|n| tr_pick(n.1, n.2)).unwrap_or_default()
+}
+/// o nome de um dos nossos apps pelo nome em inglês do atalho do Menu Iniciar (o WacOSSetup cria "Activity Monitor" e
+/// assim por diante): no Launchpad ele aparecia em inglês em qualquer idioma. Vazio: não é um dos nossos
+pub fn our_name_label(nome: &str) -> String {
+    const EXES: &[(&str, &str)] = &[
+        ("System Settings", "WacOSSettings.exe"), ("Activity Monitor", "WacOSActivityMonitor.exe"), ("Calculator", "WacOSCalculator.exe"),
+        ("Notes", "WacOSNotes.exe"), ("Screenshot", "WacOSScreenshot.exe"), ("Preview", "WacOSPreview.exe"), ("Reminders", "WacOSReminders.exe"),
+        ("Archive Utility", "WacOSArchiveUtility.exe"), ("Calendar", "WacOSCalendar.exe"), ("Clock", "WacOSClock.exe"), ("Weather", "WacOSWeather.exe"),
+        ("Maps", "WacOSMaps.exe"), ("Contacts", "WacOSContacts.exe"), ("Photos", "WacOSPhotos.exe"), ("Music", "WacOSMusic.exe"),
+        ("Force Quit Applications", "WacOSForceQuit.exe"),
+    ];
+    EXES.iter().find(|e| e.0.eq_ignore_ascii_case(nome.trim())).map(|e| our_name(e.1)).unwrap_or_default()
 }
 /// nomes dos nossos apps no idioma escolhido
 pub fn relabel() {
@@ -274,7 +307,12 @@ fn exe_name(exe: &str) -> String {
     if !o.is_empty() {
         return o;
     }
-    if let Some(d) = version_description(exe) {
+    let d = version_description(exe);
+    // o Helium e outros Chromium (chrome.exe que não é o da Google): o nome da pasta, não "Chrome"
+    if let Some(n) = comum::util::nome_chromium(exe, d.as_deref().unwrap_or("")) {
+        return n;
+    }
+    if let Some(d) = d {
         return d;
     }
     let f = base_name(exe);
@@ -1029,8 +1067,9 @@ pub fn save_png(path: &str, w_: u32, h: u32, pbgra: &[u8]) -> bool {
 fn save_custom_icon(name: &str, exe: &str, src: &str) -> bool {
     let ext = src.to_lowercase();
     let icon = [".ico", ".exe", ".dll", ".lnk"].iter().any(|e| ext.ends_with(e));
-    let mut img = if icon { ui::shell_image(src, 256, true) } else { ui::load_photo(src, 512) };
-    if img.is_none() && !icon {
+    let icns = ext.ends_with(".icns"); // ícone do macOS: a maior imagem de dentro (icns.rs)
+    let mut img = if icns { crate::icns::load(src, 512) } else if icon { ui::shell_image(src, 256, true) } else { ui::load_photo(src, 512) };
+    if img.is_none() && !icon && !icns {
         img = ui::shell_image(src, 256, true);
     }
     let Some(mut img) = img.filter(|i| i.w > 0 && i.h > 0 && i.px.len() >= (i.w * i.h * 4) as usize) else {
@@ -1133,7 +1172,7 @@ pub fn choose_icon(name: &str, exe: &str) {
             let res = std::env::temp_dir().join(format!("ico{}.tmp", GetTickCount()));
             let res = res.to_string_lossy().into_owned();
             let start = crate::menubar::known_folder(&FOLDERID_Pictures);
-            let tipos = format!("{}|*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic||{}|*.ico;*.exe;*.dll", tr("Imagens"), tr("Ícones e programas"));
+            let tipos = format!("{}|*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.icns||{}|*.icns;*.ico;*.exe;*.dll", tr("Imagens"), tr("Ícones e programas"));
             if let Ok(mut ch) = std::process::Command::new(&finder)
                 .arg(&start)
                 .args(["--escolher", "abrir", "--tipos", &tipos, "--tipo", "0"])
@@ -1161,7 +1200,7 @@ pub fn choose_icon(name: &str, exe: &str) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         if let Ok(dlg) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) {
             let (imgs, icos) = (wz(&tr("Imagens")), wz(&tr("Ícones e programas")));
-            let f = [COMDLG_FILTERSPEC { pszName: pc(&imgs), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic") }, COMDLG_FILTERSPEC { pszName: pc(&icos), pszSpec: w!("*.ico;*.exe;*.dll") }];
+            let f = [COMDLG_FILTERSPEC { pszName: pc(&imgs), pszSpec: w!("*.png;*.ico;*.jpg;*.jpeg;*.webp;*.bmp;*.gif;*.tif;*.tiff;*.heic;*.icns") }, COMDLG_FILTERSPEC { pszName: pc(&icos), pszSpec: w!("*.icns;*.ico;*.exe;*.dll") }];
             let _ = dlg.SetFileTypes(&f);
             let t = wz(&tr("Escolha o novo ícone de “%ls”").replace("%ls", &name));
             let _ = dlg.SetTitle(pc(&t));
@@ -1557,7 +1596,7 @@ pub fn launch_no_occlusion(target: &str, args: &str, exe_hint: &str) -> bool {
     true
 }
 /// app da Loja guardado pelo caminho do .exe dentro de WindowsApps: o AUMID pelo nome da pasta e o AppxManifest
-fn packaged_aumid(path: &str) -> String {
+pub(crate) fn packaged_aumid(path: &str) -> String {
     let low = path.to_lowercase();
     let Some(w_) = low.find("\\windowsapps\\") else { return String::new() };
     let f0 = w_ + 13;
@@ -1570,7 +1609,14 @@ fn packaged_aumid(path: &str) -> String {
     let pfn = format!("{}_{}", &folder[..u], &folder[pubi + 2..]);
     let want = base_name(path).to_lowercase();
     let mut app_id = String::new();
-    if let Ok(x) = std::fs::read(format!("{}\\AppxManifest.xml", &path[..f1])) {
+    // a pasta gravada pode ser de uma versão que a atualização do app já apagou (Claude 8.x no Dock com o 18.x
+    // instalado): o manifesto vem então da pasta instalada agora. Sem manifesto, nada de chutar "App": o id errado não
+    // abre (0x80270254) e o Dock nem chegava a tentar o destino gravado, que estava certo
+    let manifesto = std::fs::read(format!("{}\\AppxManifest.xml", &path[..f1]))
+        .ok()
+        .or_else(|| ui::pasta_do_pacote(&pfn).and_then(|d| std::fs::read(format!("{d}\\AppxManifest.xml")).ok()));
+    let Some(x) = manifesto else { return String::new() };
+    {
         if x.len() <= 16 * 1024 * 1024 {
             let x = String::from_utf8_lossy(&x).into_owned();
             let lx = x.to_lowercase();
@@ -1689,13 +1735,36 @@ fn our_app(path: &str) -> String {
     }
     mine
 }
+/// app da Loja: WindowsApps\Nome_versão_arquitetura__editor muda a cada atualização e a pasta antiga some; a
+/// WindowsApps não deixa listar (o newest_version não acha a nova), então a pasta de agora vem do pacote instalado
+fn windowsapps_atual(path: &str) -> String {
+    let low = path.to_lowercase();
+    let Some(w_) = low.find("\\windowsapps\\") else { return path.into() };
+    if exists(path) {
+        return path.into();
+    }
+    let f0 = w_ + 13;
+    let Some(f1) = path[f0..].find('\\').map(|x| x + f0) else { return path.into() };
+    let folder = &path[f0..f1];
+    let (Some(u), Some(pubi)) = (folder.find('_'), folder.rfind("__")) else { return path.into() };
+    if pubi <= u {
+        return path.into();
+    }
+    let Some(dir) = ui::pasta_do_pacote(&format!("{}_{}", &folder[..u], &folder[pubi + 2..])) else { return path.into() };
+    let novo = format!("{dir}{}", &path[f1..]);
+    if exists(&novo) {
+        novo
+    } else {
+        path.into()
+    }
+}
 fn heal(a: &mut App) -> bool {
     if a.finder {
         return false;
     }
-    let exe = if a.exe.is_empty() { String::new() } else { our_app(&newest_version(&a.exe)) };
+    let exe = if a.exe.is_empty() { String::new() } else { our_app(&newest_version(&windowsapps_atual(&a.exe))) };
     let launch_is_path = a.launch.len() > 4 && a.launch.as_bytes()[1] == b':' && a.launch.to_lowercase().ends_with(".exe");
-    let launch = if launch_is_path { our_app(&newest_version(&a.launch)) } else { a.launch.clone() };
+    let launch = if launch_is_path { our_app(&newest_version(&windowsapps_atual(&a.launch))) } else { a.launch.clone() };
     if lower(&exe) == lower(&a.exe) && launch == a.launch {
         return false;
     }
@@ -1857,9 +1926,18 @@ fn launch_now(mut a: App, args: &str) {
         log!("dock: abrindo {}", a.name);
         return;
     }
-    let (lw2, aw) = (wz(&a.launch), wz(args));
+    // fixado antes desta build pelo steamwebhelper.exe: abre a Steam de verdade
+    let alvo = steam_de_helper(&a.launch).unwrap_or_else(|| a.launch.clone());
+    // Discord (Kappo): jogos fixados pelo .exe abriam com a pasta do Shell como pasta atual e muitos não iniciam
+    // (procuram os arquivos ao lado). Um .exe abre na pasta dele, como o atalho do Windows faz.
+    let pasta = if alvo.to_lowercase().ends_with(".exe") && alvo.contains('\\') {
+        alvo[..alvo.rfind('\\').unwrap_or(0)].to_string()
+    } else {
+        String::new()
+    };
+    let (lw2, aw, dw) = (wz(&alvo), wz(args), wz(&pasta));
     unsafe {
-        ShellExecuteW(None, w!("open"), pc(&lw2), if args.is_empty() { PCWSTR::null() } else { pc(&aw) }, PCWSTR::null(), SW_SHOWNORMAL);
+        ShellExecuteW(None, w!("open"), pc(&lw2), if args.is_empty() { PCWSTR::null() } else { pc(&aw) }, if pasta.is_empty() { PCWSTR::null() } else { pc(&dw) }, SW_SHOWNORMAL);
     }
     log!("dock: abrindo {}", a.name);
 }

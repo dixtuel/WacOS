@@ -326,11 +326,11 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
     let Ok(br) = dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) else { return };
     if st.ft.is_none() {
         let a = ui::format_face("Lucida Sans Unicode", 9.0, DWRITE_FONT_WEIGHT_NORMAL);
-        let _ = a.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&a, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = a.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        let _ = a.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&a, DWRITE_WORD_WRAPPING_NO_WRAP);
         let b = ui::format_face("Lucida Sans Unicode", 13.0, DWRITE_FONT_WEIGHT_BOLD);
-        let _ = b.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&b, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = b.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         st.ft = Some((a, b));
     }

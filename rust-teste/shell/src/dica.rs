@@ -52,7 +52,7 @@ fn fonte() -> Option<IDWriteTextFormat> {
         // a família do Shell (SF Pro Text, Inter ou Segoe UI, a que existir)
         if let Some(tf) = cjk::format(ui::dw(), &ui::family(), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 11.5, "") {
             unsafe {
-                let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
                 let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             }
             st.tf = Some(tf);

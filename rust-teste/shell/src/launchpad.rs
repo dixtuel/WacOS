@@ -340,19 +340,19 @@ fn loader() {
     // Launchpad. Os que faltam entram pelo exe da pasta do Shell.
     {
         let dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf())).unwrap_or_default();
-        const NOSSOS: [(&str, &str); 21] = [
+        const NOSSOS: [(&str, &str); 22] = [
             ("WacOSFinder", "Finder"), ("WacOSSettings", "System Settings"), ("WacOSActivityMonitor", "Activity Monitor"),
             ("WacOSTerminal", "Terminal"), ("WacOSCalculator", "Calculator"), ("WacOSNotes", "Notes"),
             ("WacOSScreenshot", "Screenshot"), ("WacOSPreview", "Preview"), ("WacOSReminders", "Reminders"),
             ("WacOSArchiveUtility", "Archive Utility"),
             ("WacOSCalendar", "Calendar"), ("WacOSTextEdit", "TextEdit"), ("WacOSClock", "Clock"),
-            ("WacOSWeather", "Weather"), ("WacOSMaps", "Maps"), ("WacOSSafari", "Safari"), ("WacOSContacts", "Contacts"), ("WacOSPhotos", "Photos"),
+            ("WacOSWeather", "Weather"), ("WacOSMaps", "Maps"), ("WacOSAppStore", "App Store"), ("WacOSSafari", "Safari"), ("WacOSContacts", "Contacts"), ("WacOSPhotos", "Photos"),
             ("WacOSTimeMachine", "Time Machine"), ("WacOSMusic", "Music"), ("WacOSQuickTime", "QuickTime Player"),
         ];
         for (exe, nome) in NOSSOS {
             let caminho = dir.join(format!("{exe}.exe"));
-            if !caminho.exists() {
-                continue;
+            if !caminho.exists() || (exe == "WacOSArchiveUtility" && crate::shell::setting("arquivador_padrao", "0") != "1") {
+                continue; // o Utilitário de Arquivamento é opcional (Ajustes > Geral > Apps Padrão)
             }
             let low = format!("{exe}.exe").to_lowercase();
             if !found.iter().any(|a| a.parsing.to_lowercase().ends_with(&low)) {
@@ -360,7 +360,23 @@ fn loader() {
             }
         }
     }
-    found.sort_by_key(|a| a.name.to_lowercase());
+    // os nossos apps no idioma escolhido (os atalhos do Menu Iniciar e a lista acima têm o nome em inglês). O nome
+    // traduzido pode bater com um app do Windows de mesmo nome (Clima → "Hava Durumu", o MSN Weather): no dedup abaixo
+    // fica o nosso, senão o do Windows ficava e era escondido como app do sistema
+    let mut nossos = std::collections::HashSet::new();
+    for a in found.iter_mut() {
+        let mut o = crate::apps::our_name(&a.parsing);
+        // só para os nossos (WacOS*.exe): senão, no Windows em inglês, a Calculadora, o Clima e as Fotos do Windows
+        // (atalhos "Calculator", "Weather"...) ganhavam o nome dos nossos apps
+        if o.is_empty() && a.parsing.to_lowercase().contains("wacos") {
+            o = crate::apps::our_name_label(&a.name);
+        }
+        if !o.is_empty() {
+            a.name = o;
+            nossos.insert(a.parsing.clone());
+        }
+    }
+    found.sort_by_key(|a| (a.name.to_lowercase(), !(a.proprio || nossos.contains(&a.parsing))));
     found.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
     // tamanho em que os ícones aparecem (108 de 1080 da altura da tela, com folga): guardar a 256 px custava ~90 MB
     let keep = ((unsafe { GetSystemMetrics(SM_CYSCREEN) } as f32 * 0.1 * 1.15).ceil() as u32).clamp(96, 256);
@@ -511,6 +527,30 @@ struct Dados {
 static DADOS: Global<Dados> = Global::new(Dados { lido: false, pastas: Vec::new(), fixados: Vec::new(), membros: Vec::new() });
 fn pastas_on() -> bool {
     shell::setting("launchpad_pastas", "0") == "1"
+}
+/// Ajustes > Mesa e Dock > Estilo do Launchpad (pedido do Discord, 07/12/2026), `launchpad_estilo`:
+///  - "auto" (padrão): segue o tema, como sempre: a grade em tela cheia no Sequoia e no Leopard, o painel Apps do
+///    Spotlight no Tahoe e no Golden Gate;
+///  - "classico": a grade em tela cheia em qualquer tema (no Tahoe e no Golden Gate ela usa o vidro do tema);
+///  - "painel": o painel Apps do Spotlight. Ele só existe com o vidro do Tahoe e do Golden Gate (no Sequoia e no
+///    Leopard o Spotlight no modo Apps é uma barra vazia): nesses temas fica a grade.
+/// `launchpad_tela_cheia=1` (GitHub PR #62) vale como "classico" enquanto o estilo não foi escolhido
+pub fn estilo() -> &'static str {
+    match shell::setting("launchpad_estilo", "").trim() {
+        "classico" => "classico",
+        "painel" => "painel",
+        "auto" => "auto",
+        _ if shell::setting("launchpad_tela_cheia", "0") == "1" => "classico",
+        _ => "auto",
+    }
+}
+/// o Launchpad abre como o painel Apps do Spotlight (e não a grade em tela cheia)
+pub fn usa_spotlight() -> bool {
+    liquid::on() && estilo() != "classico"
+}
+fn pode_arrastar_pasta() -> bool {
+    let st = s();
+    pastas_on() && st.query.is_empty() && !(liquid::on() && st.cat > 0)
 }
 fn dados() -> &'static mut Dados {
     let d = DADOS.get();
@@ -1026,7 +1066,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         };
         let c = col(1.0, 1.0, 1.0, if st.query.is_empty() { 0.50 } else { 0.92 });
         txt("\u{E721}", &tf_icon, rf(tx, sr.top, tx + gw, sr.bottom), c);
-        txt(&shown, &tf_search, rf(tx + gw, sr.top, sr.right - 8.0, sr.bottom), c);
+        // Discord ("Overtyped"): busca longa passava da caixa. Fica recortada nela, rolada para mostrar o fim (onde se digita).
+        let (x0, x1) = (tx + gw, sr.right - 10.0 * g.k);
+        let sobra = (tw - (x1 - x0)).max(0.0);
+        dc.PushAxisAlignedClip(&rf(x0, sr.top, x1, sr.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+        txt(&shown, &tf_search, rf(x0 - sobra, sr.top, x1 + 2.0, sr.bottom), c);
+        dc.PopAxisAlignedClip();
     }
     let ready = LISTA.lock().unwrap().ready || !st.all.is_empty();
     if !ready {
@@ -1038,8 +1083,8 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         thread_local!(static TF_LEO: IDWriteTextFormat = {
             let f = ui::format_face("Lucida Sans Unicode", 12.0, DWRITE_FONT_WEIGHT_BOLD);
             unsafe {
-                let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
                 let d = ui::dw().CreateEllipsisTrimmingSign(&f).ok();
                 let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
                 let _ = f.SetTrimming(&t, d.as_ref());
@@ -1532,7 +1577,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 // segurou o ícone: modo tremendo
                 let _ = KillTimer(h, T_LP_HOLD);
                 // pastas ligadas: o app segurado já pode ser arrastado (mover sem soltar o botão), como no Mac
-                if pastas_on() && !st.jiggle && !liquid::on() {
+                if pode_arrastar_pasta() && !st.jiggle && !usa_spotlight() {
                     let p0 = ARRASTE.get().map(|a| a.0).unwrap_or(pt(0.0, 0.0));
                     let pa = pn();
                     let alvo = match pa.aberta {
@@ -1548,7 +1593,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                         st.press = 0; // entra no modo abaixo
                     }
                 }
-                if st.press >= 0 && !st.jiggle && !liquid::on() {
+                if st.press >= 0 && !st.jiggle && !usa_spotlight() {
                     st.jiggle = true;
                     JIGGLE_SOLTAR.store(true, Ordering::Relaxed); // PR #518: o soltar deste aperto não é um clique
                     st.jiggle_at = anim::now();
@@ -1637,7 +1682,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 SetTimer(h, T_LP_HOLD, 650, None);
             }
             // tremendo com as pastas ligadas: o app apertado pode ser arrastado para cima de outro
-            if st.jiggle && pastas_on() {
+            if st.jiggle && pode_arrastar_pasta() {
                 let hit = hit_icon(&g, p);
                 if hit >= 0 && e_pasta(st.view[hit as usize]).is_none() {
                     *ARR.get() = Some(Arr { ai: st.view[hit as usize], de_pasta: None, p0: p, p, ativo: false, virou_em: 0.0 });
@@ -1939,6 +1984,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 if let Some(pa) = pn().aberta.and_then(|k| dados().pastas.get_mut(k)) {
                     if wp.0 == 8 {
                         pa.nome.pop();
+                    } else if wp.0 == 127 {
+                        let t = pa.nome.trim_end().to_string();
+                        pa.nome = t.rsplit_once(' ').map(|x| format!("{} ", x.0)).unwrap_or_default();
                     } else if wp.0 >= 32 && pa.nome.chars().count() < 40 {
                         if let Some(c) = char::from_u32(wp.0 as u32) {
                             pa.nome.push(c);
@@ -1948,7 +1996,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 paint();
                 return LRESULT(0);
             }
-            if wp.0 >= 32 {
+            if wp.0 >= 32 && wp.0 != 127 {
                 fechar_pasta();
                 if let Some(c) = char::from_u32(wp.0 as u32) {
                     st.query.push(c);
@@ -1960,6 +2008,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         WM_CHAR => {
             if wp.0 == 8 {
                 st.query.pop();
+            } else if wp.0 == 127 {
+                // Discord ("ctrl + backspace"): Ctrl+Backspace chega como o caractere 127 e entrava na busca como um
+                // quadrado; apaga a palavra, como no Spotlight
+                let t = st.query.trim_end().to_string();
+                st.query = t.rsplit_once(' ').map(|x| format!("{} ", x.0)).unwrap_or_default();
             } else if wp.0 >= 32 {
                 if let Some(c) = char::from_u32(wp.0 as u32) {
                     st.query.push(c);
@@ -2008,7 +2061,7 @@ pub fn is_open() -> bool {
 /// antes da primeira abertura: o fundo desfocado (o papel de parede borrado, a parte cara do Launchpad)
 pub fn warm() {
     let st = s();
-    if liquid::on() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
+    if usa_spotlight() || st.open || st.wnd.0.is_null() || st.foto.is_some() || !motor_composicao() || !comp_init() {
         return;
     }
     let r = unsafe {
@@ -2021,8 +2074,8 @@ pub fn warm() {
 pub fn toggle() {
     let _m = crate::desempenho::Abrir::new("launchpad");
     let st = s();
-    // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos
-    if liquid::on() && !st.open {
+    // Tahoe: o Launchpad virou "Apps", o Spotlight no modo Aplicativos (exceto com o estilo Clássico, launchpad_estilo)
+    if usa_spotlight() && !st.open {
         spotlight::open_mode(1);
         return;
     }
@@ -2039,7 +2092,7 @@ pub fn toggle() {
     unsafe {
         let _ = KillTimer(st.wnd, T_LP_CLOSE); // abrindo de novo no meio do fechar
     }
-    *COMP_ON.get() = !liquid::on() && motor_composicao() && comp_init();
+    *COMP_ON.get() = !usa_spotlight() && motor_composicao() && comp_init();
     if *COMP_ON.get() {
         st.backdrop = None;
         comp_backdrop(r.right - r.left, r.bottom - r.top);
@@ -2084,6 +2137,7 @@ pub fn toggle() {
             let _ = SetFocus(st.wnd);
         }
         dock::raise();
+        crate::ilha::raise(); // Discord (meedo): o "notch" não pisca ao abrir
         return;
     }
     unsafe {
@@ -2104,6 +2158,7 @@ pub fn toggle() {
         let _ = SetFocus(st.wnd);
     }
     dock::raise(); // o Dock continua por cima
+    crate::ilha::raise(); // a Ilha também (o "notch" piscava ao abrir, Discord)
     paint();
     ui::frame_clock(st.wnd, WM_LP_FRAME, true);
 }

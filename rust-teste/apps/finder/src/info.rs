@@ -112,6 +112,16 @@ struct Info {
     header_size: String,
     dir: bool,
     read_only: bool,
+    /// atributo oculto do Windows (a janela Propriedades tem; sem ele aqui, trocar a janela tiraria a opção)
+    hidden: bool,
+    hidden_hit: RectF,
+    /// unidade: formato, capacidade, disponível e usado (o Obter Informações de um volume no Mac)
+    formato: String,
+    capacidade: String,
+    disponivel: String,
+    usado: String,
+    /// atalho (.lnk): o item original, como a linha "Original" de um apelido no Mac
+    original: String,
     can_write: bool,
     is_drive: bool,
     tag_mask: u32,
@@ -134,14 +144,14 @@ static STANDALONE: Global<bool> = Global::new(false);
 fn fmt(size: f32, w_: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT) -> Option<IDWriteTextFormat> {
     let f = cjk::format(app2d::dw(), &FAMILY.get().clone(), w_, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
     unsafe {
-        let _ = f.SetTextAlignment(a);
+        let _ = comum::cjk::alinhar(&f, a);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     }
     Some(f)
 }
 fn trim_ellipsis(f: &IDWriteTextFormat) {
     unsafe {
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP);
         let tr_ = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
         if let Ok(el) = app2d::dw().CreateEllipsisTrimmingSign(f) {
             let _ = f.SetTrimming(&tr_, &el);
@@ -395,13 +405,17 @@ fn gather(inf: &mut Info) {
         let _ = GetFileAttributesExW(pc(&pw), GetFileExInfoStandard, &mut fa as *mut _ as *mut c_void);
         inf.dir = fa.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
         inf.read_only = !inf.dir && fa.dwFileAttributes & FILE_ATTRIBUTE_READONLY.0 != 0;
+        inf.hidden = fa.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN.0 != 0;
         if inf.dir && !inf.is_drive {
             inf.kind = tr("Pasta");
         }
         if inf.is_drive {
             inf.kind = tr("Volume");
         }
-        inf.where_ = if inf.is_drive { tr("Este Computador") } else { crate::base::parent(&p) };
+        inf.where_ = if inf.is_drive { tr("Este Computador") } else { trilha(&crate::base::parent(&p)) };
+        if p.to_lowercase().ends_with(".lnk") {
+            inf.original = alvo_do_atalho(&p).unwrap_or_default();
+        }
         inf.created = full_date(&fa.ftCreationTime);
         inf.modified = full_date(&fa.ftLastWriteTime);
         inf.accessed = full_date(&fa.ftLastAccessTime);
@@ -412,6 +426,18 @@ fn gather(inf: &mut Info) {
             let _ = GetDiskFreeSpaceExW(pc(&pw), Some(&mut free), Some(&mut total), Some(&mut tfree));
             inf.header_size = human(total);
             inf.size_text = format!("{} ({}{}", human(total), human(tfree), tr(" disponíveis)"));
+            inf.capacidade = format!("{}{}", thousands(total), tr(" bytes"));
+            inf.disponivel = format!("{}{}", thousands(tfree), tr(" bytes"));
+            inf.usado = format!("{}{}", thousands(total.saturating_sub(tfree)), tr(" bytes"));
+            let mut fs = [0u16; 64];
+            let mut raiz = p.clone();
+            if !raiz.ends_with('\\') {
+                raiz.push('\\');
+            }
+            let rw = wz(&raiz);
+            if GetVolumeInformationW(pc(&rw), None, None, None, None, Some(&mut fs)).is_ok() {
+                inf.formato = from_w(&fs);
+            }
         } else if inf.dir {
             inf.header_size = "--".into();
             inf.size_text = tr("Calculando…");
@@ -447,12 +473,60 @@ fn gather(inf: &mut Info) {
         inf.prev_px = shell_thumbnail(&p, 256, SIIGBF(0));
     }
 }
+/// o caminho como o "Onde" do Mac: o nome da unidade e as pastas separadas por ▸ ("Disco Local (C:) ▸ Users ▸ x")
+pub fn trilha(dir: &str) -> String {
+    let partes: Vec<&str> = dir.split('\\').filter(|x| !x.is_empty()).collect();
+    let Some(primeira) = partes.first() else { return dir.to_string() };
+    let mut v: Vec<String> = Vec::new();
+    if primeira.len() == 2 && primeira.ends_with(':') {
+        let raiz = wz(&format!("{primeira}\\"));
+        let mut sfi = SHFILEINFOW::default();
+        let nome = unsafe {
+            if SHGetFileInfoW(pc(&raiz), FILE_FLAGS_AND_ATTRIBUTES(0), Some(&mut sfi), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_DISPLAYNAME) != 0 {
+                from_w(&sfi.szDisplayName)
+            } else {
+                primeira.to_string()
+            }
+        };
+        v.push(nome);
+    } else {
+        v.push(primeira.to_string());
+    }
+    v.extend(partes[1..].iter().map(|x| x.to_string()));
+    v.join(" ▸ ")
+}
+/// o destino de um atalho do Windows (IShellLinkW), para a linha "Original"
+fn alvo_do_atalho(lnk: &str) -> Option<String> {
+    use comum::windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use comum::windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    unsafe {
+        let sl: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        let pf: IPersistFile = sl.cast().ok()?;
+        let lw = wz(lnk);
+        pf.Load(pc(&lw), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        let _ = sl.GetPath(&mut buf, std::ptr::null_mut(), 0);
+        let t = from_w(&buf);
+        if !t.is_empty() {
+            return Some(t);
+        }
+        // atalho para um item sem caminho (apps da Loja, Este Computador): o nome que o Windows mostra
+        let mut d = [0u16; 1024];
+        let _ = sl.GetDescription(&mut d);
+        let t = from_w(&d);
+        (!t.is_empty()).then_some(t)
+    }
+}
+/// "Informações de x" (no inglês, "x Info", como o Mac)
+fn titulo_de(nome: &str) -> String {
+    tr("Informações de {n}").replace("{n}", nome)
+}
 // ---- layout e desenho
 /// valores longos quebram linha, como no Mac
 fn value_h(v: &str) -> f32 {
     let Some(tf) = fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING) else { return ROW };
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_WRAP);
         let vw = w(v);
         if let Ok(lay) = app2d::dw().CreateTextLayout(&vw, &tf, wid() - PAD - label_x(), 400.0) {
             let mut m = DWRITE_TEXT_METRICS::default();
@@ -464,7 +538,8 @@ fn value_h(v: &str) -> f32 {
 }
 fn section_body_h(inf: &Info, k: usize) -> f32 {
     match k {
-        S_GENERAL => value_h(&inf.kind) + value_h(&inf.size_text) + value_h(&inf.where_) + value_h(&inf.created) + value_h(&inf.modified) + 8.0 + if inf.dir { 0.0 } else { 22.0 } + 6.0,
+        S_GENERAL if inf.is_drive => value_h(&inf.kind) + value_h(&inf.created) + value_h(&inf.modified) + value_h(&inf.formato) + value_h(&inf.capacidade) + value_h(&inf.disponivel) + value_h(&inf.usado) + 8.0,
+        S_GENERAL => value_h(&inf.kind) + value_h(&inf.size_text) + value_h(&inf.where_) + if inf.original.is_empty() { 0.0 } else { value_h(&inf.original) } + value_h(&inf.created) + value_h(&inf.modified) + 8.0 + 22.0 + if inf.dir { 0.0 } else { 22.0 } + 6.0,
         S_MORE => value_h(&inf.accessed) + 8.0,
         S_NAME => 26.0 + 22.0 + 6.0,
         S_COMMENTS => 50.0,
@@ -536,6 +611,7 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
     let z = rf(0.0, 0.0, 0.0, 0.0);
     inf.lock_hit = z;
     inf.locked_hit = z;
+    inf.hidden_hit = z;
     let dark = *DARK.get();
     let ww = wid();
     rt.Clear(Some(&if dark { col(0.157, 0.157, 0.165, 1.0) } else { col(0.925, 0.925, 0.93, 1.0) }));
@@ -570,22 +646,28 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
             trim_ellipsis(f);
         }
         let nm: Vec<char> = inf.name.chars().collect();
-        let pre = tr("Informações de ");
-        let mut t = format!("{pre}{}", inf.name);
-        let max_w = ww - 80.0 - 10.0 - 2.0;
+        let mut t = titulo_de(&inf.name);
+        let max_w = ww - 80.0 - 10.0 - 22.0 - 2.0;
         let width = |x: &str| t_title.as_ref().map(|f| crate::desenho::text_width(x, f)).unwrap_or(0.0);
         if width(&t) > max_w {
             let mut keep = nm.len();
             while keep > 2 {
                 let (head, tail) = ((keep + 1) / 2, keep / 2);
-                t = format!("{pre}{}…{}", nm[..head].iter().collect::<String>(), nm[nm.len() - tail..].iter().collect::<String>());
+                t = titulo_de(&format!("{}…{}", nm[..head].iter().collect::<String>(), nm[nm.len() - tail..].iter().collect::<String>()));
                 if width(&t) <= max_w {
                     break;
                 }
                 keep -= 1;
             }
         }
-        let x0 = 80f32.max((ww - width(&t)) / 2.0); // se bater nas bolinhas, desliza para a direita (como no Mac)
+        // o ícone pequeno antes do título (o "proxy icon" do Mac), e o título; se bater nas bolinhas, desliza para a direita
+        let x0 = 100f32.max((ww - width(&t) + 20.0) / 2.0);
+        if inf.icon.is_none() {
+            inf.icon = to_bitmap(rt, &inf.icon_px);
+        }
+        if let Some(ic) = &inf.icon {
+            rt.DrawBitmap(ic, Some(&rf(x0 - 20.0, 7.0, x0 - 4.0, 23.0)), if inf.active { 1.0 } else { 0.6 }, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+        }
         txt(rt, &b, &t, &t_title, rf(x0, 6.0, ww - 8.0, 24.0), if inf.active { text_c } else { text2 });
     }
     // cabeçalho: ícone 32, nome em negrito, tamanho à direita, data embaixo
@@ -643,7 +725,7 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
         txt(rt, &b, label, &t_label, rf(PAD, yy, label_x() - 4.0, yy + ROW), text_c);
         let tv = fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
         if let Some(f) = &tv {
-            let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+            let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_WRAP);
         }
         txt(rt, &b, value, &tv, rf(label_x(), yy, ww - PAD, yy + vh), text_c);
         vh
@@ -665,17 +747,35 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
         }
         let mut yy = y + 2.0;
         match k {
+            S_GENERAL if inf.is_drive => {
+                // um volume, como no Mac: tipo, datas, formato, capacidade, disponível e usado
+                yy += row(&tr("Tipo:"), &inf.kind, yy);
+                yy += row(&tr("Criado:"), &inf.created, yy);
+                yy += row(&tr("Modificado:"), &inf.modified, yy);
+                yy += row(&tr("Formato:"), &inf.formato, yy);
+                yy += row(&tr("Capacidade:"), &inf.capacidade, yy);
+                yy += row(&tr("Disponível:"), &inf.disponivel, yy);
+                row(&tr("Usado:"), &inf.usado, yy);
+            }
             S_GENERAL => {
                 yy += row(&tr("Tipo:"), &inf.kind, yy);
                 yy += row(&tr("Tamanho:"), &inf.size_text, yy);
                 yy += row(&tr("Onde:"), &inf.where_, yy);
+                if !inf.original.is_empty() {
+                    yy += row(&tr("Original:"), &inf.original, yy);
+                }
                 yy += row(&tr("Criado:"), &inf.created, yy);
                 yy += row(&tr("Modificado:"), &inf.modified, yy) + 6.0;
                 if !inf.dir {
                     checkbox(rt, &b, label_x(), yy + 8.0, inf.read_only, true, dark);
                     inf.locked_hit = rf(label_x() - 2.0, yy, label_x() + 90.0, yy + 16.0);
                     txt(rt, &b, &tr("Bloqueado"), &t_small, rf(label_x() + 20.0, yy + 1.0, ww - PAD, yy + 17.0), text_c);
+                    yy += 22.0;
                 }
+                // Oculto: o atributo do Windows (a caixa "Hidden" da janela Propriedades que este painel substitui)
+                checkbox(rt, &b, label_x(), yy + 8.0, inf.hidden, true, dark);
+                inf.hidden_hit = rf(label_x() - 2.0, yy, label_x() + 90.0, yy + 16.0);
+                txt(rt, &b, &tr("Oculto"), &t_small, rf(label_x() + 20.0, yy + 1.0, ww - PAD, yy + 17.0), text_c);
             }
             S_MORE => {
                 row(&tr("Última abertura:"), &inf.accessed, yy);
@@ -761,7 +861,7 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
                 }
                 let hint = fmt(10.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
                 if let Some(f) = &hint {
-                    let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                    let _ = comum::cjk::quebrar(f, DWRITE_WORD_WRAPPING_NO_WRAP);
                 }
                 txt(rt, &b, &tr(if editable { "Clique no cadeado para impedir alterações." } else { "Clique no cadeado para fazer alterações." }), &hint, rf(PAD, ly + 4.0, lx - 4.0, ly + 19.0), text2);
             }
@@ -870,7 +970,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let p = app2d::screen_to_client(h, l);
             let sc = scale(h);
             let p = pt(p.x as f32 / sc, p.y as f32 / sc);
-            if hit_light(p) >= 0 || (p.x < 80.0 && p.y < title_h()) || inf.sec_hit.iter().any(|r| inr(r, p)) || inr(&inf.lock_hit, p) || inr(&inf.locked_hit, p) || inf.perm_hit.iter().any(|r| inr(r, p)) {
+            if hit_light(p) >= 0 || (p.x < 80.0 && p.y < title_h()) || inf.sec_hit.iter().any(|r| inr(r, p)) || inr(&inf.lock_hit, p) || inr(&inf.locked_hit, p) || inr(&inf.hidden_hit, p) || inf.perm_hit.iter().any(|r| inr(r, p)) {
                 return LRESULT(HTCLIENT as isize);
             }
             return LRESULT(HTCAPTION as isize); // o resto arrasta a janela, como no Mac
@@ -1003,6 +1103,18 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     return LRESULT(0);
                 }
             }
+            if inr(&inf.hidden_hit, p) {
+                // Oculto = o atributo oculto do Windows
+                let pw = wz(&inf.path);
+                let a = GetFileAttributesW(pc(&pw));
+                if a != INVALID_FILE_ATTRIBUTES {
+                    let na = if inf.hidden { a & !FILE_ATTRIBUTE_HIDDEN.0 } else { a | FILE_ATTRIBUTE_HIDDEN.0 };
+                    if SetFileAttributesW(pc(&pw), FILE_FLAGS_AND_ATTRIBUTES(na)).is_ok() {
+                        inf.hidden = !inf.hidden;
+                    }
+                }
+                let _ = InvalidateRect(h, None, false);
+            }
             if inr(&inf.locked_hit, p) {
                 // Bloqueado = somente leitura
                 let pw = wz(&inf.path);
@@ -1130,7 +1242,7 @@ pub fn show(path: &str, anchor: HWND, family: &str, dark: bool, admin: bool, px:
             x = px;
             y = py;
         }
-        let title = wz(&format!("{}{}", tr("Informações de "), inf.name));
+        let title = wz(&titulo_de(&inf.name));
         let Ok(h) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("ArquivosInfo"), pc(&title), WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, x, y, wpx, hpx, None, None, hi, None) else { return };
         inf.hwnd = h;
         let raw = Box::into_raw(inf);
@@ -1156,7 +1268,7 @@ pub fn foto(path: &str, family: &str, dark: bool, out: &str) -> Result<()> {
     *DARK.get() = dark;
     let mut inf = Info { path: path.into(), can_write: true, active: true, press_light: -1, open: [true, false, false, false, false, true, false], ..Default::default() };
     gather(&mut inf);
-    if inf.dir {
+    if inf.dir && !inf.is_drive {
         let c = Calc::default();
         walk(path, &c, cluster(path));
         c.done.store(true, Ordering::Relaxed);

@@ -110,7 +110,13 @@ fn responde(alvo: HWND, ms: u32) -> bool {
     // (05/12/2026) uma thread presa numa espera que ainda despacha mensagens enviadas (SendMessage para outro programa,
     // chamada COM) responde ao WM_NULL e nunca era vista; o Windows a marca como "sem resposta" (IsHungAppWindow, 5 s)
     // e é o mesmo critério do vigia da mesa, que a reiniciava sem deixar rastro
-    unsafe { SendMessageTimeoutW(alvo, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, ms, Some(&mut r)).0 != 0 && !IsHungAppWindow(alvo).as_bool() }
+    let enviou = unsafe { SendMessageTimeoutW(alvo, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, ms, Some(&mut r)).0 != 0 };
+    if enviou && unsafe { IsHungAppWindow(alvo).as_bool() } {
+        // o WM_NULL voltou na hora: sem esta pausa os laços `while !responde` girariam a 100% de um núcleo
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        return false;
+    }
+    enviou
 }
 fn vigiar(alvo: isize, tid: u32) {
     let alvo = HWND(alvo as *mut c_void);

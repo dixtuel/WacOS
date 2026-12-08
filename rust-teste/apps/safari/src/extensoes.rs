@@ -127,6 +127,7 @@ pub fn carregar() {
     a().ext_carregadas = true;
     let pend = dados::extensoes_pendentes();
     dados::salvar_extensoes_pendentes(&[]);
+    verificar_atualizacoes();
     if pend.is_empty() {
         listar();
     } else {
@@ -358,6 +359,9 @@ pub fn carregar_de_pasta() {
     }
 }
 
+pub fn escolher_pasta_pub() -> Option<String> {
+    escolher_pasta()
+}
 fn escolher_pasta() -> Option<String> {
     use comum::windows::Win32::System::Com::*;
     use comum::windows::Win32::UI::Shell::*;
@@ -613,4 +617,118 @@ pub fn instalar_pendentes() {
     for p in pend {
         adicionar_pasta(&p);
     }
+}
+
+// ---------------------------------------------------------------- atualização e permissões
+/// o que a extensão pode fazer (do manifest): permissões e sites
+pub fn permissoes(pasta: &str) -> Vec<String> {
+    let Some(m) = json(&Path::new(pasta).join("manifest.json")) else { return Vec::new() };
+    let mut v: Vec<String> = Vec::new();
+    for k in ["permissions", "optional_permissions", "host_permissions"] {
+        if let Some(a) = m.get(k).and_then(|x| x.as_array()) {
+            for p in a.iter().filter_map(|x| x.as_str()) {
+                if !v.iter().any(|y| y == p) {
+                    v.push(p.to_string());
+                }
+            }
+        }
+    }
+    if let Some(cs) = m.get("content_scripts").and_then(|x| x.as_array()) {
+        for c in cs {
+            for p in c.get("matches").and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str()) {
+                if !v.iter().any(|y| y == p) {
+                    v.push(p.to_string());
+                }
+            }
+        }
+    }
+    v
+}
+
+fn versao_maior(a: &str, b: &str) -> bool {
+    let n = |s: &str| s.split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    n(a) > n(b)
+}
+
+/// uma vez por dia: pergunta à loja se há versão nova das extensões que vieram dela (ou do Chrome) e troca
+pub fn verificar_atualizacoes() {
+    if a().privado || dados::agora() - dados::ext_verificado() < 86400 {
+        return;
+    }
+    dados::marcar_ext_verificado();
+    let lista: Vec<(String, String, String)> = dados::extensoes_pastas()
+        .into_iter()
+        .filter_map(|(id_motor, pasta)| {
+            let loja = nome_da_pasta(&pasta);
+            let ok = loja.len() == 32 && loja.chars().all(|c| ('a'..='p').contains(&c));
+            let ver = ler_manifest(Path::new(&pasta))?.versao;
+            ok.then_some((id_motor, pasta, ver))
+        })
+        .collect();
+    if lista.is_empty() {
+        return;
+    }
+    let motor = versao_motor();
+    std::thread::spawn(move || {
+        for (id_motor, pasta, ver) in lista {
+            let loja = nome_da_pasta(&pasta);
+            let q = format!("/service/update2/crx?response=updatecheck&prodversion={motor}&acceptformat=crx3&x=id%3D{loja}%26v%3D{ver}%26uc");
+            let Some(r) = comum::rede::get("clients2.google.com", &q, "Mozilla/5.0", 256 * 1024) else { continue };
+            let r = String::from_utf8_lossy(&r).into_owned();
+            if !r.contains("status=\"ok\"") {
+                continue;
+            }
+            let attr = |nome: &str| r.split(&format!("{nome}=\"")).nth(1).and_then(|x| x.split('"').next()).map(|x| x.replace("&amp;", "&"));
+            let (Some(nova), Some(url)) = (attr("version"), attr("codebase")) else { continue };
+            if !versao_maior(&nova, &ver) {
+                continue;
+            }
+            let Some(resto) = url.strip_prefix("https://") else { continue };
+            let (host, caminho) = resto.split_once('/').map(|(h, p)| (h.to_string(), format!("/{p}"))).unwrap_or_default();
+            let destino = Path::new(&pasta).with_extension("novo");
+            let ok = comum::rede::get(&host, &caminho, "Mozilla/5.0", 200 * 1024 * 1024).and_then(|b| zip_do_crx(&b).map(|z| desempacotar(z, &destino))).unwrap_or(false);
+            if ok {
+                crate::web::postar(crate::web::Ev::ExtAtualizada(id_motor, pasta, destino.to_string_lossy().into_owned()));
+            }
+        }
+    });
+}
+
+/// a versão nova chegou: tira a velha do motor, troca a pasta e instala de novo
+pub fn trocar_versao(id_motor: &str, pasta: &str, nova: &str) {
+    let (pasta, nova) = (pasta.to_string(), nova.to_string());
+    achar(id_motor, move |x| unsafe {
+        let _ = x.Remove(&BrowserExtensionRemoveCompletedHandler::create(Box::new(move |_| {
+            let _ = std::fs::remove_dir_all(&pasta);
+            if std::fs::rename(&nova, &pasta).is_ok() {
+                adicionar_pasta(&pasta);
+            }
+            Ok(())
+        })));
+    });
+}
+
+/// o ícone é escuro (some no tema escuro): ganha um fundo claro
+pub fn icone_escuro(png: &[u8]) -> bool {
+    static CACHE: Global<Option<std::collections::HashMap<usize, bool>>> = Global::new(None);
+    let chave = png.len() ^ png.iter().take(64).fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(*b as usize));
+    let c = CACHE.get().get_or_insert_with(std::collections::HashMap::new);
+    if let Some(v) = c.get(&chave) {
+        return *v;
+    }
+    let r = crate::ui::png_bgra(png, 16)
+        .map(|px| {
+            let (mut soma, mut n) = (0f32, 0f32);
+            for p in px.chunks(4) {
+                let al = p[3] as f32 / 255.0;
+                if al > 0.5 {
+                    soma += (0.0722 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.2126 * p[2] as f32) / al / 255.0;
+                    n += 1.0;
+                }
+            }
+            n > 0.0 && soma / n < 0.28
+        })
+        .unwrap_or(false);
+    c.insert(chave, r);
+    r
 }

@@ -5,10 +5,33 @@ use windows::Win32::Graphics::Direct2D::*;
 
 use crate::*;
 
+/// GitHub #3: força do contorno do Liquid Glass (vidro_contorno, 0 a 200 %; 100 = o desenho original), em bits de f32.
+/// u32::MAX = ainda não lido: o primeiro uso lê o ajustes.txt; o Shell atualiza a cada ShellAjustesMudaram
+/// (backdrop::reload) e o Ajustes quando o controle muda.
+static CONTORNO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+fn contorno_de(v: &str) -> f32 {
+    v.trim().trim_end_matches('%').parse::<f32>().unwrap_or(100.0).clamp(0.0, 200.0) / 100.0
+}
+/// o fator do contorno (0..2) que todo desenho do aro do Liquid Glass multiplica
+pub fn contorno() -> f32 {
+    let v = CONTORNO.load(std::sync::atomic::Ordering::Relaxed);
+    if v != u32::MAX {
+        return f32::from_bits(v);
+    }
+    let f = contorno_de(&crate::ajustes::setting("vidro_contorno", "100"));
+    CONTORNO.store(f.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    f
+}
+/// novo valor de vidro_contorno ("0".."200")
+pub fn set_contorno(v: &str) {
+    CONTORNO.store(contorno_de(v).to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
 /// clara: o vidro "clear" (Central, cartões, botões): sem a borda escura, fio branco em volta; senão o "regular".
 /// spec: força do brilho dos cantos; lx, ly: a luz seguindo o ponteiro (0..1; < 0 = canto de cima à esquerda)
 pub unsafe fn borda(rt: &ID2D1RenderTarget, r: RectF, rad: f32, px: f32, dark: bool, k: f32, clara: bool, spec: f32, lx: f32, ly: f32) {
-    if r.right - r.left < 4.0 || r.bottom - r.top < 4.0 {
+    let k = k * contorno(); // vidro_contorno (GitHub #3)
+    if r.right - r.left < 4.0 || r.bottom - r.top < 4.0 || k <= 0.001 {
         return;
     }
     let rrect = |inn: f32| rr(rf(r.left + inn, r.top + inn, r.right - inn, r.bottom - inn), (rad - inn).max(0.0), (rad - inn).max(0.0));

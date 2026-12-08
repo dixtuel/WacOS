@@ -71,6 +71,9 @@ pub struct Item {
     /// imagem na coluna do ícone: img x img pixels BGRA pré-multiplicados, desenhada em 16 pt
     pub img_px: Vec<u8>,
     pub img: u32,
+    /// id devolvido quando o item é solto com o botão direito (ou Ctrl+clique, como no Mac); 0 = o mesmo de `id`.
+    /// Usado na lista da bandeja: clique esquerdo e direito no ícone do Windows fazem coisas diferentes
+    pub alt_id: i32,
 }
 
 impl Item {
@@ -98,6 +101,10 @@ impl Item {
     }
     pub fn icon(mut self, i: u16) -> Self {
         self.icon = i;
+        self
+    }
+    pub fn alt(mut self, id: i32) -> Self {
+        self.alt_id = id;
         self
     }
 }
@@ -581,6 +588,8 @@ struct MItem {
     dots: Vec<Dot>,
     /// submenu original, relido ao abrir (extensões que completam depois)
     src: isize,
+    /// != 0: cmd devolvido no botão direito ou Ctrl+clique (Item::alt_id)
+    alt: u32,
 }
 /// tem submenu, mesmo que ainda não lido (extensão que preenche depois)
 fn has_sub(m: &MItem) -> bool {
@@ -760,11 +769,10 @@ fn organize(raw: &[MItem]) -> Vec<MItem> {
         if !it.sub.is_empty() {
             it.sub = flatten(&it.sub);
         }
-        // os rótulos do Mac no lugar dos do Windows ("Sil", "Kısayol oluştur"): o verbo é o mesmo, só o nome muda
-        match it.verb.as_str() {
-            "delete" => it.label = tr("Mover para o Lixo"),
-            "link" => it.label = tr("Criar Atalho"),
-            _ => {}
+        // os rótulos do Mac no lugar dos do Windows ("Kısayol oluştur"): o verbo é o mesmo, só o nome muda. O "delete" fica
+        // com o rótulo do Windows: na Lixeira, num pendrive ou com Shift ele apaga de vez, e "Mover para o Lixo" mentiria
+        if it.verb == "link" {
+            it.label = tr("Criar Atalho");
         }
         let (g, rank) = classify(&it);
         rs.push((it, g, rank));
@@ -1290,7 +1298,7 @@ fn text_width(tf: &IDWriteTextFormat, s: &str) -> f32 {
 fn make_format(size: f32, wt: DWRITE_FONT_WEIGHT) -> Option<IDWriteTextFormat> {
     let tf = cjk::format(app2d::dw(), FONT.get(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")?;
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = crate::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let ell = app2d::dw().CreateEllipsisTrimmingSign(&tf).ok();
         let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -1369,9 +1377,9 @@ unsafe fn layout(l: &mut Level, sc: f32) -> (f32, f32) {
     }
     if has_icon {
         // ícones do Tahoe: coluna de ícones à esquerda, texto depois dela
-        l.tf_icon = cjk::format(app2d::dw(), "Segoe Fluent Icons", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 13.0 * sc, "");
+        l.tf_icon = cjk::format(app2d::dw(), cjk::icon_family(app2d::dw()), DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 13.0 * sc, "");
         if let Some(t) = &l.tf_icon {
-            let _ = t.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = crate::cjk::alinhar(t, DWRITE_TEXT_ALIGNMENT_CENTER);
             let _ = t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }
@@ -1696,7 +1704,7 @@ fn on_mouse_move(li: usize, p: POINT) {
 }
 /// o soltar do mesmo clique que abriu o menu (quem abre no apertar: os Ajustes) não escolhe nada; como no Mac, só vale se
 /// o ponteiro andou (perto da borda o menu abria por cima do ponteiro e "abria e fechava": issue #40)
-fn on_button_up(li: usize, p: POINT) {
+fn on_button_up(li: usize, p: POINT, right: bool) {
     let Some(s) = ses() else { return };
     let op = *OPEN_PT.get();
     if li == 0 && unsafe { GetTickCount() }.wrapping_sub(*OPEN_TICK.get()) < 500 && (p.x - op.x).abs() <= 3 && (p.y - op.y).abs() <= 3 {
@@ -1732,6 +1740,9 @@ fn on_button_up(li: usize, p: POINT) {
             open_sub(li, i as usize);
         }
         return;
+    }
+    if right && it.alt != 0 {
+        it.cmd = it.alt;
     }
     s.result = it;
     s.done = true;
@@ -1914,7 +1925,7 @@ unsafe fn paint_body(rt: &ID2D1RenderTarget, l: &Level, dk: bool, begin: bool, c
             }
         }
         let cy = (r.top + r.bottom) / 2.0;
-        if m.icon != 0 && !m.checked {
+        if m.icon != 0 && !m.checked && cjk::icon_glyph_ok(app2d::dw(), m.icon) {
             if let Some(ti) = &l.tf_icon {
                 // ícone do Tahoe na coluna da esquerda
                 rt.DrawText(&[m.icon], ti, &rf((icon_cx() - 10.0) * sc, r.top, (icon_cx() + 10.0) * sc, r.bottom), fg, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -2185,7 +2196,9 @@ unsafe extern "system" fn popup_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
         WM_LBUTTONUP | WM_RBUTTONUP if li >= 0 => {
             let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
             let _ = ClientToScreen(h, &mut p);
-            on_button_up(li as usize, p);
+            // botão direito, ou Ctrl+clique como no Mac: o item pode devolver outro id (Item::alt_id)
+            let right = m == WM_RBUTTONUP || w_.0 & windows::Win32::System::SystemServices::MK_CONTROL.0 as usize != 0;
+            on_button_up(li as usize, p, right);
             LRESULT(0)
         }
         WM_LBUTTONDOWN | WM_RBUTTONDOWN => LRESULT(0),
@@ -2345,7 +2358,7 @@ fn to_mitems(items: &[Item]) -> Vec<MItem> {
             if it.separator {
                 return msep();
             }
-            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), ..Default::default() };
+            let mut m = MItem { label: it.label.clone(), cmd: it.id as u32, checked: it.checked, disabled: it.disabled, shortcut: it.shortcut.clone(), icon: it.icon, swatch: it.swatch, dots: it.dots.clone(), sub: to_mitems(&it.sub), alt: it.alt_id as u32, ..Default::default() };
             if it.img != 0 && it.img_px.len() == (it.img * it.img * 4) as usize {
                 m.img = it.img;
                 m.img_px = it.img_px.clone();

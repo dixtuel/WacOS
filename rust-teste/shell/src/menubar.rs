@@ -156,6 +156,8 @@ struct St {
     fs_mon: HMONITOR,
     overview_mon: HMONITOR,
     fs_revela: bool,
+    /// barra_ocultar_maximizada: monitor da janela maximizada na frente (nulo: nenhuma)
+    max_mon: HMONITOR,
     revelada: bool,
     last_sig: String,
     /// modo foto: largura e altura da barra (DIP)
@@ -195,6 +197,7 @@ fn s() -> &'static mut St {
         fs_mon: HMONITOR::default(),
         overview_mon: HMONITOR::default(),
         fs_revela: false,
+        max_mon: HMONITOR::default(),
         revelada: false,
         last_sig: String::new(),
         foto: None,
@@ -368,6 +371,7 @@ static KEY_CMDS: &[KeyCmd] = &[
     KeyCmd { id: 1032, label: "como Colunas", shortcut: "Ctrl+3", keys: &[CTRL, k(b'3')] },
     KeyCmd { id: 1033, label: "como Galeria", shortcut: "Ctrl+4", keys: &[CTRL, k(b'4')] },
     KeyCmd { id: 1034, label: "Mostrar Opções de Visualização", shortcut: "Ctrl+J", keys: &[CTRL, k(b'J')] },
+    KeyCmd { id: 1035, label: "Mostrar Arquivos Ocultos", shortcut: "Ctrl+Shift+.", keys: &[CTRL, SHIFT, 0xBE] },
     KeyCmd { id: 1040, label: "Voltar", shortcut: "Alt+←", keys: &[ALT, 0x25] },
     KeyCmd { id: 1041, label: "Avançar", shortcut: "Alt+→", keys: &[ALT, 0x27] },
     KeyCmd { id: 1042, label: "Pasta Superior", shortcut: "Ctrl+↑", keys: &[CTRL, 0x26] },
@@ -1242,6 +1246,9 @@ fn wallpaper_top_dark_file(fallback: bool) -> bool {
 }
 /// o caminho do papel de parede do Windows (o que a mesa desenha)
 pub fn papel_de_parede() -> String {
+    if let Some(p) = crate::foto::papel() {
+        return p;
+    }
     unsafe {
         let mut path = [0u16; 260];
         let mut cb = (path.len() * 2) as u32;
@@ -1448,7 +1455,8 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Cc && central::is_open())
             || (k == Kind::Clock && (notificacoes::is_open() || (liquid::on() && notificacoes::banner_visible())))
             || (k == Kind::Spot && spotlight::is_open())
-            || (k == Kind::Siri && siri::aberta());
+            || (k == Kind::Siri && siri::aberta())
+            || (k == Kind::Clima && crate::clima_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
             highlight(r);
         }
@@ -1930,6 +1938,11 @@ fn generic_titles(app: Option<&App>) -> Vec<String> {
     }
     ["Arquivo", "Editar", "Janela", "Ajuda"].iter().map(|t| tr(t)).collect()
 }
+fn finder_show_hidden() -> bool {
+    let dir = known_folder(&FOLDERID_RoamingAppData);
+    let Ok(txt) = std::fs::read_to_string(format!("{dir}\\Arquivos\\opcoes.txt")) else { return false };
+    txt.lines().find_map(|l| l.strip_prefix("ocultos=")).is_some_and(|v| v.trim() != "0")
+}
 fn generic_menu(title: &str, app: Option<&App>) -> Vec<Item> {
     let mut pre: Vec<Item> = Vec::new(); // Janela: itens do app antes dos comuns
     if !s().finder_active {
@@ -1959,7 +1972,8 @@ fn generic_menu(title: &str, app: Option<&App>) -> Vec<Item> {
         return vec![kc(1010), kc(1011), sep(), kc(1012), kc(1013), kc(1014), kc(1015), sep(), kc(1016)];
     }
     if title == tr("Visualizar") {
-        return vec![kc(1030), kc(1031), kc(1032), kc(1033), sep(), kc(1034)];
+        let hid = kc(1035).checked(if !s().fg.0.is_null() { finder_show_hidden() } else { crate::mesa::show_hidden() });
+        return vec![kc(1030), kc(1031), kc(1032), kc(1033), sep(), hid, kc(1034)];
     }
     if title == tr("Ir") {
         return vec![kc(1040), kc(1041), kc(1042), sep(), kc(1043), sep(), it(&tr("Recentes"), 1100), it(&tr("Documentos"), 1101), it(&tr("Mesa"), 1102), it(&tr("Downloads"), 1103), it(&tr("Início"), 1104), it(&tr("Este Computador"), 1105), it(&tr("Aplicativos"), 1106)];
@@ -2021,7 +2035,7 @@ fn logo_menu() -> Vec<Item> {
         it(&tr("Novidades do WacOS"), 110),
         sep(),
         it(&tr("Ajustes do Sistema…"), 101),
-        it(&tr("Microsoft Store…"), 102),
+        it(&if app_store().is_some() { tr("App Store…") } else { tr("Microsoft Store…") }, 102),
         sep(),
         it(&tr("Itens Recentes"), 0).sub(recent),
         sep(),
@@ -2061,6 +2075,11 @@ fn open(what: &str, args: &str) {
     }
     shell::abrir(Some("open"), what, args, "", SW_SHOWNORMAL);
 }
+/// a App Store do WacOS, quando o ajuste appstore_padrao manda usá-la no lugar da Microsoft Store
+fn app_store() -> Option<String> {
+    let a = std::path::Path::new(&shell::dir()).join(comum::nomes::EXE_APPSTORE);
+    (shell::setting("appstore_padrao", "0") == "1" && a.exists()).then(|| a.to_string_lossy().into_owned())
+}
 fn open_finder(args: &str) {
     if let Some(a) = apps::list().iter().find(|a| a.finder) {
         shell::abrir(Some("open"), &a.launch, args, "", SW_SHOWNORMAL);
@@ -2073,7 +2092,15 @@ pub(crate) fn icone_pc() -> &'static str {
         "sym:pc"
     }
 }
+/// uma ação do menu da Apple vinda de fora (o Win+X do Mac: Repouso, Reiniciar…, Desligar…, Bloquear, Encerrar Sessão…)
+pub(crate) fn acao_da_apple(id: i32) {
+    run(id, None);
+}
 fn run(id: i32, app: Option<&mut App>) {
+    if id == 1035 && s().fg.0.is_null() {
+        crate::mesa::toggle_hidden();
+        return;
+    }
     if let Some(k) = KEY_CMDS.iter().find(|k| k.id == id) {
         // atalho de teclado para o app ativo
         unsafe {
@@ -2094,11 +2121,12 @@ fn run(id: i32, app: Option<&mut App>) {
             100 => sobre::show(),
             110 => crate::novidades::show(),
             101 => shell::open_settings(""),
-            102 => open("ms-windows-store:", ""),
+            102 => match app_store() {
+                Some(a) => open(&a, ""),
+                None => open("ms-windows-store:", ""),
+            },
             103 => shell::open_force_quit(false),
-            104 => {
-                let _ = SetSuspendState(false, false, false);
-            }
+            104 => bloqueio::repousar(),
             // como no Mac: alerta com o ícone do computador, Cancelar | Reiniciar/Desligar
             105 => alertas::confirm(&tr("Tem certeza de que deseja reiniciar o computador agora?"), "", &tr("Reiniciar"), Box::new(|| shutdown(EWX_REBOOT)), icone_pc()),
             106 => alertas::confirm(&tr("Tem certeza de que deseja desligar o computador agora?"), "", &tr("Desligar"), Box::new(|| shutdown(EWX_POWEROFF)), icone_pc()),
@@ -2244,6 +2272,9 @@ fn click(p: Ponto, right: bool) {
     if !(tipo == Some(Kind::Clock) && !right) && notificacoes::is_open() {
         notificacoes::toggle();
     }
+    if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
+        crate::clima_barra::toggle(RECT::default());
+    }
     let Some(hit) = achado else { return };
     let hit = hit as i32;
     if !right && hit == s().closed_hit && unsafe { GetTickCount() }.wrapping_sub(s().closed_hit_at) < 400 {
@@ -2319,6 +2350,8 @@ fn click(p: Ponto, right: bool) {
             // aparecerem duas vezes na lista (a » mostra primeiro os que não couberam)
             let na_barra: Vec<i32> = bs().hits.iter().filter(|x| x.kind == Kind::Tray).map(|x| x.index).collect();
             let mut da_barra = Vec::new();
+            // as opções do WacOS de cada ícone (abrir, mostrar na barra, ícone, encerrar), num submenu no fim da lista
+            let mut opcoes = Vec::new();
             for (i, t) in icons.iter().enumerate() {
                 if t.hidden || t.icon.0.is_null() || tray::is_privacy(t) {
                     continue;
@@ -2327,11 +2360,17 @@ fn click(p: Ponto, right: bool) {
                 if name.is_empty() {
                     name = tr("(sem nome)");
                 }
-                let mut item = it(&name, 0);
-                // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
-                item.img = 32;
-                item.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
                 let i = i as i32;
+                // o app na lista faz o mesmo que o ícone na bandeja do Windows: clique esquerdo = clique esquerdo no ícone
+                // (em geral abre a janela do app); botão direito ou Ctrl+clique = o menu do próprio app. Antes o app abria
+                // um submenu só com as opções do WacOS, e as funções do app ficavam escondidas em "Menu do App"
+                let mut app = it(&name, 1000 + i * 8).alt(1001 + i * 8);
+                // o ícone do app na linha; os de uma cor só saem na cor do texto do menu
+                app.img = 32;
+                app.img_px = crate::barraicones::resolve(t, 32, ui::dark() && !liquid::leopard(), true);
+                let mut item = it(&name, 0);
+                item.img = 32;
+                item.img_px = app.img_px.clone();
                 // PR #358: também o ícone estilizado, um ícone próprio e voltar ao padrão
                 let (embutido, estilizado, restaurar) = crate::barraicones::menu_flags(t);
                 item.sub = vec![it(&tr("Abrir"), 1000 + i * 8), it(&tr("Menu do App"), 1001 + i * 8), sep(), it(&tr("Mostrar na barra de menus"), 1002 + i * 8).checked(is_shown(t)), sep()];
@@ -2343,10 +2382,11 @@ fn click(p: Ponto, right: bool) {
                 // issue #447: fechar o app de segundo plano direto daqui (antes só pelo "Menu do App", achando o Sair dele)
                 item.sub.push(sep());
                 item.sub.push(it(&tr("Encerrar"), 1006 + i * 8));
+                opcoes.push(item);
                 if na_barra.contains(&i) {
-                    da_barra.push(item);
+                    da_barra.push(app);
                 } else {
-                    items.push(item);
+                    items.push(app);
                 }
             }
             if !da_barra.is_empty() {
@@ -2356,6 +2396,14 @@ fn click(p: Ponto, right: bool) {
                 let mut barra = it(&tr("Barra de Menus"), 0);
                 barra.sub = da_barra;
                 items.push(barra);
+            }
+            if !opcoes.is_empty() {
+                if !items.is_empty() {
+                    items.push(sep());
+                }
+                let mut o = it(&tr("Opções dos Ícones"), 0);
+                o.sub = opcoes;
+                items.push(o);
             }
             let id = show_at(hit, &items);
             if id >= 1000 {
@@ -2383,10 +2431,13 @@ fn click(p: Ponto, right: bool) {
         Kind::Siri => siri::abrir(false),
         Kind::Stats => shell::open_monitor(), // issue #44
         Kind::Clima => {
-            // como o item do Tempo no Mac: abre o app Tempo
-            let app = format!("{}\\{}", shell::dir(), comum::nomes::EXE_WEATHER);
-            if std::path::Path::new(&app).exists() {
-                shell::abrir(Some("open"), &app, "", &shell::dir(), SW_SHOWNORMAL);
+            // como o item do Tempo no Mac: o painel com o tempo de agora e as próximas horas logo abaixo do item
+            // (clima_barra.rs); o "Abrir o Tempo" dele abre o app. Botão direito: direto o app, como antes
+            if right {
+                crate::clima_barra::abrir_app();
+            } else {
+                let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+                crate::clima_barra::toggle(ir);
             }
         }
         Kind::Net => {
@@ -2912,6 +2963,45 @@ pub fn apply_theme() {
 fn ocultar() -> bool {
     shell::setting("barra_ocultar", "0") == "1" && !embaixo()
 }
+/// modo imersivo (barra_ocultar_maximizada, Discord): a barra some enquanto a janela da frente está maximizada no monitor
+/// e aparece com o ponteiro no topo, como no ocultar automático; a área de trabalho também fica sem a barra, como nele
+fn imersivo() -> bool {
+    shell::setting("barra_ocultar_maximizada", "0") == "1" && !embaixo() && !ocultar()
+}
+/// a janela da frente mudou ou mudou de tamanho: maximizada (modo imersivo) esconde a barra do monitor dela
+pub fn set_maximizada(fg: HWND) {
+    if s().bar.0.is_null() || desligada() {
+        return;
+    }
+    let mut mon = HMONITOR::default();
+    unsafe {
+        if imersivo() && !fg.0.is_null() {
+            if shell::nossa(fg) {
+                return; // menu, Spotlight, Central na frente: fica como estava
+            }
+            let mut cloak = 0u32;
+            let cloaked = DwmGetWindowAttribute(fg, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut c_void, 4).is_ok() && cloak != 0;
+            if IsZoomed(fg).as_bool() && !IsIconic(fg).as_bool() && IsWindowVisible(fg).as_bool() && !cloaked {
+                mon = MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST);
+            }
+        }
+        if mon == s().max_mon {
+            return;
+        }
+        s().max_mon = mon;
+        if !s().fs_on {
+            revela_agora(mon.0.is_null());
+        }
+        if !mon.0.is_null() {
+            SetTimer(s().bar, 2, 50, None);
+        }
+    }
+}
+/// põe a barra no estado `on` já (revela() não faz nada quando o estado não mudou, mas o monitor escondido pode ter mudado)
+fn revela_agora(on: bool) {
+    s().revelada = !on;
+    revela(on);
+}
 /// barra de menus desligada (barra_desligada=1, PR #187 / issue #179): nunca aparece e não reserva o topo
 fn desligada() -> bool {
     shell::setting("barra_desligada", "0") == "1"
@@ -2943,6 +3033,9 @@ fn escondida(_b: HWND, hm: HMONITOR) -> bool {
     }
     if s().fs_on && (s().fs_mon.0.is_null() || s().fs_mon == hm) {
         return !(s().fs_revela && s().revelada);
+    }
+    if !s().max_mon.0.is_null() && s().max_mon == hm && imersivo() {
+        return !s().revelada;
     }
     ocultar() && !s().revelada
 }
@@ -2997,7 +3090,7 @@ fn tique_ocultar() {
     if desligada() {
         return;
     }
-    if !ocultar() && !(s().fs_on && s().fs_revela) {
+    if !ocultar() && !(s().fs_on && s().fs_revela) && (s().max_mon.0.is_null() || !imersivo()) {
         revela(true);
         unsafe {
             let _ = KillTimer(s().bar, 2);
@@ -3069,13 +3162,13 @@ pub fn set_fullscreen(on: bool, mon: HMONITOR, janela: HWND) {
         if on && (!s().fs_on || s().fs_mon != mon || rev != s().fs_revela) {
             s().revelada = false; // entrou em tela cheia: começa escondida
         }
-        if !on && s().fs_on && !ocultar() {
+        if !on && s().fs_on && !ocultar() && s().max_mon.0.is_null() {
             s().revelada = true;
         }
         s().fs_on = on;
         s().fs_mon = mon;
         s().fs_revela = rev;
-        if rev {
+        if rev || !s().max_mon.0.is_null() {
             SetTimer(s().bar, 2, 50, None);
         }
         let alheias = shell::alheias_no_topo(); // as "sempre por cima" de outros apps (issue #33) voltam por cima no fim
@@ -3116,7 +3209,7 @@ fn all_monitors() -> bool {
 pub fn reserved_on(mon: HMONITOR) -> i32 {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let prim = unsafe { GetMonitorInfoW(mon, &mut mi).as_bool() } && mi.dwFlags & MONITORINFOF_PRIMARY != 0;
-    if desligada() || embaixo() || ocultar() {
+    if desligada() || embaixo() || ocultar() || imersivo() {
         return 0;
     }
     if prim {
@@ -3247,10 +3340,20 @@ pub fn displays() {
             }
             SetTimer(s().bar, 2, 50, None);
         } else {
-            let _ = KillTimer(s().bar, 2);
+            if !imersivo() {
+                s().max_mon = HMONITOR::default();
+            }
+            if s().max_mon.0.is_null() {
+                let _ = KillTimer(s().bar, 2);
+            } else {
+                SetTimer(s().bar, 2, 50, None); // modo imersivo com uma maximizada na frente
+            }
             s().revelada = false;
-            if !IsWindowVisible(s().bar).as_bool() && !escondida(s().bar, prim.0) {
+            let esc = escondida(s().bar, prim.0);
+            if !IsWindowVisible(s().bar).as_bool() && !esc {
                 let _ = ShowWindow(s().bar, SW_SHOWNOACTIVATE);
+            } else if IsWindowVisible(s().bar).as_bool() && esc && !s().max_mon.0.is_null() {
+                let _ = ShowWindow(s().bar, SW_HIDE);
             }
         }
         let lista: Vec<String> = mons.iter().map(|m| format!("{},{} {}x{}{}", m.1.left, m.1.top, m.1.right - m.1.left, m.1.bottom - m.1.top, if m.2 { " principal" } else { "" })).collect();

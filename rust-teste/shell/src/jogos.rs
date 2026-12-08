@@ -34,10 +34,13 @@ pub fn caminho_de_jogo(c: &str) -> bool {
 }
 /// motores de jogo (classe da janela principal)
 /// janelas com a barra desenhada pelo próprio app que não são Chromium e recebem os botões do Mac experimentais
-/// (barra_mac_propria): WinUI 3 (WhatsApp, Fotos, Paint), UWP (o quadro do ApplicationFrameHost), Windows Terminal,
+/// (barra_mac_propria): WinUI 3 (WhatsApp, Fotos, Paint),
 /// Bloco de Notas novo, Word, Excel, PowerPoint e Firefox/Zen com as abas na barra. O Outlook clássico fica fora (#322)
 pub fn classe_barra_propria(cls: &str) -> bool {
-    matches!(cls, "WinUIDesktopWin32WindowClass" | "ApplicationFrameWindow" | "CASCADIA_HOSTING_WINDOW_CLASS" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
+    // sem o ApplicationFrameWindow (UWP, 07/12/2026): os botões do Windows do quadro ficam por cima da faixa
+    // sem o Windows Terminal (CASCADIA_HOSTING_WINDOW_CLASS, 07/12/2026, o usuário preferiu): fica com a barra e os botões
+    // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
+    matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
 }
 pub fn classe_de_jogo(cls: &str) -> bool {
     const C: &[&str] = &["UnrealWindow", "UnityWndClass", "SDL_app", "GLFW30", "Valve001", "CryENGINE", "RiotWindowClass", "LWJGL", "SFML_Window", "OgreD3D11Wnd", "TankWindowClass", "Godot_Engine", "GodotWindow", "raylib", "GameMaker", "YYGameMakerYY", "OsuWindow", "Respawn001", "Tarkov"];

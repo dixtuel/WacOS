@@ -1,0 +1,15 @@
+[package]
+name = "wacos-appstore"
+version = "0.1.0"
+edition = "2021"
+description = "App Store: o catálogo da Microsoft Store com a cara da App Store do macOS (instala pelo winget)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "WacOSAppStore"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../../comum" }
+serde_json = "1"

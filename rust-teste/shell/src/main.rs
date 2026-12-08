@@ -5,16 +5,22 @@
 mod abrir;
 mod previa; // prévia das janelas no Dock (issue #467)
 mod ampliar;
+mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
+mod win_painel; // a tecla Windows com um painel do Shell em foco
 mod verde;
 mod ajudante;
 mod alertas;
 mod desligar; // o Desligar do Windows (Alt+F4 na área de trabalho) no alerta do Mac (desligar_mac=1)
 mod propriedades; // Propriedades do Windows -> Obter Informações do Finder (propriedades_mac=1)
+mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (cores_mac=1, fontes_mac=1)
+mod projetar; // Win+P -> projetar no menu do Mac (projetar_mac=1)
+mod winx; // Win+X -> o menu do Mac com os mesmos itens (winx_mac=1)
 mod executar; // a Executar (Win+R) do Windows no visual do Mac (executar_mac=1)
 mod apps;
 mod atalhos;
 mod bloqueio;
 mod atualizacao;
+mod configuracoes; // o nosso Ajustes no lugar das Configurações do Windows (ajustes_no_lugar_windows)
 mod copiados; // histórico da área de transferência no Win+V (pedido do Discord), historico_copiar
 mod dashboard;
 mod desempenho; // medições de quadros, timers e CPU (diag_desempenho=1)
@@ -27,6 +33,7 @@ mod foto;
 mod fotojanela;
 mod genio;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
+mod icns; // .icns do macOS como ícone próprio do Dock
 mod ilha;
 mod espectro; // o espectro da música para o visualizador da Ilha
 mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
@@ -63,6 +70,7 @@ mod barras;
 mod boot;
 mod brilho;
 mod cantos;
+mod cantos_tela; // cantos arredondados na tela (Discord), cantos_tela
 mod central;
 mod composicao;
 mod leve;
@@ -79,6 +87,7 @@ mod siri;
 mod siri_desktop_mcp;
 mod som;
 mod sombras;
+mod spot_cursor;
 mod spotlight;
 mod tempo;
 mod ui;
@@ -139,6 +148,9 @@ fn main() {
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-spotify=")) {
         std::process::exit(spotify::teste(out));
+    }
+    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-configuracoes=")) {
+        std::process::exit(configuracoes::teste(out)); // só lê a página do Configurações aberto (não fecha nada)
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--foto=")) {
         std::process::exit(match foto::rodar(out, &args) {

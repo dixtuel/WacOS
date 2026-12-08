@@ -47,14 +47,14 @@ const T_SUGS: usize = 4;
 /// ids da janela Executar do Windows (shell32, RunFileDlg)
 const ID_COMBO: i32 = 12298;
 const ID_PROCURAR: i32 = 12288;
-const MAX_SUGS: usize = 7;
+const MAX_SUGS: usize = 5;
 
-const W: f32 = 520.0;
-const PAD: f32 = 20.0;
-const CAMPO_Y: f32 = 58.0;
-const CAMPO_H: f32 = 28.0;
-const LINHA: f32 = 24.0;
-const BTN_H: f32 = 28.0;
+const W: f32 = 460.0;
+const H: f32 = 183.0;
+const CAMPO_H: f32 = 34.0;
+const LINHA: f32 = 22.0;
+/// linhas que cabem nos 183 pt do painel
+const LINHAS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tipo {
@@ -99,6 +99,8 @@ struct S {
     /// o que estava digitado quando o painel fechou sem rodar (volta no próximo Win+R)
     ultimo: String,
     arrastando: bool,
+    /// saindo (anim::panel_out desde este instante); 0 = não
+    fechando_em: f64,
     foto: bool,
 }
 static SS: Global<Option<S>> = Global::new(None);
@@ -399,27 +401,30 @@ fn recebe(gen: u64) {
 // ---------------------------------------------------------------- medidas e desenho
 
 fn altura_lista() -> f32 {
-    let n = g().sugs.len();
-    if n == 0 {
-        0.0
-    } else {
-        10.0 + 18.0 + n as f32 * LINHA + 4.0
-    }
+    0.0
 }
+/// o "Ir para a Pasta" do Mac (guia macOS27 MEDIDAS: 460 × 183 pt, campo de 34, linhas de 22, pílula de canto 11)
 fn painel_h() -> f32 {
-    CAMPO_Y + CAMPO_H + altura_lista() + 18.0 + BTN_H + if tahoe() || golden() { 16.0 } else { 20.0 }
+    H
 }
 fn campo_rect() -> RectF {
-    rf(PAD, CAMPO_Y, W - PAD, CAMPO_Y + CAMPO_H)
+    rf(18.0, 0.0, W - 76.0, CAMPO_H)
 }
 fn linha_rect(i: usize) -> RectF {
-    let y = CAMPO_Y + CAMPO_H + 10.0 + 18.0 + i as f32 * LINHA;
-    rf(PAD - 8.0, y, W - PAD + 8.0, y + LINHA)
+    let y = 68.0 + i as f32 * LINHA;
+    rf(10.0, y, W - 10.0, y + LINHA)
+}
+/// os dois botões redondos do campo: Procurar… (pasta) e o × (limpa; vazio, fecha)
+fn pos_botoes(_h: f32) {
+    let st = g();
+    st.btn[0] = rf(W - 66.0, 7.0, W - 46.0, 27.0);
+    st.btn[1] = rf(W - 34.0, 7.0, W - 14.0, 27.0);
+    st.btn[2] = rf(0.0, 0.0, 0.0, 0.0);
 }
 fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let tf = ui::format(size, wt, false, a);
     unsafe {
-        let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         if let Ok(f) = ui::dw().CreateEllipsisTrimmingSign(&tf) {
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
@@ -428,81 +433,20 @@ fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT) -> IDWriteTe
     }
     tf
 }
-fn rotulos() -> [String; 3] {
-    [tr("Procurar…"), tr("Cancelar"), tr("Abrir")]
-}
-fn larguras_botoes() -> [f32; 3] {
-    let tf = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    let r = rotulos();
-    let min = if tahoe() || golden() { 88.0 } else { 80.0 };
-    [0, 1, 2].map(|i| (ui::text_width(&tf, &r[i]) + 32.0).max(min).round())
-}
-fn pos_botoes(h: f32) {
-    let st = g();
-    let ws = larguras_botoes();
-    let y = h - BTN_H - if tahoe() || golden() { 16.0 } else { 20.0 };
-    let gap = if tahoe() || golden() { 8.0 } else { 12.0 };
-    let x_abrir = W - PAD - ws[2];
-    let x_cancel = x_abrir - gap - ws[1];
-    st.btn[2] = rf(x_abrir, y, x_abrir + ws[2], y + BTN_H);
-    st.btn[1] = rf(x_cancel, y, x_cancel + ws[1], y + BTN_H);
-    st.btn[0] = rf(PAD, y, PAD + ws[0], y + BTN_H);
-}
 fn tinta() -> (Cor, f32) {
     let dark = ui::dark();
+    // como os alertas (alertas::tint): o material do Mac apaga o que está atrás; Piece::piso segura esta opacidade
+    // mesmo com a transparência no mínimo nos Ajustes. No Sequoia o "Ir para a Pasta" é quase sólido
     if golden() {
-        (if dark { col(0.16, 0.16, 0.17, 0.86) } else { col(0.97, 0.96, 0.95, 0.86) }, 30.0)
+        (if dark { col(0.15, 0.15, 0.16, 0.88) } else { col(0.97, 0.96, 0.95, 0.86) }, 30.0)
     } else if tahoe() {
-        (if dark { col(0.16, 0.16, 0.17, 0.82) } else { col(0.96, 0.96, 0.97, 0.86) }, 30.0)
+        (if dark { col(0.15, 0.15, 0.16, 0.88) } else { col(0.97, 0.97, 0.98, 0.86) }, 30.0)
     } else {
-        (if dark { col(0.16, 0.16, 0.17, 0.80) } else { col(0.94, 0.94, 0.95, 0.74) }, 30.0)
+        (if dark { col(0.17, 0.17, 0.18, 0.96) } else { col(0.98, 0.98, 0.98, 0.96) }, 30.0)
     }
 }
 unsafe fn txt(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, tf: &IDWriteTextFormat, r: RectF) {
     dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-}
-unsafe fn botao(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, i: usize, tf: &IDWriteTextFormat) {
-    let st = g();
-    let dark = ui::dark();
-    let r = st.btn[i];
-    let padrao = i == 2;
-    let (hv, down) = (st.hover == i as i32, st.press == i as i32 && st.hover == i as i32);
-    let texto = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.86) };
-    if tahoe() || golden() {
-        // cápsulas do macOS 26/27 (as mesmas do alerta)
-        let rad = BTN_H / 2.0;
-        if padrao {
-            let azul = if golden() { ui::accent() } else { col(0.0, 0.525, 1.0, 1.0) };
-            br.SetColor(&if down { col(azul.r * 0.85, azul.g * 0.85, azul.b * 0.85, 1.0) } else { Cor { a: if hv { 0.92 } else { 1.0 }, ..azul } });
-        } else {
-            let a = if dark { 0.13 + if down { 0.09 } else if hv { 0.04 } else { 0.0 } } else { 0.08 + if down { 0.08 } else if hv { 0.03 } else { 0.0 } };
-            br.SetColor(&if dark { col(1.0, 1.0, 1.0, a) } else { col(0.0, 0.0, 0.0, a) });
-        }
-        dc.FillRoundedRectangle(&rr(r, rad, rad), br);
-    } else {
-        let rad = 7.0;
-        let mut fill = if padrao {
-            let a = ui::accent();
-            col(a.r, a.g, a.b, 1.0)
-        } else if dark {
-            col(1.0, 1.0, 1.0, 0.20)
-        } else {
-            col(1.0, 1.0, 1.0, 1.0)
-        };
-        if down {
-            fill.r *= 0.85;
-            fill.g *= 0.85;
-            fill.b *= 0.85;
-        }
-        if !dark && !padrao {
-            br.SetColor(&col(0.0, 0.0, 0.0, 0.12));
-            dc.FillRoundedRectangle(&rr(rf(r.left, r.top + 0.5, r.right, r.bottom + 0.8), rad, rad), br);
-        }
-        br.SetColor(&fill);
-        dc.FillRoundedRectangle(&rr(r, rad, rad), br);
-    }
-    br.SetColor(&if padrao { col(1.0, 1.0, 1.0, 1.0) } else { texto });
-    txt(dc, br, &rotulos()[i], tf, r);
 }
 unsafe fn icone_simbolo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nome: &str, r: RectF, c: Cor) {
     br.SetColor(&c);
@@ -511,35 +455,39 @@ unsafe fn icone_simbolo(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, nome
         dc.FillEllipse(&ell(pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0), 3.0, 3.0), br);
     }
 }
-unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f32) {
+/// largura de um texto na fonte (para o completar em cinza e as partes do caminho)
+fn largura(t: &str, tf: &IDWriteTextFormat) -> f32 {
+    unsafe {
+        ui::dw().CreateTextLayout(&w(t), tf, 10000.0, 40.0).ok().and_then(|l| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m).ok().map(|_| m.widthIncludingTrailingWhitespace)
+        })
+    }
+    .unwrap_or(0.0)
+}
+/// as partes que a linha mostra: um caminho vira as três últimas pastas separadas por "›" (como o Mac); um comando
+/// fica inteiro. A última parte leva o começo digitado em negrito
+pub fn partes(sug: &str, digitado: &str) -> (Vec<String>, usize) {
+    let pre = digitado.rsplit(['\\', '/']).next().unwrap_or("").chars().count();
+    if sug.contains('\\') && !sug.contains("://") {
+        let mut v: Vec<String> = sug.split('\\').filter(|x| !x.is_empty()).map(|x| x.to_string()).collect();
+        if v.len() > 3 {
+            v.drain(..v.len() - 3);
+        }
+        return (v, if digitado.contains(['\\', '/']) { pre } else { digitado.chars().count() });
+    }
+    (vec![sug.to_string()], digitado.chars().count())
+}
+unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, _h: f32) {
     let st = g();
     let dark = ui::dark();
     let texto = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.86) };
-    let fraco = if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.50) };
+    let fraco = if dark { col(1.0, 1.0, 1.0, 0.45) } else { col(0.0, 0.0, 0.0, 0.38) };
     let acc = ui::accent();
-    // título e a explicação (a mesma da janela do Windows, em uma linha)
-    br.SetColor(&texto);
-    txt(dc, br, &tr("Executar"), &fmt(13.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING), rf(PAD, 16.0, W - PAD, 34.0));
-    br.SetColor(&fraco);
-    txt(dc, br, &tr("Digite o nome de um programa, pasta, documento ou site para abrir."), &fmt(11.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), rf(PAD, 34.0, W - PAD, 50.0));
-    // o campo, sempre com o foco: o anel de foco do Mac em volta
-    let fr = campo_rect();
-    let rc = raio_campo();
-    br.SetColor(&col(acc.r, acc.g, acc.b, if dark { 0.60 } else { 0.50 }));
-    dc.DrawRoundedRectangle(&rr(inflate(fr, 1.5), rc + 1.5, rc + 1.5), br, 3.0, None);
-    br.SetColor(&if tahoe() || golden() {
-        if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(1.0, 1.0, 1.0, 0.80) }
-    } else if dark {
-        col(1.0, 1.0, 1.0, 0.08)
-    } else {
-        col(1.0, 1.0, 1.0, 1.0)
-    });
-    dc.FillRoundedRectangle(&rr(fr, rc, rc), br);
-    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.14) });
-    dc.DrawRoundedRectangle(&rr(inflate(fr, -0.5), rc - 0.5, rc - 0.5), br, 1.0, None);
-    let dentro = rf(fr.left + if tahoe() { 12.0 } else { 8.0 }, fr.top, fr.right - 10.0, fr.bottom);
-    let tfc = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
+    // o campo (sem caixa, como no Mac) e a linha fina embaixo dele
+    let tfc = fmt(17.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
+    let dentro = campo_rect();
     if st.campo.is_empty() {
         br.SetColor(&fraco);
         txt(dc, br, &tr("Programa, pasta, documento ou endereço"), &tfc, dentro);
@@ -549,50 +497,102 @@ unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f32) {
         let caret = st.caret_on || st.foto;
         st.campo.draw(&rt, ui::dw(), &tfc, dentro, &tb, &sel, &cb, caret, false);
     }
-    // sugestões
-    if !st.sugs.is_empty() {
-        let y = CAMPO_Y + CAMPO_H + 10.0;
-        br.SetColor(&fraco);
-        let cab = if st.campo.is_empty() || st.sugs.iter().all(|s| s.tipo == Tipo::Historico || s.tipo == Tipo::Site) { tr("Recentes") } else { tr("Sugestões") };
-        txt(dc, br, &cab, &fmt(11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING), rf(PAD, y, W - PAD, y + 16.0));
-        let tfl = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
-        let rl = raio_linha();
-        for i in 0..st.sugs.len() {
-            let r = linha_rect(i);
-            let on = st.sel == i as i32;
-            if on {
-                br.SetColor(&acc);
-                dc.FillRoundedRectangle(&rr(r, rl, rl), br);
-            } else if st.hover_linha == i as i32 {
-                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.06) });
-                dc.FillRoundedRectangle(&rr(r, rl, rl), br);
+    // o completar em cinza: o resto da primeira sugestão depois do que foi digitado (cursor no fim, sem seleção)
+    let digitado = st.campo.string();
+    let n = st.campo.text.len() as i32;
+    if !digitado.is_empty() && st.campo.caret == n && st.campo.anchor == n {
+        if let Some(s0) = st.sugs.first() {
+            let (dl, sl) = (digitado.to_lowercase(), s0.texto.to_lowercase());
+            if sl.starts_with(&dl) && s0.texto.len() > digitado.len() && s0.texto.is_char_boundary(digitado.len()) {
+                let x = dentro.left + st.campo.last_offset + largura(&digitado, &tfc);
+                br.SetColor(&fraco);
+                dc.PushAxisAlignedClip(&dentro, D2D1_ANTIALIAS_MODE_ALIASED);
+                txt(dc, br, &s0.texto[digitado.len()..], &tfc, rf(x, dentro.top, dentro.right + 400.0, dentro.bottom));
+                dc.PopAxisAlignedClip();
             }
-            let ir = rf(r.left + 8.0, r.top + 4.0, r.left + 24.0, r.top + 20.0);
-            let cor_txt = if on { col(1.0, 1.0, 1.0, 1.0) } else { texto };
-            let s_ = &st.sugs[i];
-            let mut desenhou = false;
-            if let Some(img) = &s_.img {
-                if let Some(b) = ui::bitmap(&rt, img.w, img.h, &img.px) {
-                    dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
-                    desenhou = true;
-                }
-            }
-            if !desenhou {
-                let nome = match s_.tipo {
-                    Tipo::Site => "globe",
-                    Tipo::Pasta => "folder",
-                    _ => "clock.arrow.trianglehead.counterclockwise.rotate.90",
-                };
-                icone_simbolo(dc, br, nome, inflate(ir, -1.0), if on { cor_txt } else { fraco });
-            }
-            br.SetColor(&cor_txt);
-            txt(dc, br, &s_.texto, &tfl, rf(r.left + 32.0, r.top, r.right - 8.0, r.bottom));
         }
     }
-    pos_botoes(h);
-    let tfb = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER);
-    for i in 0..3 {
-        botao(dc, br, i, &tfb);
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.10) });
+    dc.FillRectangle(&rf(0.0, CAMPO_H, W, CAMPO_H + 1.0), br);
+    // Procurar… (pasta) e o × num círculo cinza, à direita do campo
+    pos_botoes(0.0);
+    for i in 0..2 {
+        let r = st.btn[i];
+        let c = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
+        let hv = st.hover == i as i32;
+        if i == 1 {
+            br.SetColor(&if dark { col(1.0, 1.0, 1.0, if hv { 0.62 } else { 0.45 }) } else { col(0.0, 0.0, 0.0, if hv { 0.62 } else { 0.45 }) });
+            dc.FillEllipse(&ell(c, 7.5, 7.5), br);
+            br.SetColor(&if dark { col(0.17, 0.17, 0.18, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
+            dc.DrawLine(pt(c.x - 3.0, c.y - 3.0), pt(c.x + 3.0, c.y + 3.0), br, 1.5, None);
+            dc.DrawLine(pt(c.x - 3.0, c.y + 3.0), pt(c.x + 3.0, c.y - 3.0), br, 1.5, None);
+        } else {
+            if hv {
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.07) });
+                dc.FillEllipse(&ell(c, 11.0, 11.0), br);
+            }
+            icone_simbolo(dc, br, "folder", rf(c.x - 8.0, c.y - 7.0, c.x + 8.0, c.y + 7.0), if dark { col(1.0, 1.0, 1.0, 0.60) } else { col(0.0, 0.0, 0.0, 0.50) });
+        }
+    }
+    if st.sugs.is_empty() {
+        return;
+    }
+    // "Abrir:" (o "Go to:" do Mac) e as linhas
+    br.SetColor(&fraco);
+    let cab = if st.campo.is_empty() { tr("Recentes:") } else { tr("Abrir:") };
+    txt(dc, br, &cab, &fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING), rf(18.0, 46.0, W - 18.0, 66.0));
+    let (tfr, tfb) = (fmt(15.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), fmt(15.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING));
+    let digitado_l = if st.campo.is_empty() { String::new() } else { digitado.clone() };
+    for i in 0..st.sugs.len().min(LINHAS) {
+        let r = linha_rect(i);
+        let on = st.sel == i as i32;
+        if on {
+            br.SetColor(&acc);
+            dc.FillRoundedRectangle(&rr(r, LINHA / 2.0, LINHA / 2.0), br);
+        } else if st.hover_linha == i as i32 {
+            br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.06) });
+            dc.FillRoundedRectangle(&rr(r, LINHA / 2.0, LINHA / 2.0), br);
+        }
+        let cor = if on { col(1.0, 1.0, 1.0, 1.0) } else { texto };
+        let s_ = &st.sugs[i];
+        // o ícone pequeno (o do programa, da pasta ou do arquivo), como as linhas do Spotlight
+        let ir = rf(r.left + 8.0, r.top + 3.0, r.left + 24.0, r.top + 19.0);
+        let mut desenhou = false;
+        if let Some(img) = &s_.img {
+            if let Some(b) = ui::bitmap(&rt, img.w, img.h, &img.px) {
+                dc.DrawBitmap(&b, Some(&ir), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                desenhou = true;
+            }
+        }
+        if !desenhou {
+            let nome = match s_.tipo {
+                Tipo::Site => "globe",
+                Tipo::Pasta => "folder",
+                _ => "clock.arrow.trianglehead.counterclockwise.rotate.90",
+            };
+            icone_simbolo(dc, br, nome, inflate(ir, -1.0), if on { cor } else { fraco });
+        }
+        let (ps, pre) = partes(&s_.texto, &digitado_l);
+        let mut x = r.left + 32.0;
+        dc.PushAxisAlignedClip(&rf(r.left, r.top, r.right - 8.0, r.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+        br.SetColor(&cor);
+        for (k, p) in ps.iter().enumerate() {
+            let ultima = k + 1 == ps.len();
+            let corte = if ultima && pre > 0 { p.char_indices().nth(pre).map(|(b, _)| b).unwrap_or(p.len()) } else { 0 };
+            if corte > 0 {
+                txt(dc, br, &p[..corte], &tfb, rf(x, r.top, x + 2000.0, r.bottom));
+                x += largura(&p[..corte], &tfb);
+            }
+            txt(dc, br, &p[corte..], &tfr, rf(x, r.top, x + 2000.0, r.bottom));
+            x += largura(&p[corte..], &tfr);
+            if !ultima {
+                br.SetColor(&if on { col(1.0, 1.0, 1.0, 0.8) } else { fraco });
+                txt(dc, br, "›", &tfr, rf(x + 6.0, r.top, x + 30.0, r.bottom));
+                x += 6.0 + largura("›", &tfr) + 6.0;
+                br.SetColor(&cor);
+            }
+        }
+        dc.PopAxisAlignedClip();
     }
 }
 fn paint() {
@@ -606,7 +606,7 @@ fn paint() {
         if let Ok(br) = dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) {
             let rt: ID2D1RenderTarget = dc.cast().unwrap();
             if st.foto {
-                backdrop::foto_vidro(&dc, rf(0.0, 0.0, W, h), r_, tinta().0);
+                backdrop::foto_vidro_piso(&dc, rf(0.0, 0.0, W, h), r_, tinta().0);
             }
             if !backdrop::liquid() || !backdrop::real() {
                 if liquid::on() {
@@ -625,7 +625,7 @@ fn paint() {
     }
     let (tn, frost) = tinta();
     if st.glass {
-        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: r_ * k, ..Default::default() }], tn, frost);
+        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: r_ * k, piso: tn.a, ..Default::default() }], tn, frost);
     }
     let mo = anim::panel_in(anim::now() - st.open_at);
     ui::gpu_motion(&st.s, mo.scale, wpx as f32 / 2.0, hpx as f32 / 2.0, mo.fade);
@@ -694,7 +694,8 @@ fn take(dlg: HWND) {
     }
     unsafe {
         if !st.target.0.is_null() && IsWindow(st.target).as_bool() && st.target != dlg {
-            return; // já há uma no painel: a segunda fica a do Windows
+            devolve_original(dlg); // já há uma no painel: a segunda fica a do Windows (de volta à tela)
+            return;
         }
         let mut wr = RECT::default();
         let _ = GetWindowRect(dlg, &mut wr);
@@ -732,6 +733,7 @@ fn show() {
         let _ = SetWindowPos(st.back, st.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         alertas::sombra(&mut st.shadow, st.back, x, y, wpx, hpx, k, raio());
         st.visivel = true;
+        st.fechando_em = 0.0;
         st.open_at = anim::now();
         st.hover = -1;
         st.press = -1;
@@ -755,8 +757,17 @@ fn frente() {
         if att {
             let _ = AttachThreadInput(me, ft, false);
         }
+        // a Executar veio sem o foco (aberta por outro programa, ou o Windows recusou): sem isto o painel ficava na
+        // tela sem o teclado, e o que se digitava ia para a janela de trás
+        if GetForegroundWindow() != st.wnd {
+            shell::libera_frente();
+            let _ = SetForegroundWindow(st.wnd);
+            let _ = SetFocus(st.wnd);
+            log!("executar: o painel pediu o foco de novo ({})", if GetForegroundWindow() == st.wnd { "ok" } else { "recusado" });
+        }
     }
 }
+/// sai com a curva do sistema (anim::panel_out: some e encolhe um pouco), como os painéis do Mac; a sombra some junto
 fn esconde() {
     let st = g();
     st.visivel = false;
@@ -766,6 +777,18 @@ fn esconde() {
         if !st.shadow.0.is_null() {
             let _ = ShowWindow(st.shadow, SW_HIDE);
         }
+    }
+    if st.foto || !unsafe { IsWindowVisible(st.wnd).as_bool() } {
+        some_ja();
+        return;
+    }
+    st.fechando_em = anim::now();
+    ui::frame_clock(st.wnd, WM_EX_FRAME, true);
+}
+fn some_ja() {
+    let st = g();
+    st.fechando_em = 0.0;
+    unsafe {
         let _ = ShowWindow(st.wnd, SW_HIDE);
         let _ = ShowWindow(st.back, SW_HIDE);
     }
@@ -977,6 +1000,7 @@ unsafe fn tecla(vk: VIRTUAL_KEY) {
             paint();
         }
         VK_TAB => completar(),
+        _ if ctrl && vk.0 == 0x4F => procurar(), // Ctrl+O: Procurar…
         _ => {
             if st.campo.on_key(vk.0, shift, ctrl) {
                 if [VK_LEFT, VK_RIGHT, VK_HOME, VK_END].contains(&vk) || (ctrl && (vk.0 == 0x41 || vk.0 == 0x43)) {
@@ -989,11 +1013,35 @@ unsafe fn tecla(vk: VIRTUAL_KEY) {
         }
     }
 }
-unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || GetAncestor(h, GA_ROOT) != h {
+/// a Executar do Windows sai da tela na hora, dentro do evento (só chamadas locais: classe, ids, posição assíncrona).
+/// Esperar a mensagem posta deixava a janela do Windows piscar no canto antes do painel (o dialogs.rs a revela no SHOW)
+fn esconde_ja(dlg: HWND) {
+    unsafe {
+        if !GetPropW(dlg, w!("ShellExecutarFora")).is_invalid() {
+            return;
+        }
+        let mut wr = RECT::default();
+        let _ = GetWindowRect(dlg, &mut wr);
+        if wr.left > -30000 {
+            guarda_lugar(dlg, &wr);
+        }
+        if SetWindowPos(dlg, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS).is_ok() {
+            let _ = SetPropW(dlg, w!("ShellExecutarFora"), HANDLE(1 as *mut _));
+        }
+    }
+}
+unsafe extern "system" fn on_show(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+    if (ev != EVENT_OBJECT_CREATE && ev != EVENT_OBJECT_SHOW) || obj != OBJID_WINDOW.0 || h.0.is_null() || GetAncestor(h, GA_ROOT) != h {
         return;
     }
-    if classe(h) == "#32770" && (ligado() || crate::desligar::ligado() || crate::propriedades::ligado()) {
+    if classe(h) != "#32770" {
+        return;
+    }
+    // no CREATE os controles quase sempre já existem (o evento chega depois, fora do processo); senão, no SHOW
+    if ligado() && e_executar(h) {
+        esconde_ja(h);
+    }
+    if ev == EVENT_OBJECT_SHOW && (ligado() || crate::desligar::ligado() || crate::propriedades::ligado() || crate::paineis::algum_ligado()) {
         let _ = PostMessageW(g().wnd, WM_EX_CHECK, WPARAM(0), LPARAM(h.0 as isize));
     }
 }
@@ -1007,6 +1055,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     crate::desligar::take(t); // Alt+F4 na área de trabalho (desligar.rs)
                 } else if e_executar(t) {
                     take(t);
+                } else if crate::paineis::take(t) {
+                    // Cor ou Fonte do Windows (paineis.rs)
                 } else {
                     crate::propriedades::olhar(t); // talvez a folha Propriedades (propriedades.rs, numa thread)
                 }
@@ -1041,6 +1091,20 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     mudou_texto();
                 }
                 frente();
+            }
+            LRESULT(0)
+        }
+        WM_EX_FRAME if st.fechando_em > 0.0 && !st.visivel => {
+            ui::frame_ack(h, WM_EX_FRAME);
+            let mo = anim::panel_out(anim::now() - st.fechando_em);
+            let k = sc();
+            let (wpx, hpx) = (W * k, painel_h() * k);
+            ui::gpu_motion(&st.s, mo.scale, wpx / 2.0, hpx / 2.0, mo.fade);
+            if st.glass {
+                backdrop::fade(st.back, mo.fade, mo.scale, wpx / 2.0, hpx / 2.0);
+            }
+            if mo.done {
+                some_ja();
             }
             LRESULT(0)
         }
@@ -1182,8 +1246,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if p >= 0 && hit_botao(x, y) == p {
                 match p {
                     0 => procurar(),
-                    1 => cancelar(),
-                    _ => aceitar(GetKeyState(VK_SHIFT.0 as i32) < 0 && GetKeyState(VK_CONTROL.0 as i32) < 0),
+                    // o ×: com texto, limpa (como no Mac); vazio, fecha
+                    _ if !st.campo.is_empty() => {
+                        st.campo.set_text("", false);
+                        mudou_texto();
+                    }
+                    _ => cancelar(),
                 }
             }
             if st.visivel {
@@ -1242,7 +1310,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         apps::ours().push(st.back);
         st.s.hwnd = st.wnd;
         // sempre ouvindo (barato); o ajuste é lido a cada janela, então ligar e desligar não pede reiniciar o Shell
-        st.hook = SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        st.hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
     }
     true
 }
@@ -1270,10 +1338,14 @@ pub fn foto(tela_w: f32, tela_h: f32, texto: &str) {
     st.sel = -1;
     let k = ui::foto_scale();
     st.s.foto_pos = ((tela_w - W) / 2.0 * k, tela_h * 0.22 * k);
-    pedir(texto.to_string());
+    if !crate::foto::exemplo() {
+        pedir(texto.to_string());
+    } else {
+        st.sugs.clear();
+    }
     if st.sugs.is_empty() && texto.is_empty() {
         // sem histórico (outro usuário, ou o registro virtualizado do teste): um de exemplo
-        st.sugs = ["cmd", "%LOCALAPPDATA%\\SpliceSettings\\license\\", "regedit", "https://www.apple.com"].iter().map(|t| Sug { texto: t.to_string(), tipo: if e_site(t) { Tipo::Site } else { Tipo::Historico }, img: None }).collect();
+        st.sugs = ["cmd", "notepad", "regedit", "https://github.com/renzyxreal/WacOS"].iter().map(|t| Sug { texto: t.to_string(), tipo: if e_site(t) { Tipo::Site } else { Tipo::Historico }, img: None }).collect();
     }
     if !st.sugs.is_empty() {
         st.sel = 0;
@@ -1295,6 +1367,12 @@ mod testes {
             _ => None,
         };
         assert_eq!(ordem_mru("dcbaz", vals), vec!["%LOCALAPPDATA%\\SpliceSettings\\license\\", "CMD", "notepad"]);
+    }
+    #[test]
+    fn partes_da_linha() {
+        assert_eq!(partes("%LOCALAPPDATA%\\Microsoft", "%LOCALAPPDATA%\\Mic"), (vec!["%LOCALAPPDATA%".to_string(), "Microsoft".to_string()], 3));
+        assert_eq!(partes("C:\\Users\\x\\Docs\\Projetos", "C:\\Users\\x\\Docs\\P"), (vec!["x".to_string(), "Docs".to_string(), "Projetos".to_string()], 1));
+        assert_eq!(partes("cmd -admin", "cm"), (vec!["cmd -admin".to_string()], 2));
     }
     #[test]
     fn dividir_caminhos() {

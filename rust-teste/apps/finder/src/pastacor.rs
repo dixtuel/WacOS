@@ -134,7 +134,7 @@ fn tinted_pixels(tahoe: bool, color: i32) -> Option<(u32, u32, Vec<u8>)> {
 fn emoji_format(size: f32) -> Option<IDWriteTextFormat> {
     let f = cjk::format(app2d::dw(), "Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, size, "")?;
     unsafe {
-        let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     Some(f)

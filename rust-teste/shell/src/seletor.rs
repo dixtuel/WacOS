@@ -92,7 +92,9 @@ fn panel_w() -> f32 {
 fn collect() {
     let st = s();
     st.list.clear();
-    apps::refresh();
+    if apps::refresh() {
+        crate::dock::update();
+    }
     let mut order: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         if !order.iter().any(|x| x == id) {
@@ -211,7 +213,7 @@ fn paint_leopard() {
         if let Some(e) = st.list.get(st.sel) {
             thread_local!(static TF: IDWriteTextFormat = {
                 let f = ui::format_face("Lucida Sans Unicode", 13.0, DWRITE_FONT_WEIGHT_BOLD);
-                unsafe { let _ = f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER); }
+                unsafe { let _ = comum::cjk::alinhar(&f, DWRITE_TEXT_ALIGNMENT_CENTER); }
                 f
             });
             let cx = m.pad_x + st.sel as f32 * m.pitch + m.tile / 2.0;
@@ -276,7 +278,7 @@ fn paint() {
         if let Some(e) = st.list.get(st.sel) {
             let tf = ui::format(12.0, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_CENTER);
             let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_NO_WRAP);
             let cx = m.pad_x + st.sel as f32 * m.pitch + m.tile / 2.0;
             br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.80) } else { col(0.0, 0.0, 0.0, 0.70) });
             dc.DrawText(&w(&e.name), &tf, &rf(cx - 120.0, m.label_cy - 10.0, cx + 120.0, m.label_cy + 10.0), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);

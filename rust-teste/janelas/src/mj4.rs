@@ -102,6 +102,7 @@ pub fn medir_barra(i: &mut Info) {
         };
         let old = SelectObject(mdc, bmp);
         let ok = foto_do_app(i, mdc, &wr, ww, hh);
+        i.n_foto += 1;
         let _ = GdiFlush();
         let px: Vec<u32> = std::slice::from_raw_parts(bits as *const u32, (ww * hh) as usize).to_vec();
         SelectObject(mdc, old);
@@ -158,6 +159,10 @@ pub fn medir_barra(i: &mut Info) {
     }
     if done {
         i.layout_at = if i.remedir { 0 } else { tick() | 1 };
+    } else if i.layout_at != 0 && !i.remedir {
+        // a foto periódica não serviu (o app no meio do desenho): espera a próxima volta em vez de tentar a cada 33 ms
+        // logo depois de ativar (5 fotos em 5 s no Claude, cada uma podendo mudar a medida)
+        i.layout_at = tick() | 1;
     }
     i.remedir = false;
 }
@@ -209,7 +214,15 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             }
             if ymax >= 0 {
                 let cc = (ymin + ymax) / 2 - y0;
-                let want = ((20.0 * sc) as i32).max(2 * cc + 1);
+                let mut want = ((20.0 * sc) as i32).max(2 * cc + 1);
+                // até o pé da barra: pelo centro do desenho a conta dá um a menos quando a barra tem altura par (o Discord,
+                // 32 px, media 31) e a linha de baixo do Fechar aceso, desenhado pelo app (HTML no Electron), ficava
+                // vermelha embaixo da faixa (07/12/2026). Desce na coluna do × enquanto é a cor da barra, até 3 pt
+                let xc = c0.round() as i32;
+                let ate = want + (3.0 * sc).round() as i32;
+                while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
+                    want += 1;
+                }
                 let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
                 let nb = if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 { want } else { 0 };
                 if nb != i.bar_glyph {
@@ -268,6 +281,13 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     let (old_w, old_dst, old_src) = (i.chunk_w, i.chunk_dst, i.chunk_src);
     let old_seta = [i.seta_x, i.seta_y, i.seta_w, i.seta_h];
     let old_gr = [i.gr_w, i.gr_src];
+    // com o mouse num grupo copiado (o ⤢ e o ▭ do Claude na borda direita, as setas do Discord) a foto é refeita só
+    // para o realce do app aparecer na cópia: o lugar e o tamanho das cópias ficam como estão. O realce alargava o
+    // desenho medido, a cópia andava, o mouse saía do botão e ela voltava: indo de um lado para o outro (05/12)
+    // (vale com o ponteiro em qualquer ponto da barra, e logo depois de sair dela: o app ainda mostra o realce na foto
+    // seguinte e a medida mudava do mesmo jeito; mede de novo quando o ponteiro estiver fora)
+    let congelado = i.sobre != 0 || i.recap_on || ponteiro_na_barra(i);
+    let geo_antes = (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h);
     i.gr_w = 0;
     i.chunk_w = 0;
     // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
@@ -285,7 +305,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         if s0 >= 0 {
             let need = (24.0 * sc) as i32;
             // o fim de um grupo que começa em `de`: o último ponto com desenho antes de um vão de 24 pt (e o vão achado)
-            let fim = |de: i32, ate: i32| -> (i32, i32) {
+            let fim_n = |de: i32, ate: i32, need: i32| -> (i32, i32) {
                 let (mut e, mut gap) = (de, 0);
                 let mut x = de;
                 while x < x1.min(ate) {
@@ -302,11 +322,13 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
                 (e, gap)
             };
+            let fim = |de: i32, ate: i32| fim_n(de, ate, need);
             let (lx0, lp, lr) = lights_layout(i);
             let src = x0.max(s0 - (2.0 * sc) as i32);
             // como no Mac (medido no Chrome do Mac): o 1º item da barra ~16 pt depois do verde
             let dst = x0 + ((lx0 + 2.0 * lp + lr + 16.0) * sc) as i32 - (s0 - src);
-            let (mut e0, mut gap) = fim(s0, x0 + (220.0 * sc) as i32);
+            // (fora do Chromium até 420 pt: a aba do Windows Terminal tem ~240 px e não cabia nos 220)
+            let (mut e0, mut gap) = fim(s0, x0 + ((if i.cromo { 220.0 } else { 420.0 }) * sc) as i32);
             let mut livre;
             let mut cw;
             loop {
@@ -334,18 +356,42 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 e0 = e;
                 gap = g;
             }
-            // a altura de verdade do grupo dentro da barra; e ele tem de acabar dentro da barra (o sino do TeamSpeak)
-            let (mut gt, mut gb) = (i32::MAX, -1);
-            for yy in ya..=yb.min(hh - 1) {
-                if (s0..=e0).any(|xx| dist3(at(xx, yy), bg) > 40) {
-                    gt = gt.min(yy);
-                    gb = yy;
+            // Chromium estreito (Claude com ~600 px): o título encosta nas setas e não há vão de 24 pt. Em vez de recusar
+            // (os botões do Mac sumiam), o grupo acaba no primeiro vão de 8 pt e anda assim mesmo: a cópia do DWM é
+            // opaca e cobre o começo do título
+            if !livre && gap < need && i.cromo {
+                let (e2, g2) = fim_n(s0, x0 + (220.0 * sc) as i32, (8.0 * sc) as i32);
+                let cw2 = e2 - s0 + 1 + (4.0 * sc) as i32;
+                if g2 >= (8.0 * sc) as i32 && dst + cw2 + ((8.0 * sc) as i32) < x1 - (i.patch_r * sc) as i32 {
+                    e0 = e2;
+                    cw = cw2;
+                    livre = true;
                 }
             }
-            if gb < 0 || gb >= yb {
+            // a altura de verdade do grupo dentro da barra; e ele tem de acabar dentro da barra (o sino do TeamSpeak)
+            let (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, s0, e0, ya, yb.min(hh - 1), sc);
+            // fora do Chromium, uma aba ligada ao conteúdo (Windows Terminal: a aba ativa tem a cor do terminal e desce
+            // até ele) atravessa a barra e também anda: a cópia vai até o pé da barra, onde encosta no conteúdo da mesma
+            // cor. Antes ela ficava parada e os botões do Mac cobriam o começo do título ("NDOWS\system32\cmd.", 07/12)
+            let mut aba = false;
+            if livre && !i.cromo && gb >= yb && e0 > s0 {
+                // (o pé da barra pela cor: no Terminal os botões do app têm 32 px e a barra 40; pela altura dos botões a
+                // cópia parava 8 px antes do terminal e a aba ficava solta, "comendo uma partezinha")
+                let baixo = y0 + bh.max(i.bar_cor) + (4.0 * sc) as i32;
+                if baixo < hh {
+                    let linha = |yy: i32| -> Vec<u32> { (s0..=e0).map(|x| at(x, yy)).collect() };
+                    if let (Some(tc), Some(cc)) = (mais_comum(&linha(yb - 1)), mais_comum(&linha(baixo))) {
+                        aba = perto(tc, cc) && dist3(tc, bg) > 40;
+                    }
+                }
+            }
+            if gb < 0 || gb >= yb && !aba {
                 livre = false;
             }
-            let (ta, tb) = ((y0 + 1).max(gt - (2.0 * sc) as i32), (y0 + bh).min(gb + 1 + (2.0 * sc) as i32));
+            let (ta, mut tb) = ((y0 + 1).max(gt - (2.0 * sc) as i32), (y0 + bh).min(gb + 1 + (2.0 * sc) as i32));
+            if aba {
+                tb = (y0 + bh.max(i.bar_cor)).min(hh);
+            }
             if livre && tb - ta > 0 {
                 i.chunk_w = cw;
                 i.chunk_h = tb - ta;
@@ -363,8 +409,12 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         // do Mac ficavam em cima dela, e só restaurada a janela recusava). Uma faixa que atravessa a barra inteira
         // (degradê, fundo de outra cor) continua não contando
         let (mut cheias, bloco) = (0, ((4.0 * sc) as i32).max(3));
+        // só até o fim do desenho da barra (o primeiro vão de linhas vazias): o que começa depois, embaixo, já é o
+        // conteúdo do app (o ícone da página inicial do Discord)
+        let (_, fim_l) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, x0 + 2, (pl - 1).max(x0 + 2), ya, yb.min(hh - 1), sc);
+        let yb_s = if fim_l >= 0 { yb.min(fim_l + 1) } else { yb };
         let mut y = ya;
-        while y < yb && !sobra && sw > 0 {
+        while y < yb_s && !sobra && sw > 0 {
             let (mut n, mut fora) = (0, 0);
             for x in x0 + 2..pl {
                 if dist3(at(x, y), bg) > 40 {
@@ -433,12 +483,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 let mut ok = gap >= need && e1 - s1 < (200.0 * sc) as i32 && (i.chunk_w == 0 || s1 > x0 + i.chunk_src + i.chunk_w + need);
                 let (mut gt, mut gb) = (i32::MAX, -1);
                 if ok {
-                    for yy in ya..=yb.min(hh - 1) {
-                        if (s1..=e1).any(|xx| dist3(at(xx, yy), bg) > 40) {
-                            gt = gt.min(yy);
-                            gb = yy;
-                        }
-                    }
+                    (gt, gb) = altura_do_grupo(&|xx: i32, yy: i32| dist3(at(xx, yy), bg) > 40, s1, e1, ya, yb.min(hh - 1), sc);
                 }
                 if gb < 0 || gb >= yb {
                     ok = false;
@@ -453,20 +498,29 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
         }
-        // fora do Chromium os botões ficam à esquerda como no Mac, com o que o app desenha ali (ícone e título do
-        // WhatsApp) levado para depois deles; só quando não há como levar (uma fileira de abas longa) eles vão para a
-        // faixa da direita, no lugar dos do Windows, em vez de a janela ficar sem os botões do Mac
+        // fora do Chromium os botões ficam sempre à esquerda como no Mac (pedido do usuário, 05/12: nunca à direita),
+        // com o que o app desenha ali (ícone e título do WhatsApp) levado para depois deles; quando não há como levar,
+        // a faixa da esquerda cobre o que estiver por baixo em vez de a janela ficar sem os botões do Mac
         if !i.cromo && !recusa {
-            if sobra != i.direita {
-                i.direita = sobra;
+            if i.direita {
+                i.direita = false;
                 place_overlay(i);
             }
+            if sobra && !i.sobra_avisada {
+                conta(h, "o que está à esquerda não anda: coberto pelos botões");
+            }
+            i.sobra_avisada = sobra;
             sobra = false;
         }
         if sobra && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
         }
+    }
+    if congelado {
+        (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h) = geo_antes;
+        recusa = i.recusa;
+        porque = unsafe { GetPropW(h, w!("MacJanelaRecusa")).0 as i32 };
     }
     let mut img_mudou = false;
     if i.filho {
@@ -516,10 +570,24 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     }
     // (issue #497) trocar de aba, passar o mouse num ícone ou um quadro do app no meio do desenho mudava a medida por um
     // instante e a faixa sumia e voltava (os botões do Windows piscando no Discord e no Spotify). A mudança só vale
-    // repetida numa segunda medida ~1,5 s depois; e uma janela que já trocou 4 vezes fica com a barra do app.
-    if i.layout_at != 0 && recusa != i.recusa {
+    // repetida numa segunda medida ~1,5 s depois; e uma janela que já trocou 4 vezes fica 30 s com a barra do app.
+    // (Antes ficava para sempre: abrir e fechar uns painéis no Discord e os botões do Mac sumiam até fechar a janela.)
+    let agora = tick();
+    if i.recusa_trocas > 0 && i.recusa_troca_at != 0 && agora.wrapping_sub(i.recusa_troca_at) > 120_000 {
+        i.recusa_trocas = 0; // sem trocar há 2 min: conta de novo
+    }
+    if i.recusa_trocas >= 4 && i.recusa_pausa_ate != 0 && (agora.wrapping_sub(i.recusa_pausa_ate) as i32) >= 0 {
+        i.recusa_trocas = 0;
+        i.recusa_pausa_ate = 0;
+    }
+    // (a 1ª medida depois de mudar de tamanho também confere: o Claude no meio da troca de layout recusava por 6 s; só a
+    // 1ª medida de uma janela recém-pega vale direto)
+    if (i.layout_at != 0 || i.medida_feita) && recusa != i.recusa {
         if i.recusa_trocas >= 4 {
             recusa = true;
+            if i.recusa_pausa_ate == 0 {
+                i.recusa_pausa_ate = agora.wrapping_add(30_000) | 1;
+            }
         } else if i.recusa_n == 0 {
             i.recusa_n = 1;
             recusa = i.recusa;
@@ -527,6 +595,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         } else {
             i.recusa_n = 0;
             i.recusa_trocas = i.recusa_trocas.saturating_add(1);
+            i.recusa_troca_at = agora | 1;
         }
     } else {
         i.recusa_n = 0;
@@ -540,7 +609,14 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         let _ = SetPropW(h, w!("MacJanelaRecusa"), HANDLE(if recusa { porque as isize } else { 0 } as *mut _));
     }
     let mudou_recusa = recusa != i.recusa;
+    if mudou_recusa {
+        conta(h, &if recusa { format!("recusa (motivo {}, x {} y {}, trocas {})", porque & 15, (porque >> 4) & 4095, (porque >> 16) & 4095, i.recusa_trocas) } else { "aceita".to_string() });
+    }
     i.recusa = recusa;
+    i.medida_feita = true;
+    if i.chunk_w != old_w || i.chunk_dst != old_dst || i.chunk_src != old_src || [i.seta_x, i.seta_y, i.seta_w, i.seta_h] != old_seta || [i.gr_w, i.gr_src] != old_gr {
+        i.n_geo += 1;
+    }
     if i.chunk_w != old_w || i.chunk_dst != old_dst || i.chunk_src != old_src || [i.seta_x, i.seta_y, i.seta_w, i.seta_h] != old_seta || mudou_recusa || img_mudou || [i.gr_w, i.gr_src] != old_gr {
         place_overlay(i);
     }
@@ -687,4 +763,57 @@ pub fn filha_classe(h: HWND, classe: &str) -> Option<HWND> {
         let _ = EnumChildWindows(h, Some(cb), LPARAM(&mut b as *mut _ as isize));
     }
     (!b.achou.0.is_null()).then_some(b.achou)
+}
+
+/// WinUI 3 (WhatsApp): os botões do Windows são uma filha que o WinUI compõe por cima da faixa filha em alguns
+/// momentos (depois de ampliar, ao arrastar, sem foco), mesmo com a faixa no topo das filhas. Com uma região vazia ela
+/// não aparece nem pega o clique (o clique vai para a faixa); `esconder` false devolve (recusa, soltar).
+pub unsafe fn botoes_winui(h: HWND, esconder: bool) -> bool {
+    let Some(c) = filha_classe(h, "ReunionWindowingCaptionControls") else {
+        return false;
+    };
+    let rg = CreateRectRgn(0, 0, 0, 0);
+    let tem = GetWindowRgn(c, rg) != GDI_REGION_TYPE(0);
+    if esconder && !tem {
+        // (a região passa a ser do Windows: não apagar a rg)
+        let _ = SetWindowRgn(c, rg, true);
+        return true;
+    }
+    if !esconder && tem {
+        let _ = SetWindowRgn(c, None, true);
+    }
+    let _ = DeleteObject(rg);
+    false
+}
+
+/// a primeira e a última linha com desenho do grupo nas colunas [x0, x1], de `ya` até `yb` (inclusive). O grupo acaba
+/// no primeiro vão de 3 pt sem desenho: o que vem depois é outra coisa (o ícone da página inicial do Discord logo
+/// abaixo das setas, que fazia o grupo "atravessar" a barra e a faixa recusar). Sem vão até `yb`, devolve `yb`: o grupo
+/// atravessa de verdade (o sino do TeamSpeak)
+fn altura_do_grupo(tinta: &dyn Fn(i32, i32) -> bool, x0: i32, x1: i32, ya: i32, yb: i32, sc: f32) -> (i32, i32) {
+    let vao = ((3.0 * sc) as i32).max(2);
+    let (mut gt, mut gb, mut vazias) = (i32::MAX, -1, 0);
+    for yy in ya..=yb {
+        if (x0..=x1).any(|xx| tinta(xx, yy)) {
+            gt = gt.min(yy);
+            gb = yy;
+            vazias = 0;
+        } else if gb >= 0 {
+            vazias += 1;
+            if vazias >= vao {
+                return (gt, gb);
+            }
+        }
+    }
+    (gt, gb)
+}
+/// o ponteiro (de verdade) está na barra da janela: o app pode estar mostrando o realce de um botão
+pub fn ponteiro_na_barra(i: &mut Info) -> bool {
+    let mut c = POINT::default();
+    if unsafe { GetCursorPos(&mut c) }.is_err() {
+        return false;
+    }
+    let r = bar_rect(i);
+    let bh = if i.bar_h > 0 { i.bar_h } else { r.bottom - r.top };
+    c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.top + bh.max(1)
 }

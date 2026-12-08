@@ -654,7 +654,7 @@ fn fmt(px: f32, wt: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
     }
     let f = cjk::format(dw(), &a().family, wt, DWRITE_FONT_STYLE_NORMAL, px, idioma::locale()).expect("fonte");
     unsafe {
-        let _ = f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     a().fonts.push((key, f.clone()));
@@ -670,7 +670,7 @@ fn text_w(s: &str, f: &IDWriteTextFormat) -> f32 {
 }
 fn text(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, s: &str, f: &IDWriteTextFormat, r: RectF, c: Cor, al: DWRITE_TEXT_ALIGNMENT) {
     unsafe {
-        let _ = f.SetTextAlignment(al);
+        let _ = comum::cjk::alinhar(f, al);
         br.SetColor(&c);
         rt.DrawText(&w(s), f, &r, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
     }

@@ -51,6 +51,53 @@ pub mod rg {
     fn papel_gap() -> f64 {
         if papel_vivo() { *PAPEL_GAP.get() } else { 33.0 }
     }
+    // Ritmo sob carga: um vídeo ou app ocupado atrás da barra pedia ~40-70 montagens/s e a montagem custava 10-18 ms,
+    // quase metade da thread da interface. Quando a carga estimada (quadros pedidos/s x custo médio da montagem) passa de
+    // 100 ms/s por 2 s seguidos, as montagens por quadro de janela ficam em até 10/s; abaixo de 60 ms/s por 3 s, volta
+    // ao ritmo cheio. Só vale para o conteúdo das janelas: mover/abrir/fechar janela e as próprias peças não mudam.
+    static LIMITADO: AtomicBool = AtomicBool::new(false);
+    static PEDIDOS: AtomicI32 = AtomicI32::new(0); // quadros de janela pedidos neste segundo (sem o papel de parede)
+    static SEG_MS: Global<f64> = Global::new(0.0);
+    static SEG_N: Global<i32> = Global::new(0);
+    static MEDIA_MS: Global<f64> = Global::new(3.0);
+    static SEG_ACIMA: Global<i32> = Global::new(0);
+    static SEG_ABAIXO: Global<i32> = Global::new(0);
+    const LIM_GAP: f64 = 100.0;
+    /// a cada 1 s (thread da interface): liga ou desliga o ritmo sob carga
+    fn avalia_ritmo() {
+        let n = std::mem::replace(SEG_N.get(), 0);
+        let ms = std::mem::replace(SEG_MS.get(), 0.0);
+        if n > 0 {
+            *MEDIA_MS.get() = ms / n as f64;
+        }
+        let pedidos = PEDIDOS.swap(0, Ordering::SeqCst);
+        let carga = pedidos as f64 * *MEDIA_MS.get();
+        if !LIMITADO.load(Ordering::Relaxed) {
+            *SEG_ABAIXO.get() = 0;
+            if carga > 100.0 {
+                *SEG_ACIMA.get() += 1;
+            } else {
+                *SEG_ACIMA.get() = 0;
+            }
+            if *SEG_ACIMA.get() >= 2 {
+                *SEG_ACIMA.get() = 0;
+                LIMITADO.store(true, Ordering::Relaxed);
+                log!("vidro real: ritmo sob carga ({pedidos} quadros/s x {:.1} ms = ~{carga:.0} ms/s): até 10 montagens/s por quadro de janela", *MEDIA_MS.get());
+            }
+        } else {
+            *SEG_ACIMA.get() = 0;
+            if carga < 60.0 {
+                *SEG_ABAIXO.get() += 1;
+            } else {
+                *SEG_ABAIXO.get() = 0;
+            }
+            if *SEG_ABAIXO.get() >= 3 {
+                *SEG_ABAIXO.get() = 0;
+                LIMITADO.store(false, Ordering::Relaxed);
+                log!("vidro real: ritmo cheio de novo (~{carga:.0} ms/s)");
+            }
+        }
+    }
     static ST_FRAMES: AtomicI32 = AtomicI32::new(0);
     static ST_SKIPPED: AtomicI32 = AtomicI32::new(0);
     static ST_FORA: AtomicI32 = AtomicI32::new(0);
@@ -335,6 +382,9 @@ pub mod rg {
             static LAST: Global<f64> = Global::new(0.0);
             // só o papel de parede animado mudando: 30 por segundo
             let so_papel = w.0 == 1 && !CAP_DIRTY.load(Ordering::SeqCst) && !ST_NON_DESK.load(Ordering::SeqCst);
+            if w.0 == 1 && !so_papel {
+                PEDIDOS.fetch_add(1, Ordering::Relaxed);
+            }
             // issue #490: na bateria, até 30 montagens por segundo
             let gap = if so_papel { papel_gap() } else if crate::leve::economia() { 32.0 } else { 15.5 };
             if crate::anim::now() - *LAST.get() >= gap {
@@ -353,9 +403,13 @@ pub mod rg {
             POLL_SO_PAPEL.store(so, Ordering::SeqCst);
             ST_NON_DESK.store(false, Ordering::SeqCst);
             poll(false);
-            if FRAME_DIRTY.load(Ordering::SeqCst) || CAP_DIRTY.load(Ordering::SeqCst) {
-                let lento = so && !CAP_DIRTY.load(Ordering::SeqCst);
-                SetTimer(h, T_RG + 1, if lento { papel_gap() as u32 } else { passo_ms() }, None);
+            let cap = CAP_DIRTY.load(Ordering::SeqCst);
+            if FRAME_DIRTY.load(Ordering::SeqCst) || cap {
+                let lento = so && !cap;
+                // ritmo sob carga: o poll já marcou este temporizador para quando a próxima montagem puder sair
+                if cap || lento || !LIMITADO.load(Ordering::Relaxed) {
+                    SetTimer(h, T_RG + 1, if lento { papel_gap() as u32 } else { passo_ms() }, None);
+                }
             }
             return LRESULT(0);
         }
@@ -371,6 +425,9 @@ pub mod rg {
                 return LRESULT(0);
             }
             r.tick += 1;
+            if r.tick % 4 == 0 {
+                avalia_ritmo(); // ~1 s
+            }
             if r.tick % 8 == 0 {
                 apply_affinity(); // ~2 s
             }
@@ -1149,9 +1206,18 @@ pub mod rg {
         }
         let mut go = CAP_DIRTY.swap(false, Ordering::SeqCst);
         let so_papel = !go && POLL_SO_PAPEL.load(Ordering::SeqCst);
-        let lim = if so_papel { papel_gap() - 1.0 } else { 15.0 };
-        if !go && FRAME_DIRTY.load(Ordering::SeqCst) && crate::anim::now() - r.last_frame_compose >= lim {
-            go = true;
+        let limitado = !so_papel && LIMITADO.load(Ordering::Relaxed);
+        let lim = if so_papel { papel_gap() - 1.0 } else if limitado { LIM_GAP - 1.0 } else { 15.0 };
+        if !go && FRAME_DIRTY.load(Ordering::SeqCst) {
+            let passou = crate::anim::now() - r.last_frame_compose;
+            if passou >= lim {
+                go = true;
+            } else if limitado {
+                // ritmo sob carga: o último quadro não fica para trás quando a janela parar de mudar
+                unsafe {
+                    SetTimer(r.msg_wnd, T_RG + 1, (lim - passou).max(1.0) as u32, None);
+                }
+            }
         }
         if go {
             FRAME_DIRTY.store(false, Ordering::SeqCst);
@@ -1171,6 +1237,8 @@ pub mod rg {
                 }
             }
             let ms_ = crate::anim::now() - t0;
+            *SEG_MS.get() += ms_;
+            *SEG_N.get() += 1;
             r.ms_soma += ms_;
             r.ms_max = r.ms_max.max(ms_);
             static SLOW: Global<i32> = Global::new(0);
@@ -1414,7 +1482,8 @@ pub mod rg {
     /// Brilho especular da borda (o "rim" do Liquid Glass): a luz vem de cima; um fio nítido na beirada e um brilho
     /// suave que entra um pouco no vidro. Branco pré-multiplicado, desenhado por cima da peça.
     fn spec_for(w: i32, h: i32, rad: f32, px: f32, dark: bool) -> Option<ID2D1Bitmap> {
-        let key = format!("{w}|{h}|{rad:.1}|{px:.2}|{}", dark as i32);
+        let fio = comum::vidro::contorno(); // vidro_contorno (GitHub #3)
+        let key = format!("{w}|{h}|{rad:.1}|{px:.2}|{}|{fio:.2}", dark as i32);
         let r = rg();
         if let Some(b) = r.specs.get(&key) {
             return Some(b.clone());
@@ -1427,7 +1496,10 @@ pub mod rg {
         // fio fino como o do Dock real do macOS 26: no máximo 4 px, e bem mais fraco
         let band = (w.min(h) as f32 * 0.08).clamp(2.0 * px, 6.0 * px);
         let (lx, ly) = (0.0f32, -1.0f32);
-        let gain = if dark { 0.80 } else { 0.85 };
+        let gain = (if dark { 0.80 } else { 0.85 }) * fio;
+        if gain <= 0.001 {
+            return None;
+        }
         for y in 0..h {
             for x in 0..w {
                 let (sdf, nx, ny) = sdf_rr(x, y, w, h, rr_);
@@ -1520,7 +1592,7 @@ pub mod rg {
         }
     }
     /// Desenha uma peça: a tela atrás de [sx, sy, sx + w, sy + h] (px da tela capturada) em (ox, oy) do dc
-    unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, with_tint: bool, min_frost: f32) {
+    unsafe fn draw_piece(dc: &ID2D1DeviceContext, ox: f32, oy: f32, sx: f32, sy: f32, w: f32, h: f32, rad: f32, px: f32, tint: Cor, with_tint: bool, min_frost: f32, piso: f32) {
         let s = current();
         let k = s.refraction.clamp(0.0, 1.0);
         // Filtro glassBackground do macOS 26 (guia, seção 29): faixa da borda 0,25 × H (teto 20 px); quanto puxa 0,8 × H
@@ -1608,6 +1680,7 @@ pub mod rg {
             if min_frost > 0.0 {
                 t.a = t.a.max(tint.a * (0.70 + 0.6 * s.tint_k).min(1.0));
             }
+            t.a = t.a.max(piso.min(1.0)); // alertas e painéis de diálogo (Piece::piso)
             fill(t);
         }
         // véu branco de 5 % por dentro (some com a transparência no mínimo)
@@ -1671,7 +1744,7 @@ pub mod rg {
             let (wx, wy) = ((wr.left - r.mon.left) as f32, (wr.top - r.mon.top) as f32);
             let (ox, oy) = (off.x as f32, off.y as f32);
             if e.pieces.is_empty() {
-                draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, false, 0.0);
+                draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, false, 0.0, 0.0);
             } else if let Ok(f) = dc.GetFactory() {
                 for p in &e.pieces {
                     let (pw, ph) = (p.r.right - p.r.left, p.r.bottom - p.r.top);
@@ -1694,7 +1767,7 @@ pub mod rg {
                     };
                     dc.PushLayer(&lp, None);
                     std::mem::ManuallyDrop::into_inner(lp.geometricMask);
-                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, true, e.piece_frost);
+                    draw_piece(&dc, ox + p.r.left, oy + p.r.top, wx + p.r.left, wy + p.r.top, pw, ph, p.radius, px, e.piece_tint, true, e.piece_frost, p.piso);
                     dc.PopLayer();
                 }
             }

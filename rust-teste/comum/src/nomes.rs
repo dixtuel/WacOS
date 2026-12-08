@@ -17,6 +17,7 @@ pub const EXE_TEXTEDIT: &str = "WacOSTextEdit.exe";
 pub const EXE_CLOCK: &str = "WacOSClock.exe";
 pub const EXE_WEATHER: &str = "WacOSWeather.exe";
 pub const EXE_MAPS: &str = "WacOSMaps.exe";
+pub const EXE_APPSTORE: &str = "WacOSAppStore.exe";
 pub const EXE_SAFARI: &str = "WacOSSafari.exe";
 pub const EXE_CONTACTS: &str = "WacOSContacts.exe";
 pub const EXE_PHOTOS: &str = "WacOSPhotos.exe";
@@ -43,8 +44,16 @@ pub fn app_mac_para(path: &str) -> Option<String> {
     full.exists().then(|| full.to_string_lossy().into_owned())
 }
 
-/// true = abriu no nosso app
+/// true = abriu no nosso app. midia_padrao=0 (Ajustes > Geral > Apps Padrão, GitHub #14): áudio e vídeo ficam com o app
+/// padrão do Windows (false)
 pub fn abrir_no_app_mac(path: &str) -> bool {
+    if crate::ajustes::setting("midia_padrao", "1") == "0" {
+        return false;
+    }
+    abrir_no_app_mac_sempre(path)
+}
+/// o mesmo, sem olhar o midia_padrao: a Pré-Visualização aberta com um vídeo/música não sabe mostrá-lo (entrega sempre)
+pub fn abrir_no_app_mac_sempre(path: &str) -> bool {
     match app_mac_para(path) {
         Some(app) => crate::shell_open(&app, Some(&format!("\"{path}\""))),
         None => false,

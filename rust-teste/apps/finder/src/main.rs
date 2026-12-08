@@ -42,6 +42,7 @@ mod shellmenu;
 mod tags;
 mod thumbs;
 mod vistas;
+mod zipar; // GitLab #11: Comprimir/Expandir sem o tar.exe
 
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -243,9 +244,9 @@ pub unsafe fn push_round_clip(rt: &ID2D1RenderTarget, r: RectF, rad: f32) -> boo
 fn format(fam: &str, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT, para: DWRITE_PARAGRAPH_ALIGNMENT, wrap: bool) -> IDWriteTextFormat {
     let tf = cjk::format(app2d::dw(), fam, weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").or_else(|| cjk::format(app2d::dw(), "Segoe UI", weight, DWRITE_FONT_STYLE_NORMAL, size, "pt-br")).expect("fonte");
     unsafe {
-        let _ = tf.SetTextAlignment(align);
+        let _ = comum::cjk::alinhar(&tf, align);
         let _ = tf.SetParagraphAlignment(para);
-        let _ = tf.SetWordWrapping(if wrap { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP });
+        let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_EMERGENCY_BREAK } else { DWRITE_WORD_WRAPPING_NO_WRAP });
         if let Ok(el) = app2d::dw().CreateEllipsisTrimmingSign(&tf) {
             let t = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
             let _ = tf.SetTrimming(&t, &el);
@@ -821,8 +822,29 @@ fn profile_or_folder() -> String {
         s().folder.clone()
     }
 }
-fn handle_key(vk: u16) -> bool {
+fn is_toggle_hidden_key(v: VIRTUAL_KEY, lparam: isize, ctrl: bool, shift: bool) -> bool {
+    if !ctrl {
+        return false;
+    }
+    if shift && (v == VK_OEM_PERIOD || v == VK_DECIMAL) {
+        return true;
+    }
+    // porte: só com NumLock ligado (sem isso, Ctrl+Shift+Del do bloco numérico com NumLock desligado disparava)
+    // Com NumLock ligado, Shift + Numpad '.' no Windows solta Shift sinteticamente e envia VK_DELETE sem bit estendido (KF_EXTENDED)
+    if v == VK_DELETE && lparam != 0 && (lparam & (1 << 24)) == 0 && unsafe { GetKeyState(VK_NUMLOCK.0 as i32) } & 1 != 0 {
+        return true;
+    }
+    false
+}
+fn handle_key(mut vk: u16, lparam: isize) -> bool {
     let (ctrl, shift, alt) = (key(VK_CONTROL), key(VK_SHIFT), key(VK_MENU));
+    if VIRTUAL_KEY(vk) == VK_PROCESSKEY && ctrl && lparam != 0 {
+        let sc = ((lparam >> 16) & 0xFF) as u32;
+        let mapped = unsafe { MapVirtualKeyW(sc, MAPVK_VSC_TO_VK) } as u16;
+        if mapped != 0 {
+            vk = mapped;
+        }
+    }
     s().caret_on = true;
     let v = VIRTUAL_KEY(vk);
     if s().rename_idx >= 0 {
@@ -884,6 +906,11 @@ fn handle_key(vk: u16) -> bool {
     }
     if ctrl && shift && vk == b'G' as u16 {
         painel::go_open(true);
+        return true;
+    }
+    if is_toggle_hidden_key(v, lparam, ctrl, shift) {
+        // Mostrar/Ocultar arquivos ocultos (Cmd+Shift+. no Mac)
+        toggle_show_hidden(true);
         return true;
     }
     if s().pick.on && !s().search_focus && v == VK_RETURN {
@@ -994,14 +1021,6 @@ fn handle_key(vk: u16) -> bool {
     }
     if ctrl && !shift && v == VK_OEM_COMMA {
         lateral::finder_settings();
-        return true;
-    }
-    if ctrl && shift && v == VK_OEM_PERIOD {
-        // Mostrar/Ocultar arquivos ocultos (Cmd+Shift+. no Mac)
-        s().show_hidden = !s().show_hidden;
-        opcoes::save_options();
-        reload();
-        flash(&tr(if s().show_hidden { "Arquivos ocultos à mostra" } else { "Arquivos ocultos escondidos" }));
         return true;
     }
     if ctrl && alt && ch(b'P') {
@@ -1443,7 +1462,7 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
             if w.0 == 0x12 {
                 rodape::alt_path_down(); // VK_MENU
             }
-            if handle_key(w.0 as u16) {
+            if handle_key(w.0 as u16, l.0) {
                 return LRESULT(0);
             }
         }
@@ -2285,8 +2304,9 @@ unsafe fn on_launch_request(cd: &COPYDATASTRUCT) -> LRESULT {
 /// devolver o mesmo código de saída. Custa só abrir e fechar este processo. None: sem reserva (segue normal)
 fn forward_to_reserve() -> Option<i32> {
     let cmd = unsafe { comum::windows::Win32::System::Environment::GetCommandLineW().to_string().unwrap_or_default() };
-    if ["--reserva", "--marcar", "--padrao", "--info-admin", "--info-arquivo", "--foto", "--info-foto", "--teste-busca"].iter().any(|k| cmd.contains(k)) {
-        return None; // administrador: nunca a reserva (ela não é elevada); foto: sem janela
+    // --teste-comprimir também: repassado, a reserva abria uma janela do Finder com a pasta do teste em vez de comprimir
+    if ["--reserva", "--marcar", "--padrao", "--info-admin", "--info-arquivo", "--foto", "--info-foto", "--teste-busca", "--teste-comprimir"].iter().any(|k| cmd.contains(k)) {
+        return None; // administrador: nunca a reserva (ela não é elevada); foto e testes: sem janela
     }
     let escolher = cmd.contains("--escolher"); // Abrir/Salvar: sempre uma janela própria, sem fila nem repetição
     unsafe {
@@ -2444,6 +2464,7 @@ fn parse_launch(args: &[String]) -> Launch {
                 };
             }
             "--multi" => s().pick.multi = true,
+            "--pasta-fixa" => s().pick.fixed = true,
             "--sem-confirmar" => s().pick.overwrite = false,
             "--tipos" => {
                 // "Texto|*.txt||Todos|*.*"
@@ -2800,6 +2821,17 @@ fn main() {
             app2d::message_box(&st, "Finder", MB_ICONINFORMATION);
         }
         std::process::exit(if ok { 0 } else { 1 });
+    }
+    if let Some(i) = args.iter().position(|a| a == "--teste-comprimir") {
+        // teste do zipar.rs (GitLab #11): --teste-comprimir <saida.zip> <itens...>; depois expande numa pasta ao lado
+        let zip = args.get(i + 1).cloned().unwrap_or_default();
+        let itens: Vec<String> = args.iter().skip(i + 2).cloned().collect();
+        let r = zipar::comprime(&itens, &zip);
+        println!("comprimir: {r:?}");
+        let dest = format!("{zip}.expandido");
+        let _ = std::fs::create_dir_all(&dest);
+        println!("expandir: {:?}", zipar::extrai(&zip, &dest));
+        return;
     }
     // modo foto
     if let Some(q) = val("--teste-busca=") {

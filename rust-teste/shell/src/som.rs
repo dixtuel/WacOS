@@ -278,7 +278,7 @@ fn posta_vol_fora(w: usize) {
 /// Discord (mostafa, AirPods): o volume mudado pelo fone (sem tecla que o gancho pegue) mostrava o nosso aviso E o do
 /// Windows. Por ~1,2 s esconde o aviso de volume do Windows 11: a janela XamlExplorerHostIslandWindow pequena, visível,
 /// centrada na parte de baixo de um monitor (o Iniciar, a Central de Ações e as notificações são maiores ou ficam fora).
-fn esconde_osd_windows() {
+pub(crate) fn esconde_osd_windows() {
     static RODANDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if RODANDO.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;

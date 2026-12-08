@@ -344,3 +344,40 @@ pub unsafe fn set_clp(h: HWND, i: windows::Win32::UI::WindowsAndMessaging::GET_C
     #[cfg(target_pointer_width = "32")]
     return windows::Win32::UI::WindowsAndMessaging::SetClassLongW(h, i, v as i32) as usize;
 }
+
+/// Discord: o Helium (e outros navegadores feitos do Chromium) roda como chrome.exe e aparecia como "Chrome" na busca
+/// e no Monitor de Atividade. Se o chrome.exe/chromium.exe não é o da Google e a descrição do arquivo é a genérica
+/// ("Google Chrome", "Chromium"...), o nome vem da pasta do produto: <Empresa>\<Produto>\Application\chrome.exe
+/// -> "Produto" (sem "Application", sem pastas de versão)
+pub fn nome_chromium(exe: &str, descricao: &str) -> Option<String> {
+    let low = exe.to_lowercase().replace('/', "\\");
+    let base = low.rsplit('\\').next().unwrap_or("");
+    if base != "chrome.exe" && base != "chromium.exe" {
+        return None;
+    }
+    if low.contains("\\google\\chrome") {
+        return None;
+    }
+    let d = descricao.trim().to_lowercase();
+    let generica = d.is_empty() || d == "chrome" || d == "google chrome" || d == "chromium" || d.starts_with("google chrome ") || d.contains("chromium");
+    if !generica {
+        return None;
+    }
+    let partes: Vec<&str> = exe.split(['\\', '/']).collect();
+    for p in partes.iter().rev().skip(1) {
+        let pl = p.to_lowercase();
+        let versao = !p.is_empty() && p.chars().all(|c| c.is_ascii_digit() || c == '.');
+        if p.is_empty() || versao || pl == "application" || pl == "bin" || pl == "app" || pl.ends_with(':') {
+            continue;
+        }
+        if ["program files", "program files (x86)", "local", "appdata", "programs", "users"].contains(&pl.as_str()) {
+            return None;
+        }
+        let mut n = p.to_string();
+        if let Some(c) = n.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        return Some(n);
+    }
+    None
+}

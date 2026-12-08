@@ -2,7 +2,7 @@
 //! janela, sem ganchos, sem esconder a barra do Windows e sem gravar nada (ajustes.txt, dock.txt, log).
 //!
 //! WacOSShell --foto=<png> [--tema=sequoia|tahoe|golden|leopard] [--escuro|--claro] [--tamanho=LxA] [--escala=N]
-//!            [--painel=<nome>]
+//!            [--painel=<nome>] [--papel=<imagem>] [--exemplo]
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
@@ -13,6 +13,17 @@ use comum::*;
 
 use crate::{apps, backdrop, dock, menubar, shell, ui};
 
+static EXEMPLO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PAPEL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// --exemplo: dados de exemplo no lugar dos do PC (a mídia tocando, a rede, as notas, os lembretes, a cidade do tempo
+/// e o histórico do Executar), para vídeos e prints públicos sem nada pessoal
+pub fn exemplo() -> bool {
+    EXEMPLO.load(std::sync::atomic::Ordering::Relaxed)
+}
+/// --papel=<imagem>: o papel de parede da foto no lugar do do Windows (o registro não é lido nem mudado)
+pub fn papel() -> Option<String> {
+    PAPEL.lock().ok()?.clone()
+}
 fn val<'a>(args: &'a [String], k: &str) -> Option<&'a str> {
     args.iter().find_map(|a| a.strip_prefix(k))
 }
@@ -22,6 +33,10 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     shell::set_foto();
+    EXEMPLO.store(args.iter().any(|a| a == "--exemplo"), std::sync::atomic::Ordering::Relaxed);
+    if let Some(p) = val(args, "--papel=").filter(|p| std::path::Path::new(p).exists()) {
+        *PAPEL.lock().unwrap() = Some(p.to_string());
+    }
     // o tema da foto fica na memória (nada do ajustes.txt é gravado)
     let mut trocas: Vec<(&str, &str)> = Vec::new();
     if let Some(t) = val(args, "--tema=") {
@@ -101,7 +116,10 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
     // o Launchpad cobre a tela inteira (a barra some) e o Dock fica por cima: --painel=launchpad[:tremendo|<texto>]
     let painel = val(args, "--painel=").unwrap_or("");
     let launchpad = painel == "launchpad" || painel.starts_with("launchpad:");
-    if launchpad {
+    // o estilo do Launchpad (launchpad_estilo) vale na foto: no Tahoe e no Golden Gate o "Automático" e o "Painel Apps"
+    // mostram o Spotlight no modo Apps, como na tela de verdade
+    let lp_painel = launchpad && crate::launchpad::usa_spotlight();
+    if launchpad && !lp_painel {
         let extra = painel.split_once(':').map(|x| x.1).unwrap_or("");
         crate::launchpad::foto(w, h, if extra == "tremendo" { "" } else { extra }, extra == "tremendo");
     }
@@ -148,6 +166,25 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
             crate::missioncontrol::foto(w, h, extra == "aberta");
         } else if nome == "bloqueio" {
             crate::bloqueio::foto(w, h, extra);
+        } else if nome == "projetar" {
+            // o Win+P no menu do Mac (projetar.rs), no canto da Central de Controle, com "Estender" marcado
+            let k = ui::foto_scale();
+            let mut s = ui::GpuSurface { foto_pos: ((w - 250.0) * k, 26.0 * k), ..Default::default() };
+            if let Some(dc) = ui::gpu_begin(&mut s, (260.0 * k) as i32, (200.0 * k) as i32, k) {
+                unsafe { comum::ctxmenu::draw_on(&dc.cast().unwrap(), 0.0, 0.0, &crate::projetar::itens(Some(2), true), ui::dark(), 1, 1.0) };
+                ui::gpu_end(&mut s);
+            }
+        } else if nome == "winx" {
+            // o Win+X no menu do Mac (winx.rs), abaixo da Apple, com o submenu de Desligar aberto em --painel=winx:desligar
+            let itens = crate::winx::itens();
+            let k = ui::foto_scale();
+            let mut s = ui::GpuSurface { foto_pos: (8.0 * k, 26.0 * k), ..Default::default() };
+            if let Some(dc) = ui::gpu_begin(&mut s, (320.0 * k) as i32, (560.0 * k) as i32, k) {
+                unsafe { comum::ctxmenu::draw_on(&dc.cast().unwrap(), 0.0, 0.0, &itens, ui::dark(), if extra == "desligar" { 17 } else { 11 }, 1.0) };
+                ui::gpu_end(&mut s);
+            }
+        } else if nome == "cores" || nome == "fontes" {
+            crate::paineis::foto(w, h, nome == "fontes", match extra { "controles" => 1, "lapis" => 2, _ => 0 }); // --painel=cores[:controles|lapis] // Painel de Cores / de Fontes do Mac
         } else if nome == "executar" {
             crate::executar::foto(w, h, extra); // --painel=executar[:<texto digitado>]
         } else if nome == "alerta" {
@@ -172,6 +209,8 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
             crate::notarapida::foto(w, h);
         } else if nome == "seletor" {
             crate::seletor::foto(w, h);
+        } else if nome == "launchpad" && lp_painel {
+            crate::spotlight::foto(w, h, "", 1, false); // o Launchpad como painel Apps (launchpad_estilo)
         } else if nome == "spotlight" {
             // --painel=spotlight[:apps|arquivos|acoes|circulos|<texto buscado>]
             let modo = match extra {
@@ -185,7 +224,7 @@ pub fn rodar(out: &str, args: &[String]) -> Result<()> {
         }
     }
     // a barra por último: o item do painel aberto fica aceso
-    if !launchpad && !painel.starts_with("boot") && painel != "espacos" && painel != "tempo" && !painel.starts_with("bloqueio") && !painel.starts_with("missioncontrol") {
+    if (!launchpad || lp_painel) && !painel.starts_with("boot") && painel != "espacos" && painel != "tempo" && !painel.starts_with("bloqueio") && !painel.starts_with("missioncontrol") {
         menubar::foto(w);
     }
     // a Ilha Dinâmica fica acima da barra: --painel=ilha[:notch|ilha|aviso[:parada|musica|aberta|timer|volume|aviso|ola|sistema]]

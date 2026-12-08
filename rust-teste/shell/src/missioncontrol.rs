@@ -1718,7 +1718,7 @@ fn formats() {
         let _ = tt.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         // títulos longos são cortados (uma linha só)
         let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
-        let _ = tt.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        let _ = comum::cjk::quebrar(&tt, DWRITE_WORD_WRAPPING_NO_WRAP);
         let _ = tt.SetTrimming(&trim, None);
     }
     st.tf_desk = Some(td);

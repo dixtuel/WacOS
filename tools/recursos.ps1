@@ -25,6 +25,7 @@ $itens = @(
     'WacOSClock|Clock|Clock.png',
     'WacOSWeather|Weather|Weather.png',
     'WacOSMaps|Maps|Maps.png',
+    'WacOSAppStore|App Store|App Store.png',
     'WacOSSafari|Safari|Safari.png',
     'WacOSMusic|Music|Music.png',
     'WacOSQuickTime|QuickTime Player|QuickTime Player.png',

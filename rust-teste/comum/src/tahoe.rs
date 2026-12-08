@@ -465,16 +465,17 @@ pub unsafe fn capsule(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, r: Rect
     }
     br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.075) } else { col(1.0, 1.0, 1.0, 0.94) });
     dc.FillRoundedRectangle(&rr(r, radius, radius), br);
+    let fio = crate::vidro::contorno(); // vidro_contorno (GitHub #3): a força dos contornos
     let st = if dark {
-        [(0.0, col(1.0, 1.0, 1.0, 0.20)), (0.5, col(1.0, 1.0, 1.0, 0.05)), (1.0, col(1.0, 1.0, 1.0, 0.10))]
+        [(0.0, col(1.0, 1.0, 1.0, 0.20 * fio)), (0.5, col(1.0, 1.0, 1.0, 0.05 * fio)), (1.0, col(1.0, 1.0, 1.0, 0.10 * fio))]
     } else {
-        [(0.0, col(0.0, 0.0, 0.0, 0.05)), (0.5, col(0.0, 0.0, 0.0, 0.07)), (1.0, col(0.0, 0.0, 0.0, 0.12))]
+        [(0.0, col(0.0, 0.0, 0.0, 0.05 * fio)), (0.5, col(0.0, 0.0, 0.0, 0.07 * fio)), (1.0, col(0.0, 0.0, 0.0, 0.12 * fio))]
     };
     if let Some(lg) = gradient(dc, &st, (0.0, r.top), (0.0, r.bottom)) {
         dc.DrawRoundedRectangle(&rr(rf(r.left + 0.25, r.top + 0.25, r.right - 0.25, r.bottom - 0.25), radius, radius), &lg, 0.6, None);
     }
     if !dark {
-        br.SetColor(&col(1.0, 1.0, 1.0, 0.9));
+        br.SetColor(&col(1.0, 1.0, 1.0, (0.9 * fio).min(1.0)));
         dc.DrawRoundedRectangle(&rr(rf(r.left + 1.0, r.top + 1.0, r.right - 1.0, r.bottom - 1.0), radius - 1.0, radius - 1.0), br, 0.6, None);
     }
 }
@@ -485,17 +486,19 @@ pub unsafe fn panel(dc: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, r: RectF,
     let inner = squircle::squircle(&f, grow(r, -0.5), radius - 0.5);
     let outer = squircle::squircle(&f, grow(r, 0.5), radius + 0.5);
     let a = |d: f32, l: f32| if dark { d } else { l };
+    let fio = crate::vidro::contorno(); // vidro_contorno (GitHub #3)
+    let b = |d: f32, l: f32| (a(d, l) * fio).min(1.0);
     br.SetColor(&col(1.0, 1.0, 1.0, a(0.03, 0.10))); // reflexo suave
     if let Some(b) = &body {
         dc.FillGeometry(b, br, None);
     }
     if let Some(i) = &inner {
-        let st = [(0.0, col(1.0, 1.0, 1.0, a(0.34, 0.95))), (0.25, col(1.0, 1.0, 1.0, a(0.08, 0.45))), (0.75, col(1.0, 1.0, 1.0, a(0.05, 0.35))), (1.0, col(1.0, 1.0, 1.0, a(0.22, 0.80)))];
+        let st = [(0.0, col(1.0, 1.0, 1.0, b(0.34, 0.95))), (0.25, col(1.0, 1.0, 1.0, b(0.08, 0.45))), (0.75, col(1.0, 1.0, 1.0, b(0.05, 0.35))), (1.0, col(1.0, 1.0, 1.0, b(0.22, 0.80)))];
         if let Some(lg) = gradient(dc, &st, (r.left, r.top), (r.right, r.bottom)) {
             dc.DrawGeometry(i, &lg, 1.0, None);
         }
     }
-    br.SetColor(&col(0.0, 0.0, 0.0, a(0.40, 0.08))); // borda escura fina por fora: 1 px inteiro
+    br.SetColor(&col(0.0, 0.0, 0.0, b(0.40, 0.08))); // borda escura fina por fora: 1 px inteiro
     if let Some(o) = &outer {
         dc.DrawGeometry(o, br, 1.0, None);
     }

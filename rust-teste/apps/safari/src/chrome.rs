@@ -65,19 +65,22 @@ pub fn perfis() -> Vec<PerfilChrome> {
 }
 
 // ---------------------------------------------------------------- favoritos
-fn juntar_nos(n: &Value, out: &mut Vec<Link>) {
+fn juntar_nos(n: &Value, out: &mut Vec<Link>, pasta: &str, nivel: u32) {
     match n.get("type").and_then(|x| x.as_str()) {
         Some("url") => {
             let url = n.get("url").and_then(|x| x.as_str()).unwrap_or("");
             if url.starts_with("http") {
                 let titulo = n.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                out.push(Link { titulo: if titulo.is_empty() { dados::dominio(url) } else { titulo }, url: url.to_string(), quando: 0 });
+                out.push(Link { titulo: if titulo.is_empty() { dados::dominio(url) } else { titulo }, url: url.to_string(), quando: 0, pasta: pasta.to_string(), ..Default::default() });
             }
         }
         _ => {
+            // pastas de 1 nível (as de dentro ficam com o nome da de cima, como o Safari mostra)
+            let nome = n.get("name").and_then(|x| x.as_str()).unwrap_or("");
+            let p = if nivel == 1 && pasta.is_empty() { nome.to_string() } else { pasta.to_string() };
             if let Some(f) = n.get("children").and_then(|x| x.as_array()) {
                 for c in f {
-                    juntar_nos(c, out);
+                    juntar_nos(c, out, &p, nivel + 1);
                 }
             }
         }
@@ -90,7 +93,9 @@ pub fn favoritos(p: &PerfilChrome) -> Vec<Link> {
     let mut v = Vec::new();
     for raiz_ in ["bookmark_bar", "other", "synced"] {
         if let Some(n) = js.pointer(&format!("/roots/{raiz_}")) {
-            juntar_nos(n, &mut v);
+            // a barra vira a raiz dos Favoritos; "Outros" e "Celular" viram pastas com o nome que o Chrome dá
+            let pasta = if raiz_ == "bookmark_bar" { String::new() } else { n.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string() };
+            juntar_nos(n, &mut v, &pasta, if raiz_ == "bookmark_bar" { 0 } else { 2 });
         }
     }
     v
@@ -120,7 +125,7 @@ pub fn historico(p: &PerfilChrome, desde: i64) -> Vec<Link> {
             if let Ok(linhas) = st.query_map([lim], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?, row.get::<_, i64>(2)?))) {
                 for (url, titulo, t) in linhas.flatten() {
                     if url.starts_with("http") {
-                        v.push(Link { titulo: titulo.unwrap_or_default(), url, quando: de_chrome(t) });
+                        v.push(Link { titulo: titulo.unwrap_or_default(), url, quando: de_chrome(t), ..Default::default() });
                     }
                 }
             }

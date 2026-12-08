@@ -6,7 +6,9 @@
 //!     instante depois: uma thread olha de novo por meio segundo.
 //!  2. Numa thread: a aba Geral mostra o nome e o "Local:" (a pasta). Com os dois, e o item existindo no disco, o
 //!     Finder abre o Obter Informações dele (--info-arquivo, só essa janela) no lugar da folha, que fecha.
-//!  3. Sem caminho (vários itens, unidade, impressora, rede...): a folha do Windows volta para onde estava.
+//!  3. Unidade ("Drive C:" ao lado da pizza): o Obter Informações do volume. Atalho: a folha abre na aba Atalho, então
+//!     a aba Geral é pedida (PSM_SETCURSEL) antes de ler. Sem caminho (vários itens, impressora, rede...): a folha do
+//!     Windows volta para onde estava.
 //! Porte de e1d28e4 (branch nativo, testado na VM). Nada disto roda na thread da interface.
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -83,6 +85,15 @@ struct Lido {
     local: String,
     nome: String,
     tipo: String,
+    /// folha de uma unidade: a letra do "Drive C:" / "Unidade C:" ao lado do gráfico de pizza
+    unidade: Option<char>,
+}
+/// "Drive C:", "Unidade C:", "Laufwerk C:"… (o rótulo da pizza da folha de uma unidade): a letra, sem depender do idioma
+pub fn letra_de_unidade(t: &str) -> Option<char> {
+    let t = t.trim();
+    let c: Vec<char> = t.chars().collect();
+    let n = c.len();
+    (n >= 4 && n <= 24 && c[n - 1] == ':' && c[n - 2].is_ascii_alphabetic() && c[n - 3] == ' ').then(|| c[n - 2].to_ascii_uppercase())
 }
 fn ler(h: HWND) -> Lido {
     let mut todas: Vec<(isize, RECT)> = Vec::new();
@@ -99,7 +110,11 @@ fn ler(h: HWND) -> Lido {
             match t.trim_start_matches('&') {
                 "Location:" | "Local:" => b.local = valor_ao_lado(&todas, r),
                 "Type of file:" | "Tipo de arquivo:" => b.tipo = valor_ao_lado(&todas, r),
-                _ => {}
+                outro => {
+                    if b.unidade.is_none() {
+                        b.unidade = letra_de_unidade(outro);
+                    }
+                }
             }
         }
         // o nome: o campo de texto mais alto da aba Geral (o nome do arquivo, editável)
@@ -112,6 +127,9 @@ fn ler(h: HWND) -> Lido {
 }
 /// o caminho do item da folha: pasta + nome; com a extensão escondida, a do tipo ("Application (.exe)")
 pub fn caminho_de(local: &str, nome: &str, tipo: &str, existe: impl Fn(&str) -> bool) -> Option<String> {
+    if nome.is_empty() && local.len() == 3 && local.ends_with(":\\") && existe(local) {
+        return Some(local[..2].to_string()); // a unidade ("C:"), como o Finder a reconhece
+    }
     if local.is_empty() || nome.is_empty() {
         return None;
     }
@@ -138,15 +156,27 @@ fn trocar(h: isize, onde: RECT) {
     let hw = HWND(h as *mut _);
     // as páginas da folha nascem e se preenchem logo depois dela: tenta por até 1 s
     let mut b = Lido::default();
-    for _ in 0..10 {
+    for i in 0..12 {
         if !unsafe { IsWindow(hw).as_bool() } {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(100));
         b = ler(hw);
-        if !b.local.is_empty() && !b.nome.is_empty() {
+        if (!b.local.is_empty() && !b.nome.is_empty()) || b.unidade.is_some() {
             break;
         }
+        if i == 3 {
+            // a folha de um atalho abre na aba Atalho, sem o "Local:": pede a primeira aba (Geral), que só nasce quando
+            // é mostrada (PSM_SETCURSEL, índice 0; passa entre processos por ser só números)
+            unsafe {
+                let _ = PostMessageW(hw, WM_USER + 101, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    if let Some(l) = b.unidade.filter(|_| b.local.is_empty()) {
+        // uma unidade: o Obter Informações do volume
+        b.local = format!("{l}:\\");
+        b.nome.clear();
     }
     let existe = |p: &str| std::path::Path::new(p).exists();
     let Some(caminho) = caminho_de(&b.local, &b.nome, &b.tipo, existe) else {
@@ -212,6 +242,15 @@ pub fn olhar(h: HWND) {
 mod testes {
     use super::*;
 
+    #[test]
+    fn unidades() {
+        assert_eq!(letra_de_unidade("Drive C:"), Some('C'));
+        assert_eq!(letra_de_unidade("Unidade d:"), Some('D'));
+        assert_eq!(letra_de_unidade("Location:"), None);
+        assert_eq!(letra_de_unidade("C:"), None);
+        let existe = |p: &str| p == "C:\\";
+        assert_eq!(caminho_de("C:\\", "", "", existe), Some("C:".into()));
+    }
     #[test]
     fn titulos() {
         assert!(titulo_de_propriedades("notas.txt Properties"));

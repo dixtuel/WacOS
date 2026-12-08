@@ -270,6 +270,13 @@ fn restore_nap(pid: u32, n: &mut Nap, why: &str) -> bool {
         false
     }
 }
+fn retry_pending_restores(st: &mut S, why: &str) {
+    for (pid, n) in st.procs.iter_mut() {
+        if n.napped && n.wake_pending {
+            let _ = restore_nap(*pid, n, why);
+        }
+    }
+}
 fn wake_nap(pid: u32, n: &mut Nap, why: &str) {
     n.hidden_since = 0;
     if !n.napped {
@@ -553,6 +560,13 @@ fn nap_tick(now: u32) {
     let pids: Vec<u32> = st.procs.keys().copied().collect();
     for pid in pids {
         let n = st.procs.get_mut(&pid).unwrap();
+        if n.napped && n.wake_pending {
+            if !restore_nap(pid, n, "reintento") {
+                continue;
+            }
+            n.hidden_since = 0;
+            continue;
+        }
         let sound = audio.contains(&pid) || sound_exe.contains(&n.exe);
         let awake = !audio_ready || visible.contains(&pid) || pid == fg_pid || shown_exe.contains(&n.exe) || sound || n.exe.is_empty() || excluded(&n.exe);
         if awake {
@@ -715,6 +729,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
 }
 pub fn start() {
     let st = s();
+    retry_pending_restores(st, "reinício");
     start_nap_workers(st);
     unsafe {
         st.started_at = GetTickCount();
@@ -737,19 +752,20 @@ pub fn stop() {
             st.ev = HWINEVENTHOOK::default();
         }
     }
-    let mut n = 0;
+    let mut restored = 0;
     for (pid, p) in st.procs.iter_mut() {
         if p.napped && restore_nap(*pid, p, "saída") {
-            n += 1;
+            restored += 1;
         }
     }
-    st.procs.clear();
+    let pending = st.procs.values().filter(|p| p.napped).count();
+    st.procs.retain(|_, p| p.napped);
     st.window_scan = None;
     st.audio.clear();
     st.audio_ready = false;
     st.exe_cache.clear();
-    if n > 0 {
-        log!("memoria: {n} apps acordados ao sair");
+    if restored > 0 || pending > 0 {
+        log!("memoria: {restored} apps acordados ao sair; {pending} pendentes para reintento");
     }
 }
 pub fn level() -> i32 {

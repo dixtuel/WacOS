@@ -60,6 +60,7 @@ pub fn load_tag_items() {
             e.path = root;
             s().all.push(e);
         }
+        aparelhos_portateis();
         return;
     }
     for p in tags::tagged(tv as usize) {
@@ -67,6 +68,36 @@ pub fn load_tag_items() {
             s().all.push(e);
         }
     }
+}
+/// Discord (Kappo, "Finder won't show my mobile drive"): celulares e câmeras por USB (MTP) não têm letra de unidade e
+/// não apareciam em Este Computador. Entram com o caminho do Shell ("::{20D04FE0…}\\?\usb#…"); abrir um deles leva
+/// ao Explorador (o Shell deixa no Explorador as pastas que não são de disco).
+fn aparelhos_portateis() {
+    use comum::windows::Win32::System::SystemServices::{SFGAO_FILESYSTEM, SFGAO_FOLDER};
+    unsafe {
+        let Ok(pc_) = SHCreateItemFromParsingName::<_, _, IShellItem>(w!("shell:MyComputerFolder"), None) else { return };
+        let Ok(en) = pc_.BindToHandler::<_, IEnumShellItems>(None, &BHID_EnumItems) else { return };
+        let mut it = [None];
+        while en.Next(&mut it, None).is_ok() {
+            let Some(item) = it[0].take() else { break };
+            let Ok(at) = item.GetAttributes(SFGAO_FILESYSTEM | SFGAO_FOLDER) else { continue };
+            if at.0 & SFGAO_FILESYSTEM.0 != 0 || at.0 & SFGAO_FOLDER.0 == 0 {
+                continue; // disco com letra (já listado) ou não é pasta
+            }
+            let (Ok(nome), Ok(parse)) = (item.GetDisplayName(SIGDN_NORMALDISPLAY), item.GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING)) else { continue };
+            let (n, p) = (String::from_utf16_lossy(nome.as_wide()), String::from_utf16_lossy(parse.as_wide()));
+            CoTaskMemFree(Some(nome.0 as *const c_void));
+            CoTaskMemFree(Some(parse.0 as *const c_void));
+            // só aparelhos (\\?\usb#…, \\?\swd#wpdbusenum…); fora as pastas fixas do Este Computador
+            if !p.contains("\\\\?\\") {
+                continue;
+            }
+            s().all.push(Entry { name: n.clone(), label: n, path: p, ..Default::default() });
+        }
+    }
+}
+pub fn aparelho(path: &str) -> bool {
+    path.starts_with("::{")
 }
 pub fn refresh_tag_view() {
     let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
@@ -223,7 +254,25 @@ pub fn column_left() {
 /// Conteúdo da pasta mostrada à direita da coluna ativa (lido uma vez e guardado).
 pub fn child_items(path: &str) -> Vec<Entry> {
     if !same_path(path, &s().child_path) {
-        s().child_items = read_entries(path);
+        // na mesma ordem que ela terá ao entrar (GitHub #11): o agrupamento da pasta (o da Downloads ou o das
+        // outras) e a ordem escolhida
+        let gb = if crate::leopard_theme() {
+            GroupBy::None
+        } else {
+            let dl = known_folder(&FOLDERID_Downloads);
+            if !dl.is_empty() && same_path(path, &dl) {
+                if s().group_dl < 0 {
+                    GroupBy::Added
+                } else {
+                    crate::pasta::group_from(s().group_dl)
+                }
+            } else if s().in_downloads {
+                s().group_main
+            } else {
+                s().group_by
+            }
+        };
+        s().child_items = crate::base::sort_entries(read_entries(path), gb);
         s().child_path = path.into();
     }
     s().child_items.clone()
@@ -233,6 +282,15 @@ pub fn open(i: i32) {
         return;
     }
     let e = s().items[i as usize].clone();
+    if aparelho(&e.path) {
+        if !crate::modo_foto() {
+            let a = wz(&format!("\"{}\"", e.path));
+            unsafe {
+                ShellExecuteW(s().hwnd, PCWSTR::null(), w!("explorer.exe"), pc(&a), PCWSTR::null(), SW_SHOWNORMAL);
+            }
+        }
+        return;
+    }
     if s().pick.on && !e.dir {
         crate::escolher::picker_accept(i);
         return;

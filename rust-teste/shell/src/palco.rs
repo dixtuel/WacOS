@@ -917,8 +917,34 @@ fn atualiza() {
     pinta();
 }
 /// settleForeground
+/// GitHub #16: jogo (o detectado pelo jogo.rs) ou janela sem barra cobrindo o monitor inteiro na frente. Aí o
+/// Organizador não mexe em nada: não estaciona as outras janelas nem traz a faixa pela borda esquerda (num jogo o
+/// ponteiro encosta nela o tempo todo)
+fn tela_cheia_na_frente() -> bool {
+    if crate::jogo::na_frente() {
+        return true;
+    }
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() || mesa::is_desk_window(fg) || apps::is_shell_window(fg) {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        let mut r = RECT::default();
+        let _ = GetWindowRect(fg, &mut r);
+        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom && GetWindowLongW(fg, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0
+    }
+}
 fn assenta_frente() {
     let st = s();
+    if tela_cheia_na_frente() {
+        st.fg_pendente = HWND::default();
+        return;
+    }
     let mut h = st.fg_pendente;
     let fg = unsafe { GetForegroundWindow() };
     if !h.0.is_null() && !fg.0.is_null() && fg != h {
@@ -1231,7 +1257,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     let _ = GetWindowRect(h, &mut sr);
                     let edge = c.x <= wa.left + 1 && c.y >= wa.top && c.y < wa.bottom && GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0;
                     let dentro = c.x >= sr.left && c.x < sr.right && c.y >= sr.top && c.y < sr.bottom;
-                    if !st.raised && edge && !st.tiles.is_empty() {
+                    if !st.raised && edge && !st.tiles.is_empty() && !tela_cheia_na_frente() {
                         st.raised = true;
                         // a faixa desliza para dentro (antes ela só pulava para a frente)
                         st.sobe_t0 = anim::now();

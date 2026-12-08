@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-67",
-  "name": "build-67",
-  "published_at": "2026-12-04T09:10:00Z",
+  "tag_name": "build-68",
+  "name": "build-68",
+  "published_at": "2026-12-07T23:10:01Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "ff19574438fcea5f7cd3a91b595229af22839e23",
-  "body": "- Finder: renaming a file onto an existing name no longer replaces the other file; you get the Mac alert.\n- Photoshop \"Save a Copy\" as PDF (and Save As with another type) keeps the chosen type.\n- Control Center opens on the monitor you clicked.\n- Widgets stay on the desktop, never on top of apps.\n- Spotlight (Tahoe): the four circles no longer vanish on a white background.\n- Dynamic Island: the big Island no longer flickers open and closed.\n- Changing the volume from AirPods no longer shows the Windows volume popup.\n- Chrome: closing the profile picker no longer breaks the tabs in other Chrome windows.\n- Wallpaper Engine: a brief gap no longer brings back the static wallpaper.\n- Cancel in dialogs works again in Adobe apps (no more beeping).\n\nNew (all off by default, in System Settings)\n- Finder remembers the view of each folder.\n- Dock: change the Downloads folder icon.\n- Editor for the apps that keep Windows buttons.\n- Window buttons on the right, in Windows order.\n- Dynamic Island: distance from the top, and show it with the menu bar hidden.\n- Mac brightness HUD, weather in the menu bar, Digital Clock widget.\n- Wallpaper per monitor.\n- Smoother Stage Manager.\n- Launchpad folders and Pin to Start.\n- Three-finger swipe on the touchpad switches apps.\n\nUpdates now come from GitLab. build-66 and older still look at GitHub, so download this one by hand once.",
+  "commit": "d276d29b289f79d6be14796191476b967d43b279",
+  "body": "- RAM no longer grows over time; smoother Dock and lighter animations.\n- Weather in the menu bar with a macOS-style panel.\n- System Settings now covers most of Windows Settings.\n- New apps: Archive Utility, Maps and App Store. Arabic and an installer in your language.\n- Win key and Win+Shift+S work with Notification Center, Control Center or the Weather panel open.\n- Dynamic Island no longer blocks clicks at the top of the screen.\n- Finder: Recents works, Compress no longer fails, Mac alert for name conflicts.\n- Dozens of fixes for the experimental Mac title bar (Chrome, Discord, WhatsApp, Office).\n\nAlso: Mac-style Windows dialogs (optional), clipboard history (Win+V), Alt+` window cycling, Dock and desktop options, sleep and mute light fixed, Steam opens from the Dock, no more Visual C++ Redistributable needed. Archive Utility is now optional (Settings > General > Default Apps). Thanks to all the contributors!",
   "assets": [
     {
-      "name": "WacOS-build-67.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-67.zip",
-      "digest": "sha256:debe85f48db809eaf93ae180e251699262a856ecc9ac49dda41976708137bd3b",
-      "size": 194288948
+      "name": "WacOS-build-68.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-68.zip",
+      "digest": "sha256:b73af2a5d4ceef9f097b983f7c3f7187ce2a9af2dcc903ebdf4915aebf8b0328",
+      "size": 203658407
     }
   ]
 }

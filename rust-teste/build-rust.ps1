@@ -72,7 +72,11 @@ $d64 = Join-Path $tgt $sdll
 $t32 = Join-Path $tgt "i686-pc-windows-msvc\$sdll"
 $bin = Join-Path $dist 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
-Get-ChildItem $t64 -Filter 'WacOS*.exe' | Where-Object { -not ($Unica -and $_.Name -eq 'WacOSTroca.exe') } | Copy-Item -Destination $bin -Force  # na única não há outra edição para trocar
+# fora da release (-Unica): o WacOSTroca (não há outra edição para trocar) e os apps que ainda não estão prontos.
+# O Safari (07/12/2026, decisão do usuário) fica fora até ficar pronto; para voltar, tire-o de $foraDaRelease.
+$foraDaRelease = @('WacOSTroca.exe', 'WacOSSafari.exe')
+Get-ChildItem $t64 -Filter 'WacOS*.exe' | Where-Object { -not ($Unica -and $foraDaRelease -contains $_.Name) } | Copy-Item -Destination $bin -Force
+if ($Unica) { foreach ($n in $foraDaRelease) { Remove-Item (Join-Path $bin $n) -Force -ErrorAction SilentlyContinue } }
 Copy-Item (Join-Path $d64 'WacOSWindow.dll') $bin -Force
 Copy-Item (Join-Path $d64 'DialogoMac.dll') $bin -Force
 Copy-Item (Join-Path $t32 'WacOSWindow.dll') (Join-Path $bin 'WacOSWindow32.dll') -Force

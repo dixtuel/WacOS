@@ -26,9 +26,31 @@
   body.mw-dark { --w-fg: #f5f5f7; --w-fg2: rgba(235,235,245,.6); --w-glass: rgba(44,44,48,.66); --w-line: rgba(255,255,255,.10);
           --w-field: rgba(118,118,128,.24); --w-hover: rgba(255,255,255,.06); --w-sel: rgba(255,255,255,.10);
           --w-shadow: 0 0 0 .5px rgba(255,255,255,.14), 0 10px 32px rgba(0,0,0,.45); }
+  /* liquid glass (macOS 26/27): vidro bem transparente, borda de luz em cima e um fio claro em volta */
+  :root { --w-liq-cor: rgba(255,255,255,.42); --w-liq-brilho: linear-gradient(180deg, rgba(255,255,255,.55), rgba(255,255,255,.08) 55%, rgba(255,255,255,.18));
+          --w-liq-sombra: inset 0 1px .5px rgba(255,255,255,.9), inset 0 -.5px .5px rgba(255,255,255,.45), 0 0 0 .5px rgba(0,0,0,.08), 0 8px 22px rgba(0,0,0,.14);
+          --w-grupo: rgba(255,255,255,.5); --w-grupo-linha: rgba(0,0,0,.08); }
+  @media (prefers-color-scheme: dark) {
+    :root { --w-liq-cor: rgba(60,62,70,.34); --w-liq-brilho: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.02) 55%, rgba(255,255,255,.07));
+            --w-liq-sombra: inset 0 1px .5px rgba(255,255,255,.32), inset 0 -.5px .5px rgba(255,255,255,.12), 0 0 0 .5px rgba(255,255,255,.12), 0 8px 24px rgba(0,0,0,.35);
+            --w-grupo: rgba(0,0,0,.30); --w-grupo-linha: rgba(255,255,255,.08); }
+  }
+  body.mw-dark { --w-liq-cor: rgba(60,62,70,.34); --w-liq-brilho: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.02) 55%, rgba(255,255,255,.07));
+          --w-liq-sombra: inset 0 1px .5px rgba(255,255,255,.32), inset 0 -.5px .5px rgba(255,255,255,.12), 0 0 0 .5px rgba(255,255,255,.12), 0 8px 24px rgba(0,0,0,.35);
+          --w-grupo: rgba(0,0,0,.30); --w-grupo-linha: rgba(255,255,255,.08); }
+  .wacos-liquido, .mw-controls-container, .mw-zoom-controls, .mw-compass {
+    background-color: var(--w-liq-cor) !important; background-image: var(--w-liq-brilho) !important;
+    backdrop-filter: blur(14px) saturate(190%) brightness(1.04) !important; -webkit-backdrop-filter: blur(14px) saturate(190%) brightness(1.04) !important;
+    box-shadow: var(--w-liq-sombra) !important; }
+  /* os botões do mapa viram cápsulas de vidro (tipo + localização, zoom) e a bússola, um círculo */
+  .mw-controls-container, .mw-zoom-controls { border-radius: 18px !important; overflow: hidden !important; }
+  .mw-controls-container > button, .mw-zoom-controls > button { background: transparent !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important; color: var(--w-fg) !important; }
+  .mw-controls-container > button .sc-symbol, .mw-zoom-controls > button .sc-symbol { background-color: var(--w-fg) !important; }
+  .mw-compass { border-radius: 50% !important; }
   html.wacos-golden { --w-gap: 0px; --w-card-gap: 8px; }
-  html.wacos-golden #wacos-side .w-topo { height: 42px; }
-  html.wacos-plano #wacos-side .w-topo { height: 44px; }
+  /* o botão da lateral na linha dos semáforos (centro a 26 pt do topo da janela) */
+  html.wacos-golden #wacos-side .w-topo { height: 46px; padding-top: 8px; }
+  html.wacos-plano #wacos-side .w-topo { height: 44px; padding-top: 8px; }
   html.wacos-golden #wacos-side { border-radius: 0; box-shadow: .5px 0 0 var(--w-line); }
 
   /* o que saiu da página: a coluna de ícones, o botão dela, os links legais (vão para o rodapé da lateral) */
@@ -67,12 +89,14 @@
   html.wacos-sem-lateral #wacos-side { transform: translateX(calc(-100% - 20px)); opacity: 0; pointer-events: none; }
   /* topo da lateral: os semáforos (centro a 26 pt) à esquerda e o botão da lateral à direita; a busca começa em 48 pt
      no Tahoe (lateral solta, macOS 26) e em 42 pt no Golden Gate (lateral colada, macOS 27) */
-  #wacos-side .w-topo { height: 38px; flex: none; display: flex; align-items: center; justify-content: flex-end; padding: 0 9px; -webkit-app-region: drag; app-region: drag; }
+  #wacos-side .w-topo { height: 38px; flex: none; display: flex; align-items: flex-start; justify-content: flex-end; padding: 2px 9px 0; -webkit-app-region: drag; app-region: drag; }
   .w-botao { -webkit-app-region: no-drag; app-region: no-drag; width: 30px; height: 28px; border: 0; border-radius: 7px; background: transparent; color: var(--w-fg2);
     display: grid; place-items: center; cursor: default; padding: 0; }
   .w-botao:hover { background: var(--w-hover); color: var(--w-fg); }
   .w-botao .wacos-sym { width: 18px; height: 18px; }
-  html.wacos-golden .w-botao.w-redondo { width: 36px; height: 36px; border-radius: 18px; background: var(--w-glass); box-shadow: var(--w-shadow); color: var(--w-fg); }
+  html.wacos-golden .w-botao.w-redondo { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg);
+    background-color: var(--w-liq-cor); background-image: var(--w-liq-brilho); box-shadow: var(--w-liq-sombra);
+    backdrop-filter: blur(14px) saturate(190%); -webkit-backdrop-filter: blur(14px) saturate(190%); }
 
   .w-busca { margin: 0 12px 10px; height: 34px; flex: none; border-radius: 17px; background: var(--w-field); display: flex; align-items: center; gap: 6px; padding: 0 10px; }
   .w-busca .wacos-sym { width: 14px; height: 14px; color: var(--w-fg2); }
@@ -145,9 +169,42 @@
 
   /* a conta, no alto da coluna de botões (macOS 26/27) */
   #wacos-conta { position: fixed; z-index: 20; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 18px; border: 0; padding: 0;
-    display: grid; place-items: center; color: var(--w-fg2); cursor: default; }
+    display: grid; place-items: center; color: var(--w-fg2); cursor: default; overflow: hidden; }
   #wacos-conta .wacos-sym { width: 17px; height: 17px; }
+  #wacos-conta img { width: 30px; height: 30px; border-radius: 15px; object-fit: cover; display: block; }
   #wacos-conta:hover { color: var(--w-fg); }
+
+  #wacos-perfil { position: fixed; z-index: 1002; top: 10px; right: 54px; width: 256px; border-radius: 26px; padding: 22px 14px 14px;
+    display: none; flex-direction: column; align-items: center; transform-origin: top right; }
+  #wacos-perfil.w-aberto { display: flex; animation: w-abre .18s cubic-bezier(.3,.7,.2,1); }
+  @keyframes w-abre { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }
+  #wacos-perfil .w-foto { width: 84px; height: 84px; border-radius: 42px; object-fit: cover; display: block; box-shadow: 0 0 0 .5px rgba(0,0,0,.2); }
+  #wacos-perfil .w-semfoto { width: 84px; height: 84px; border-radius: 42px; background: linear-gradient(180deg, #a9aab0, #85868c); color: #fff; display: grid; place-items: center; }
+  #wacos-perfil .w-semfoto .wacos-sym { width: 44px; height: 44px; }
+  #wacos-perfil .w-nome { margin-top: 12px; font-size: 19px; font-weight: 700; text-align: center; }
+  #wacos-perfil .w-mail { margin-top: 2px; font-size: 11px; color: var(--w-fg2); text-align: center; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+  .w-grupo { width: 100%; margin-top: 20px; border-radius: 16px; background: var(--w-grupo); overflow: hidden; }
+  .w-linha { display: flex; align-items: center; gap: 10px; height: 44px; padding: 0 12px; cursor: default; position: relative; }
+  .w-linha + .w-linha::before { content: ''; position: absolute; top: 0; left: 48px; right: 0; height: .5px; background: var(--w-grupo-linha); }
+  .w-linha:hover { background: var(--w-hover); }
+  .w-linha .w-ic2 { width: 26px; height: 26px; border-radius: 13px; display: grid; place-items: center; color: #fff; flex: none; }
+  .w-linha .w-ic2 .wacos-sym, .w-linha .w-ic2 svg { width: 14px; height: 14px; }
+  .w-linha .w-txt { flex: 1; font-size: 13px; font-weight: 500; }
+  .w-linha .w-seta { width: 9px; height: 13px; color: var(--w-fg2); }
+
+  /* Ajustes (cartão) */
+  .w-campo { margin: 4px 8px 14px; }
+  .w-campo .w-rot { font-size: 11px; font-weight: 600; color: var(--w-fg2); margin: 0 4px 6px; }
+  .w-seg { display: flex; padding: 2px; border-radius: 9px; background: var(--w-field); }
+  .w-seg div { flex: 1; text-align: center; padding: 5px 0; border-radius: 7px; cursor: default; font-size: 12px; }
+  .w-seg div.w-on { background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18); font-weight: 600; }
+  @media (prefers-color-scheme: dark) { .w-seg div.w-on { background: rgba(255,255,255,.22); } }
+  body.mw-dark .w-seg div.w-on { background: rgba(255,255,255,.22); }
+  .w-chave { display: flex; align-items: center; justify-content: space-between; padding: 8px 4px; }
+  .w-sw { width: 38px; height: 22px; border-radius: 11px; background: var(--w-field); position: relative; transition: background .15s; cursor: default; }
+  .w-sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 9px; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.3); transition: transform .15s; }
+  .w-sw.w-on { background: #34c759; }
+  .w-sw.w-on::after { transform: translateX(16px); }
 
   #wacos-menu { position: fixed; z-index: 1001; min-width: 150px; padding: 5px; border-radius: 10px; display: none; }
   #wacos-menu.w-aberto { display: block; }
@@ -157,13 +214,31 @@
 
   // ------------------------------------------------------------------ dados (localStorage do perfil do app)
   const CH = 'wacos-mapas';
-  const ler = () => { try { return Object.assign({ recentes: [], fixados: [], salvos: [], lateral: true }, JSON.parse(localStorage.getItem(CH) || '{}')); } catch (e) { return { recentes: [], fixados: [], salvos: [], lateral: true }; } };
-  const gravar = (d) => { try { localStorage.setItem(CH, JSON.stringify(d)); } catch (e) {} };
+  // modo foto (--foto): Recentes de exemplo (lugares famosos), nunca os da pessoa, e nada é gravado
+  const EXEMPLO = { recentes: [
+    { n: 'Apple Park', u: '/search?query=Apple%20Park', c: '#8e8e93' },
+    { n: 'Golden Gate Bridge', u: '/search?query=Golden%20Gate%20Bridge', c: '#ff3b30' },
+    { n: 'Ferry Building', u: '/search?query=Ferry%20Building%20San%20Francisco', c: '#ff9500' },
+    { n: 'Golden Gate Park', u: '/search?query=Golden%20Gate%20Park', c: '#34c759' },
+  ], fixados: [], salvos: [], lateral: true };
+  const ler = () => {
+    if (C.exemplo) return JSON.parse(JSON.stringify(EXEMPLO));
+    let d;
+    try { d = Object.assign({ recentes: [], fixados: [], salvos: [], lateral: true }, JSON.parse(localStorage.getItem(CH) || '{}')); } catch (e) { d = { recentes: [], fixados: [], salvos: [], lateral: true }; }
+    // versões antigas gravavam o título da página inicial ("Apple Maps: Directions...") como lugar
+    for (const k of ['recentes', 'fixados', 'salvos']) d[k] = d[k].filter((v) => v && v.n && !/^apple maps\b/i.test(v.n));
+    for (const k of ['recentes', 'fixados', 'salvos']) for (const v of d[k]) v.n = semSufixo(v.n);
+    return d;
+  };
+  const gravar = (d) => { if (C.exemplo) return; try { localStorage.setItem(CH, JSON.stringify(d)); } catch (e) {} };
+  // "New York, NY, United States - Map & Directions": o sufixo do título do site não é do nome
+  const semSufixo = (t) => String(t).replace(/\s*[-–]\s*Map & Directions\s*$/i, '').trim();
   const lugarAtual = () => {
     if (!/^\/place/.test(location.pathname)) return null;
-    const n = (new URLSearchParams(location.search).get('name') || (document.title || '').replace(/\s*[-–|]\s*Apple Maps\s*$/i, '').replace(/\s+in\s+[^,]+,.*$/, '')).trim();
+    let n = (new URLSearchParams(location.search).get('name') || (document.title || '').replace(/\s*[-–|]\s*Apple Maps\s*$/i, '').replace(/\s+in\s+[^,]+,.*$/, '')).trim();
     // logo depois do clique a página do lugar ainda tem o título da anterior ("Search", "Guides")
-    if (!n || /^(apple maps|search|guides|directions|maps)$/i.test(n)) return null;
+    n = semSufixo(n);
+    if (!n || /^apple maps\b/i.test(n) || /^(search|guides|directions|maps)$/i.test(n)) return null;
     return { n, u: location.pathname + location.search };
   };
 
@@ -175,7 +250,7 @@
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const q = (s) => document.querySelector(s);
   const espera = (ms) => new Promise((r) => setTimeout(r, ms));
-  let lado, busca, rolagem, cartao, acoes, tempo, menu;
+  let lado, busca, rolagem, cartao, acoes, tempo, menu, perfil;
 
   // bolinha do lugar: o ícone da categoria da Apple (guardado como data:) ou a cor da categoria do mapa
   const bola = (p, cor, glifo) => p && p.ic
@@ -297,18 +372,53 @@
     return true;
   };
 
-  // menu da conta: o que no Mac fica no botão da conta e faz sentido sem conta Apple
-  const abrirConta = (b) => {
-    menu.innerHTML = '';
-    const op = (txt, fn) => { const d = el('div', '', esc(txt)); d.onclick = () => { menu.classList.remove('w-aberto'); fn(); }; menu.append(d); };
-    op(T('Fixados', 'Pinned'), () => { lateral(true); abrirLista('fixados'); });
-    op(T('Lugares Salvos', 'Saved Places'), () => { lateral(true); abrirLista('salvos'); });
-    op(T('Limpar Recentes', 'Clear Recents'), () => { const d = ler(); d.recentes = []; gravar(d); desenharLista(); });
-    op(T('Relatar um Problema', 'Report an Issue'), () => window.open('https://www.apple.com/feedback/maps.html', '_blank'));
-    menu.classList.add('w-aberto');
-    const r = b.getBoundingClientRect();
-    menu.style.left = Math.max(8, r.right - menu.offsetWidth) + 'px';
-    menu.style.top = (r.bottom + 6) + 'px';
+  // o cartão do perfil (o da conta Apple no Mac): foto, nome e e-mail da conta do Windows, Relatórios e Ajustes
+  const ENGRENAGEM = (() => {
+    let d = '';
+    for (let k = 0; k < 8; k++) {
+      const a = k * Math.PI / 4, b = a + 0.22, c = a + Math.PI / 4 - 0.22;
+      const p = (r, t) => (8 + r * Math.cos(t)).toFixed(2) + ' ' + (8 + r * Math.sin(t)).toFixed(2);
+      d += (k ? 'L' : 'M') + p(7.6, a - 0.22) + 'L' + p(7.6, b) + 'L' + p(5.6, b + 0.12) + 'L' + p(5.6, c - 0.12) + 'L' + p(7.6, c);
+    }
+    return `<svg viewBox="0 0 16 16"><path fill="currentColor" fill-rule="evenodd" d="${d}Z M8 5.4a2.6 2.6 0 1 0 0 5.2a2.6 2.6 0 1 0 0-5.2z"/></svg>`;
+  })();
+  const SETA = `<svg class="w-seta" viewBox="0 0 9 14"><path d="M1.5 1.5L7 7l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const abrirPerfil = () => {
+    const c = C.conta || {};
+    perfil.innerHTML = (c.foto ? `<img class="w-foto" src="${esc(c.foto)}" alt="">` : `<div class="w-semfoto">${sym('person-fill')}</div>`) +
+      `<div class="w-nome">${esc(c.nome || '')}</div>` + (c.email ? `<div class="w-mail">${esc(c.email)}</div>` : '');
+    const g = el('div', 'w-grupo');
+    const linha = (cor, icone, txt, fn) => { const l = el('div', 'w-linha', `<span class="w-ic2" style="background:${cor}">${icone}</span><span class="w-txt">${esc(txt)}</span>${SETA}`); l.onclick = () => { perfil.classList.remove('w-aberto'); fn(); }; g.append(l); };
+    linha('#ff453a', sym('exclamationmark-bubble-fill'), T('Relatórios', 'Reports'), () => window.open('https://www.apple.com/feedback/maps.html', '_blank'));
+    linha('#8e8e93', ENGRENAGEM, T('Ajustes', 'Settings'), abrirAjustes);
+    perfil.append(g);
+    perfil.classList.add('w-aberto');
+  };
+  const abrirAjustes = () => {
+    lateral(true);
+    const d = ler();
+    cartao.innerHTML = `<h2>${esc(T('Ajustes', 'Settings'))}</h2>`;
+    const f = el('button', 'w-botao w-fechar', sym('xmark')); f.onclick = fecharCartao; cartao.append(f);
+    const r = el('div', 'w-rolagem');
+    // tipo de mapa: os nomes do próprio site (a língua dele)
+    const nomes = [...document.querySelectorAll('.mw-map-type-label')].map((e) => e.textContent.trim());
+    const rotulos = nomes.length === 3 ? nomes : ['Standard', 'Hybrid', 'Satellite'];
+    const m = (new URLSearchParams(location.search).get('map') || '');
+    const atual = m === 'hybrid' ? 1 : m === 'satellite' ? 2 : (() => { const ins = document.querySelectorAll('.mw-map-type-button input'); for (let i = 0; i < ins.length; i++) if (ins[i].checked) return i; return 0; })();
+    const campo = el('div', 'w-campo', `<div class="w-rot">${esc(T('Tipo de Mapa', 'Map Type'))}</div>`);
+    const seg = el('div', 'w-seg');
+    rotulos.forEach((n, i) => { const o = el('div', i === atual ? 'w-on' : '', esc(n)); o.onclick = () => { window.wacos.tipo(i); [...seg.children].forEach((x, k) => x.classList.toggle('w-on', k === i)); }; seg.append(o); });
+    campo.append(seg); r.append(campo);
+    const ch = el('div', 'w-campo');
+    const linhaChave = (txt, on, fn) => { const l = el('div', 'w-chave', `<span>${esc(txt)}</span>`); const sw = el('div', 'w-sw' + (on ? ' w-on' : '')); sw.onclick = () => { sw.classList.toggle('w-on'); fn(sw.classList.contains('w-on')); }; l.append(sw); ch.append(l); };
+    linhaChave(T('Mostrar o Tempo', 'Show Weather'), d.tempo !== false, (on) => { const d2 = ler(); d2.tempo = on; gravar(d2); C.semTempo = !on; tempo.classList.toggle('w-aberto', on && !!tempo.innerHTML); if (on) { tempoEm.t = 0; tempoDoMapa(); } });
+    r.append(ch);
+    const lim = el('div', 'w-link', esc(T('Limpar Recentes', 'Clear Recents')));
+    lim.onclick = () => { const d2 = ler(); d2.recentes = []; gravar(d2); desenharLista(); };
+    r.append(lim);
+    cartao.append(r);
+    cartao.classList.add('w-aberto');
+    document.documentElement.classList.add('wacos-lista');
   };
 
   const montar = () => {
@@ -343,18 +453,21 @@
     rod.onclick = () => { const r = rod.getBoundingClientRect(); abrirMenu(r.left + 18, r.top); };
     lado.append(topo, busca, sugLista, rolagem, rod);
 
-    const mini = el('div', 'wacos-vidro'); mini.id = 'wacos-mini'; mini.style.borderRadius = '18px';
+    const mini = el('div', 'wacos-liquido'); mini.id = 'wacos-mini'; mini.style.borderRadius = '18px';
     const bm = el('button', 'w-botao', sym('sidebar-left')); bm.title = T('Mostrar Barra Lateral', 'Show Sidebar'); bm.onclick = () => lateral(true);
     mini.append(bm);
     const arr = el('div'); arr.id = 'wacos-arrasto';
 
     cartao = el('div', 'wacos-vidro'); cartao.id = 'wacos-card';
-    tempo = el('div', 'wacos-vidro'); tempo.id = 'wacos-tempo';
+    tempo = el('div', 'wacos-liquido'); tempo.id = 'wacos-tempo';
     menu = el('div', 'wacos-vidro'); menu.id = 'wacos-menu';
     document.addEventListener('mousedown', (e) => { if (!menu.contains(e.target)) menu.classList.remove('w-aberto'); }, true);
-    const conta = el('button', 'wacos-vidro', sym('person-fill')); conta.id = 'wacos-conta'; conta.title = T('Conta', 'Account');
-    conta.onclick = () => abrirConta(conta);
-    document.body.append(arr, lado, mini, cartao, tempo, conta, menu);
+    const foto = C.conta && C.conta.foto;
+    const conta = el('button', 'wacos-liquido', foto ? `<img src="${esc(foto)}" alt="">` : sym('person-fill')); conta.id = 'wacos-conta'; conta.title = T('Conta', 'Account');
+    perfil = el('div', 'wacos-liquido'); perfil.id = 'wacos-perfil';
+    conta.onclick = (e) => { e.stopPropagation(); perfil.classList.contains('w-aberto') ? perfil.classList.remove('w-aberto') : abrirPerfil(); };
+    document.addEventListener('mousedown', (e) => { if (!perfil.contains(e.target) && !conta.contains(e.target)) perfil.classList.remove('w-aberto'); }, true);
+    document.body.append(arr, lado, mini, cartao, tempo, conta, perfil, menu);
     desenharLista();
   };
 
@@ -384,7 +497,7 @@
     const card = cards[cards.length - 1];
     if (!p || !card) { if (acoes) acoes.classList.remove('w-aberto'); return; }
     if (!acoes || !card.contains(acoes)) {
-      acoes = el('div', 'wacos-vidro'); acoes.id = 'wacos-acoes';
+      acoes = el('div', 'wacos-liquido'); acoes.id = 'wacos-acoes';
       const b = (n, k, titulo) => { const x = el('button', 'w-botao', sym(n)); x.dataset.k = k; x.title = titulo; acoes.append(x); return x; };
       b('pin', 'fixados', T('Fixar', 'Pin'));
       b('star', 'salvos', T('Salvar', 'Save'));
@@ -489,7 +602,7 @@
   };
   const corAqi = (v) => v <= 50 ? '#30d158' : v <= 100 ? '#ffd60a' : v <= 150 ? '#ff9f0a' : v <= 200 ? '#ff453a' : '#bf5af2';
   const tempoDoMapa = async () => {
-    if (!tempo || C.semTempo) return;
+    if (!tempo || C.semTempo || ler().tempo === false) return;
     const m = window.mapkit && mapkit.maps && mapkit.maps[0];
     if (!m || !m.center) return;
     const lat = m.center.latitude, lon = m.center.longitude, agora = Date.now();

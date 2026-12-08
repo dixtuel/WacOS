@@ -212,6 +212,12 @@ impl IModalWindow_Impl for $t {
                     "abrir"
                 };
                 let mut cmd = format!("{} {} --lista --escolher {modo}", q(&finder), q(&start));
+                // Discord (Ren!, 06/12): a pasta que o programa pede (SetFolder / SetSaveAsItem, ex.: a pasta do projeto no
+                // FL Studio) vale mais que a última pasta lembrada pelo Finder, como no diálogo do Windows. Só a pasta
+                // padrão (SetDefaultFolder) cede à lembrada
+                if !st.folder.is_empty() {
+                    cmd += " --pasta-fixa";
+                }
                 if st.opts & FOS_ALLOWMULTISELECT.0 != 0 {
                     cmd += " --multi";
                 }
@@ -777,6 +783,10 @@ unsafe fn gancho_de(this: *mut core::ffi::c_void) -> (*mut Gancho, usize) {
 unsafe extern "system" fn qi_thunk(this: *mut core::ffi::c_void, iid: *const GUID, o: *mut *mut core::ffi::c_void) -> HRESULT {
     let (g, i) = gancho_de(this);
     let g = &*g;
+    // o diálogo do Windows não é IInspectable nem ágil: o embrulho também não diz ser (fica com a resposta do original)
+    if !iid.is_null() && (*iid == IInspectable::IID || *iid == IAgileObject::IID) {
+        return g.inner.query(iid, o);
+    }
     if !iid.is_null() && *iid == IFileDialog2::IID && !g.d2 {
         if !o.is_null() {
             *o = std::ptr::null_mut();
@@ -803,7 +813,10 @@ fn gancho_qi(unk: &IUnknown, inner: &IUnknown) {
     unsafe {
         let w = std::mem::size_of::<usize>();
         // (ponteiro da interface no objeto, entradas da vtable)
-        let mut slots: Vec<(*mut core::ffi::c_void, usize)> = vec![(unk.as_raw(), 3)];
+        // a identidade do `#[implement]` é uma vtable de IInspectable (6 entradas): copiar só as 3 do IUnknown deixava o
+        // GetIids/GetRuntimeClassName lendo fora da cópia, e o .NET (que pergunta por IInspectable ao criar o RCW) caía
+        // com 0xC0000409 (PowerShell, WinForms, WPF...)
+        let mut slots: Vec<(*mut core::ffi::c_void, usize)> = vec![(unk.as_raw(), std::mem::size_of::<IInspectable_Vtbl>() / w)];
         macro_rules! slot {
             ($i:ty, $v:ty) => {
                 if let Ok(x) = unk.cast::<$i>() {

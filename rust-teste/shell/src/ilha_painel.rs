@@ -153,7 +153,7 @@ fn fonte_q(tam: f32, peso: DWRITE_FONT_WEIGHT) -> IDWriteTextFormat {
         .or_insert_with(|| {
             let tf = ui::format(tam, peso, false, DWRITE_TEXT_ALIGNMENT_LEADING);
             unsafe {
-                let _ = tf.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                let _ = comum::cjk::quebrar(&tf, DWRITE_WORD_WRAPPING_WRAP);
                 let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             }
             tf
@@ -3417,10 +3417,10 @@ unsafe fn px_ligacao(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, ca: Rec
         let lw = (ca.right - ca.left) * 0.8;
         let (_, th) = medir(&frase, &tf, lw);
         let tr_ = rf(cx - lw / 2.0, ey + 24.0, cx + lw / 2.0, ey + 24.0 + th.min(52.0));
-        let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
         br.SetColor(&tinta(&col(1.0, 1.0, 1.0, 0.85)));
         dc.DrawText(&w(&frase), &tf, &tr_, br, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
-        let _ = tf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_LEADING);
     } else if falando || a.fase == IaFase::Pensando {
         text(dc, br, &tr("Toque para interromper"), &f.small_c, rf(ca.left, ey + 24.0, ca.right, ey + 38.0), GRAY2);
     }

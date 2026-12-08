@@ -317,7 +317,7 @@ fn text_size() -> Page {
                 let size = 16.0 * text_scale() as f32 / 100.0;
                 if let Some(format) = display_fmt(size, DWRITE_FONT_WEIGHT_NORMAL) {
                     unsafe {
-                        let _ = format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+                        let _ = comum::cjk::quebrar(&format, DWRITE_WORD_WRAPPING_WRAP);
                     }
                     text(
                         c,
@@ -739,6 +739,13 @@ fn pointer() -> Page {
                         }
                     }
                 },
+                "",
+            ),
+            // o "Sacudir o ponteiro do mouse para localizá-lo" do Mac (shell/src/ponteiro.rs, sacudir_ponteiro)
+            toggle(
+                "Sacudir o ponteiro do mouse para localizá-lo",
+                || crate::setting("sacudir_ponteiro", "1") == "1",
+                |on| crate::set_setting("sacudir_ponteiro", if on { "1" } else { "0" }),
                 "",
             ),
             uri("Estilo e cor do ponteiro", URI, 0xE962, C_GRAY),

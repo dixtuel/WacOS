@@ -985,7 +985,7 @@ fn main() {
     let sb_ = DWRITE_FONT_WEIGHT_SEMI_BOLD;
     let emoji = cjk::format(dw(), "Segoe UI Emoji", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 20.0, "").unwrap();
     unsafe {
-        let _ = emoji.SetTextAlignment(C);
+        let _ = comum::cjk::alinhar(&emoji, C);
         let _ = emoji.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
     let small_w = f(11.5, me, L, true, None);

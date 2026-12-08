@@ -211,7 +211,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 4] {
         let label = ui::format(11.5, DWRITE_FONT_WEIGHT_NORMAL, false, DWRITE_TEXT_ALIGNMENT_LEADING);
         unsafe {
             let _ = label.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-            let _ = label.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&label, DWRITE_WORD_WRAPPING_NO_WRAP);
             let dots = ui::dw().CreateEllipsisTrimmingSign(&label).ok();
             let _ = label.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, dots.as_ref());
         }
@@ -219,7 +219,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 4] {
             let _ = title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             let _ = name.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             // a célula só tem uma linha: quebrar mostrava só as primeiras palavras ("Outro nome"); agora com "…"
-            let _ = name.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            let _ = comum::cjk::quebrar(&name, DWRITE_WORD_WRAPPING_NO_WRAP);
             let dots = ui::dw().CreateEllipsisTrimmingSign(&name).ok();
             let _ = name.SetTrimming(&DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 }, dots.as_ref());
         }

@@ -110,6 +110,7 @@ pub fn personalizar_dock() -> Page {
         lp,
         // pedido no Discord (IggY): pastas no Launchpad, como no Mac; desligado, nada muda
         flag("Pastas no Launchpad", "launchpad_pastas", "0", "Segure um ícone do Launchpad e arraste-o sobre outro para criar uma pasta."),
+        estilo_launchpad(),
         flag("Mostrar a divisória", "dock_separador", "1", ""),
         flag("Separar os apps abertos que não estão no Dock", "dock_separar_abertos", "1", ""),
         flag("Pôr os ícones fora do formato num quadrado cinza (Tahoe e Golden Gate)", "dock_icones_cinza", "1", ""),
@@ -120,6 +121,10 @@ pub fn personalizar_dock() -> Page {
         flag("Mostrar indicadores de aplicativos abertos", "indicadores", "1", ""),
         flag("Animar aplicativos ao abrir", "animar_abertura", "1", ""),
         flag("Pular quando chega uma notificação", "pulo_notificacao", "1", ""),
+        // opt-in: curva de ampliação suave (smoothstep com espaçamento pela integral exata) e saltos que terminam no chão
+        flag("Física do Dock como no Mac", "dock_fisica", "0", "Ampliação mais suave e saltos que sempre terminam no chão."),
+        // opt-in: mola interrompível na ampliação e no ocultar automático, rolagem com inércia na galeria de widgets
+        flag("Animações com mola", "animacao_molas", "0", "A ampliação e o ocultar automático seguem uma mola que pode ser interrompida; a rolagem da galeria de widgets desliza com inércia."),
     ], "Itens e Animações", ""));
     p.groups.push(g(vec![button("Ícones próprios", "Abrir a Pasta…", || {
         let d = icones_dock_dir();
@@ -155,6 +160,11 @@ pub fn personalizar_mesa() -> Page {
         flag1("Alinhar à grade", "mesa_grade", "0"),
         toggle("Usar Pilhas", || setting("mesa_pilhas", "0") == "1", |on| set_setting("mesa_pilhas", if on { "1" } else { "0" }), "Agrupa os arquivos da mesa por tipo."),
     ], "Ícones da Mesa", ""));
+    // GitHub #10: como no Finder do Mac (Ajustes > Geral > Mostrar estes itens na mesa)
+    p.groups.push(g(vec![
+        flag("Discos rígidos", "mesa_discos_internos", "0", ""),
+        flag("Discos externos", "mesa_discos_externos", "0", "Pendrives, cartões de memória, HDs externos, CDs e DVDs."),
+    ], "Mostrar estes itens na mesa", ""));
     p.groups.push(g(vec![
         flag("Tempo", "widget.tempo.on", "1", ""),
         flag("Relógio", "widget.relogio.on", "1", ""),
@@ -162,6 +172,10 @@ pub fn personalizar_mesa() -> Page {
         flag("Relógio Mundial", "widget.mundial.on", "1", ""),
         flag("Nascer do Sol", "widget.sol.on", "1", ""),
         flag("Relógio Digital", "widget.digital.on", "0", ""), // novo: desligado por padrão
+        flag("Fase da Lua", "widget.lua.on", "0", ""), // GitLab #17: desligados por padrão
+        flag("Notas", "widget.notas.on", "0", ""),
+        flag("Lembretes", "widget.lembretes.on", "0", ""),
+        flag("Tocando Agora", "widget.musica.on", "0", ""),
     ], "Widgets na Mesa", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["mesa_icone_tamanho", "mesa_espaco", "mesa_texto"] {
@@ -219,17 +233,30 @@ pub fn mesa_dock() -> Page {
         d1.iter().position(|d| d.eq_ignore_ascii_case(&v)).unwrap_or(0) as i32
     }, move |i| set_setting("dock_monitor", &d2[(i.max(0) as usize).min(d2.len() - 1)]));
     mon_row.enabled = devs.len() > 2;
+    // GitHub #14: a barra de tarefas do Windows nos monitores secundários (o Dock fica só no principal)
+    let mut barra_win = flag("Manter a barra de tarefas do Windows nos outros monitores", "barra_windows_secundaria", "0", "O Dock fica só na tela principal.");
+    barra_win.enabled = devs.len() > 2;
     // Inteligente: só esconde quando uma janela encosta no Dock (pedido de um usuário no Reddit)
-    // issue #179 (PR #187): "Desligado" tira o Dock de vez (para usar outro, como o MyDockFinder), sem reservar espaço
-    let hide = popup("Ocultar o Dock", &["Nunca", "Automaticamente", "Quando uma janela encostar nele", "Desligado (nunca aparece)"], || match setting("ocultar", "0").as_str() {
+    // issue #179 (PR #187): o Dock desligado (ocultar=desligado) sai de vez (para usar outro, como o MyDockFinder), sem
+    // reservar espaço. Agora é o botão "Dock" no topo, como o da Ilha Dinâmica; o modo de ocultar de antes fica guardado
+    let dock_on = setting("ocultar", "0") != "desligado";
+    let dock = toggle("Dock", || setting("ocultar", "0") != "desligado", |v| {
+        if v {
+            let antes = setting("ocultar_antes_desligar", "0");
+            set_setting("ocultar", if antes == "desligado" { "0" } else { &antes });
+        } else {
+            set_setting("ocultar_antes_desligar", &setting("ocultar", "0"));
+            set_setting("ocultar", "desligado");
+        }
+        rebuild();
+    }, "Desligado, o Dock não aparece e não reserva espaço na tela (para usar outro, como o MyDockFinder).");
+    let hide = popup("Ocultar o Dock", &["Nunca", "Automaticamente", "Quando uma janela encostar nele"], || match setting("ocultar", "0").as_str() {
         "1" => 1,
         "inteligente" => 2,
-        "desligado" => 3,
         _ => 0,
     }, |i| set_setting("ocultar", match i {
         1 => "1",
         2 => "inteligente",
-        3 => "desligado",
         _ => "0",
     }));
     // barrinha na borda onde o Dock oculto fica (sugestão do Discord)
@@ -237,9 +264,17 @@ pub fn mesa_dock() -> Page {
     barra.enabled = matches!(setting("ocultar", "0").as_str(), "1" | "inteligente");
     // issue #8: a janela minimizada vai para o ícone do app
     let min_icon = flag1("Minimizar janelas no ícone do aplicativo", "dock_minimizar_no_icone", "0");
+    // Discord (Mahdi): "Minimizar janelas usando" do Mac: o gênio ou a escala (a janela encolhe sem deformar)
+    let mut min_efeito = popup("Minimizar janelas usando", &["Efeito gênio", "Efeito escala"], || if setting("minimizar_efeito", "genio") == "escala" { 1 } else { 0 }, |i| set_setting("minimizar_efeito", if i == 1 { "escala" } else { "genio" }));
+    min_efeito.enabled = setting("genio", "1") == "1";
+    // Discord (Mahdi): a duração do gênio/escala e de abrir, fechar e ampliar janelas (em %: 100 = normal, 200 = o dobro)
+    let mut velocidade = def(slider("Velocidade das animações", 50.0, 200.0, || num_setting("anim_velocidade", 100.0), set_num("anim_velocidade"), "Rápida", "Lenta"), 100.0);
+    velocidade.enabled = setting("reduzir_movimento", "0") != "1";
     let anim = flag1("Animar aplicativos ao abrir", "animar_abertura", "1");
     let ind = flag1("Mostrar indicadores de aplicativos abertos", "indicadores", "1");
     let dl = flag1("Mostrar a pasta Downloads no Dock", "dock_downloads", "1");
+    // Discord (vanerd): um botão no Dock que minimiza tudo e mostra a mesa (de novo, devolve as janelas)
+    let mesa_btn = flag1("Mostrar o botão Mostrar Mesa no Dock", "dock_mostrar_mesa", "0");
     let previa = flag1("Mostrar a prévia das janelas ao parar o ponteiro", "dock_previa", "0"); // issue #467
     // issue #548: a prévia era grande demais e demorava para abrir: tamanho e espera ajustáveis
     let previa_tam = popup("Tamanho da prévia", &["Pequeno", "Médio", "Grande"], || match setting("dock_previa_tamanho", "m").as_str() {
@@ -255,7 +290,11 @@ pub fn mesa_dock() -> Page {
     // issue #452: as janelas voltam para dentro ao soltar por cima da barra de menus ou do Dock (como no Mac)
     let limites = flag1("Manter as janelas entre a barra de menus e o Dock", "limitar_janelas", "1");
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
-    p.groups.push(g(vec![size, mag, mag_size, pos, mon_row, hide, barra, min_icon, anim, ind, previa, previa_tam, previa_atraso, limites, dl, pers], "Dock", ""));
+    let mut linhas = vec![dock];
+    if dock_on {
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_icon, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
+    }
+    p.groups.push(g(linhas, "Dock", ""));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     let icons = toggle("Mostrar ícones na mesa", || setting("mesa_icones", "1") != "0", |v| set_setting("mesa_icones", if v { "1" } else { "0" }), "");
     let pers_mesa = link("Personalizar a Mesa…", || push_page("Personalizar a Mesa", personalizar_mesa), 0, 0);
@@ -268,6 +307,15 @@ pub fn mesa_dock() -> Page {
         2 => "0",
         _ => "palco",
     }))], "Área de Trabalho", ""));
+    // Discord: cantos arredondados nos monitores de canto reto (cantos_tela, cantos_tela_raio)
+    let cantos_on = setting("cantos_tela", "0") == "1";
+    let cantos = toggle("Cantos arredondados na tela", || setting("cantos_tela", "0") == "1", |on| {
+        set_setting("cantos_tela", if on { "1" } else { "0" });
+        rebuild();
+    }, "Arredonda os cantos de cada monitor, como nas telas do Mac.");
+    let mut cantos_raio = def(slider("Raio dos cantos", 4.0, 40.0, || num_setting("cantos_tela_raio", 12.0), set_num("cantos_tela_raio"), "Pequeno", "Grande"), 12.0);
+    cantos_raio.enabled = cantos_on;
+    p.groups.push(g(vec![cantos, cantos_raio], "Cantos da Tela", ""));
     let spi_arranging = |on: bool| unsafe {
         let _ = SystemParametersInfoW(SYSTEM_PARAMETERS_INFO_ACTION(0x0083), on as u32, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     };
@@ -436,8 +484,8 @@ pub fn telas() -> Page {
             sys::set_refresh_rate(rates[k as usize]);
         })]));
     }
-    p.groups.push(g0(vec![link_v("Escala", || open_uri("ms-settings:display"), 0, 0, || cf!(tr("%d%%"), (sys::scale_factor() * 100.0).round() as i32))]));
-    p.groups.push(plain(buttons(vec![("Avançado…", f0(|| open_uri("ms-settings:display-advanced"))), ("Night Shift…", f0(|| open_uri("ms-settings:nightlight")))])));
+    // escala, rotação, HDR e Night Shift (antes só no Configurações do Windows): w_tela.rs
+    p.groups.extend(crate::w_tela::linhas());
     p
 }
 
@@ -503,6 +551,8 @@ pub fn spotlight() -> Page {
         _ => "win",
     }));
     p.groups.push(g(vec![atalho], "Teclado", "Com Alt+Espaço ou Ctrl+Espaço, o Win+Espaço volta a trocar o idioma do teclado no Windows."));
+    // o Spotlight do Mac tem "Ajudar a melhorar a busca" e as sugestões da web; no WacOS, as do Google (spotlight_google)
+    p.groups.push(g0(vec![toggle("Sugestões da web", || setting("spotlight_google", "1") == "1", |on| set_setting("spotlight_google", if on { "1" } else { "0" }), "O que você digita vai para o Google para sugerir pesquisas")]));
     p.groups.push(g(vec![uri("Permissões de Pesquisa", "ms-settings:search-permissions", 0xE721, C_GRAY), uri("Pesquisa no Windows (Indexação)", "ms-settings:cortana-windowssearch", 0xE8B7, C_BLUE)], "Resultados da Pesquisa", "O Spotlight usa o índice de pesquisa do Windows para achar arquivos."));
     p
 }
@@ -705,9 +755,9 @@ pub fn fundo() -> Page {
         let grid = custom(HEAD + count.div_ceil(per_row) as f32 * (TH + LABEL + GAP) + 10.0, move |c, rr| unsafe {
             text(c, &title, rf(rr.left + 2.0, rr.top, rr.right - 160.0, rr.top + 24.0), &c.bold, c.text);
             if items.len() > 4 {
-                let _ = c.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 text(c, &if open { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) }, rf(rr.right - 200.0, rr.top, rr.right, rr.top + 24.0), &c.body, c.text2);
-                let _ = c.body.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+                let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
             }
             let top = rr.top + HEAD;
             let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
@@ -793,7 +843,7 @@ pub fn notificacoes() -> Page {
             let _ = RegSetKeyValueW(HKEY_CURRENT_USER, pc(&k), w!("ToastEnabled"), REG_DWORD.0, Some(&v as *const u32 as *const c_void), 4);
         }
     }, "Desligado, os aplicativos não mostram avisos (pode ser preciso reiniciar a sessão).")]));
-    p.groups.push(g(vec![uri("Notificações por Aplicativo", "ms-settings:notifications", 0xEA8F, C_RED)], "Notificações dos Aplicativos", ""));
+    p.groups.extend(crate::w_notif::grupos()); // cada app, tela bloqueada, sons e dicas do Windows
     // banners e Central de Notificações do WacOS (notificacoes.cpp)
     let dur = def(slider("Tempo do banner na tela", 2.0, 30.0, || num_setting("notif_duracao", 5.0), set_num("notif_duracao"), "2 s", "30 s"), 5.0);
     p.groups.push(g(vec![
@@ -809,9 +859,7 @@ pub fn notificacoes() -> Page {
 static SOUND_TAB: Global<i32> = Global::new(0);
 pub fn som() -> Page {
     let mut p = Page::default();
-    p.groups.push(g(vec![link("Sons de alerta", || {
-        shell_open("control.exe", Some("mmsys.cpl,,2"));
-    }, 0, 0)], "Efeitos Sonoros", ""));
+    p.groups.push(crate::w_mac::efeitos_sonoros()); // som de alerta, volume, som ao ligar, sons da interface
     let tabs = custom(44.0, |c, rr| unsafe {
         let (w_, cx) = (160.0, (rr.left + rr.right) / 2.0);
         let seg = rf(cx - w_ / 2.0, rr.top + 10.0, cx + w_ / 2.0, rr.top + 34.0);
@@ -848,6 +896,7 @@ pub fn som() -> Page {
         io.rows.push(slider("Volume de entrada", 0.0, 1.0, || sys::input_volume().max(0.0), sys::set_input_volume, &g1(0xE720), &g1(0xE720)));
     }
     p.groups.push(io);
+    p.groups.push(crate::w_som::grupo()); // o Mixer de Volume do Windows
     p.groups.push(plain(buttons(vec![("Mais Ajustes de Som…", f0(|| open_uri("ms-settings:sound")))])));
     p
 }
@@ -866,29 +915,10 @@ pub fn tempo_uso() -> Page {
     p
 }
 pub fn tela_bloqueada() -> Page {
-    let mut p = Page::default();
-    // a imagem de fundo da tela de bloqueio do WacOS saiu junto com ela (21/11/2026); fica o que é do Windows
-    p.groups.push(g0(vec![
-        popup_v("Desligar a tela quando inativo", minute_labels("Após "), || minute_index(sys::display_off_minutes()), |i| sys::set_display_off_minutes(MINUTES[i as usize])),
-        toggle("Exigir senha ao sair do protetor de tela", || reg_sz("Control Panel\\Desktop", "ScreenSaverIsSecure").starts_with('1'), |on| reg_set_sz("Control Panel\\Desktop", "ScreenSaverIsSecure", if on { "1" } else { "0" }), ""),
-    ]));
-    p
+    crate::w_mac::tela_bloqueada() // o layout da Tela Bloqueada do macOS 27
 }
 pub fn privacidade() -> Page {
-    let mut p = Page::default();
-    p.groups.push(g(vec![
-        uri("Serviços de Localização", "ms-settings:privacy-location", 0xE707, C_BLUE),
-        uri("Câmera", "ms-settings:privacy-webcam", 0xE722, C_GRAY),
-        uri("Microfone", "ms-settings:privacy-microphone", 0xE720, C_ORANGE),
-        uri("Contatos", "ms-settings:privacy-contacts", 0xE77B, C_GRAY),
-        uri("Calendários", "ms-settings:privacy-calendar", 0xE787, C_RED),
-        uri("Fotos", "ms-settings:privacy-pictures", 0xE8B9, C_PINK),
-        uri("Arquivos e Pastas", "ms-settings:privacy-documents", 0xE8B7, C_BLUE),
-        uri("Acesso Total ao Disco", "ms-settings:privacy-broadfilesystemaccess", 0xEDA2, C_GRAY),
-    ], "Privacidade", ""));
-    p.groups.push(g0(vec![uri("Análise e Melhorias", "ms-settings:privacy-feedback", 0xE9D9, C_BLUE), uri("Publicidade", "ms-settings:privacy-general", 0xE789, C_BLUE)]));
-    p.groups.push(g(vec![uri("Segurança do Windows", "windowsdefender:", 0xE83D, C_BLUE), uri("Encontrar Meu Dispositivo", "ms-settings:findmydevice", 0xE707, C_GREEN)], "Segurança", ""));
-    p
+    crate::w_priv::pagina() // cada permissão com a lista de apps, como no Mac
 }
 pub fn senha() -> Page {
     let mut p = Page::default();
@@ -901,7 +931,10 @@ pub fn usuarios() -> Page {
     let inf = sys::about();
     let mut gr = g0(vec![]);
     for u in sys::local_users() {
-        let mut r = value_s(&u, if u.eq_ignore_ascii_case(&inf.user) { "Você" } else { "" });
+        let tipo = crate::w_mac::tipo_conta(&u);
+        let v = if u.eq_ignore_ascii_case(&inf.user) { format!("{} · {}", tr("Você"), tipo) } else { tipo };
+        let mut r = value_s(&u, &v);
+        r.literal_value = true;
         r.icon = 0xE77B;
         r.icon_color = C_GRAY;
         gr.rows.push(r);
@@ -919,9 +952,7 @@ pub fn contas_internet() -> Page {
     p
 }
 pub fn jogos() -> Page {
-    let mut p = Page::default();
-    p.groups.push(g0(vec![uri("Barra de Jogo", "ms-settings:gaming-gamebar", 0xE7FC, C_GREEN), uri("Capturas", "ms-settings:gaming-gamedvr", 0xE714, C_GRAY), uri("Modo de Jogo", "ms-settings:gaming-gamemode", 0xE945, C_GREEN)]));
-    p
+    crate::w_mac::jogos() // Game Center: Modo de Jogo, Barra de Jogo e capturas
 }
 pub fn nuvem() -> Page {
     let mut p = Page::default();
@@ -1002,10 +1033,13 @@ pub fn teclado() -> Page {
         slider("Repetição de tecla", 0.0, 31.0, || sys::key_repeat() as f32, |v| sys::set_key_repeat(v.round() as i32), "Lenta", "Rápida"),
         slider("Atraso até repetir", 0.0, 3.0, || (3 - sys::key_delay()) as f32, |v| sys::set_key_delay(3 - v.round() as i32), "Longo", "Curto"),
     ]));
-    p.groups.push(g(vec![uri("Fontes de Entrada", "ms-settings:keyboard", 0xE765, C_GRAY), uri("Ditado", "ms-settings:speech", 0xE720, C_GRAY), uri("Digitação", "ms-settings:typing", 0xE765, C_GRAY)], "Entrada de Texto", ""));
+    p.groups.extend(crate::w_hora::grupo_teclado()); // fontes de entrada e digitação
+    p.groups.push(g0(vec![uri("Ditado", "ms-settings:speech", 0xE720, C_GRAY)]));
     p.groups.push(g(vec![
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
         flag("Alt+Tab: seletor de apps do Mac", "seletor_mac", "1", ""),
+        // GitLab #12: Alt+` passa pelas janelas do app da frente, como o Cmd+` do Mac
+        flag("Alt+`: alternar entre as janelas do app", "alternar_janelas_app", "1", "Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora."),
         popup("Win+H", &["Ocultar o app", "Digitação por voz do Windows"], || (setting("atalho_win_h", "ocultar") == "voz") as i32, |i| set_setting("atalho_win_h", if i == 1 { "voz" } else { "ocultar" })),
         note("Win+Q encerra o app, Win+H oculta o app e Win+W fecha a janela, como Command no Mac. Desligado, esses atalhos voltam ao Windows."),
     ], "Atalhos", ""));
@@ -1251,6 +1285,11 @@ pub fn experimental() -> Page {
     direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.".into();
     // pedido no Discord (IggY): escolher os apps que ficam sem os botões do Mac (janelas-excluidas.txt)
     p.groups.push(g(vec![tit, propria, direita, crate::excluidas::linha()], "Janelas", ""));
+    // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
+    let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
+    no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();
+    p.groups.push(g(vec![no_lugar], "Configurações do Windows", ""));
+    p.groups.push(crate::w_mac::janelas_windows_mac());
     let shell_win = toggle("Abrir no lugar da área de trabalho do Windows", crate::paginas::shell_do_windows, |on| {
         crate::paginas::set_shell_do_windows(on);
         rebuild();
@@ -1408,29 +1447,29 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Bluetooth", 0xE702, C_BLUE, bluetooth, 0, "fone mouse teclado dispositivos", "bluetooth"),
         it("Rede", 0xE774, C_BLUE, rede, 0, "ethernet internet ip firewall vpn proxy", "rede"),
         it(if battery { "Bateria" } else { "Energia" }, if battery { 0xE83F } else { 0xE945 }, C_GREEN, energia, 0, "energia bateria repouso suspender modo desempenho", "energia"),
-        it("Geral", 0xE713, C_GRAY, geral, 1, "sobre atualização armazenamento data hora idioma início", "geral"),
+        it("Geral", 0xE713, C_GRAY, geral, 1, "sobre atualização armazenamento data hora idioma início aplicativos apps instalados desinstalar windows update fuso horário região formato", "geral"),
         it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 1, "narrador lupa legendas", "acessibilidade"),
         it("Aparência", 1, 0x1C1C1E, aparencia, 1, "tema escuro claro destaque cor", "aparencia"),
         it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 1, "copilot fala voz assistente", "inteligencia"),
         it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera", "central"),
         it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
         it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
-        it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift", "telas"),
+        it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
         it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
         it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice", "spotlight"),
         it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
-        it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas", "notificacoes"),
-        it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone", "som"),
+        it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
+        it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
         it("Foco", 0xE708, C_INDIGO, foco, 2, "não incomodar", "foco"),
         it("Tempo de Uso", 0xE916, C_INDIGO, tempo_uso, 2, "família limites", "tempo"),
         it("Tela Bloqueada", 0xE72E, 0x1C1C1E, tela_bloqueada, 3, "bloqueio senha protetor", "bloqueio"),
-        it("Privacidade e Segurança", 0xE8D7, C_BLUE, privacidade, 3, "localização câmera microfone permissões segurança", "privacidade"),
+        it("Privacidade e Segurança", 0xE8D7, C_BLUE, privacidade, 3, "localização câmera microfone permissões segurança contatos calendário fotos documentos anúncios publicidade diagnóstico", "privacidade"),
         it("Touch ID e Senha", 0xE928, C_PINK, senha, 3, "windows hello digital pin senha", "senha"),
         it("Usuários e Grupos", 0xE716, C_BLUE, usuarios, 3, "contas usuários", "usuarios"),
         it("Contas de Internet", '@' as u16, C_BLUE, contas_internet, 4, "email e-mail contas", "contas"),
         it("Game Center", 0xE7FC, C_GREEN, jogos, 4, "jogos xbox", "jogos"),
         it("iCloud", 0xE753, C_CYAN, nuvem, 4, "onedrive nuvem backup", "nuvem"),
-        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação", "teclado"),
+        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões", "teclado"),
         it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 5, "rastreamento clique rolagem", "mouse"),
         it("Trackpad", 0xEFA5, C_GRAY, trackpad, 5, "touchpad gestos", "trackpad"),
         it("Impressoras e Scanners", 0xE749, C_GRAY, impressoras, 5, "imprimir scanner", "impressoras"),
@@ -1476,6 +1515,12 @@ pub fn symbol_for(label: &str) -> String {
         ("Contas de Trabalho ou Escola", "briefcase.fill"), ("Barra de Jogo", "gamecontroller.fill"), ("Capturas", "record.circle.fill"),
         ("Modo de Jogo", "bolt.fill"), ("Fontes de Entrada", "keyboard.fill"), ("Ditado", "microphone.fill"), ("Digitação", "keyboard"),
         ("Toque e Gestos", "rectangle.and.hand.point.up.left.fill"),
+        // vindos do Configurações do Windows (w_*.rs)
+        ("Aplicativos", "square.grid.2x2.fill"), ("Aplicativos Instalados", "square.grid.2x2.fill"), ("Windows Update", "gear.badge"),
+        ("Histórico de Atualizações", "clock.arrow.trianglehead.counterclockwise.rotate.90"), ("Notificações", "bell.badge.fill"),
+        ("Informações da Conta", "person.crop.circle.fill"), ("Chamadas", "person.wave.2.fill"), ("Histórico de Chamadas", "clock.arrow.trianglehead.counterclockwise.rotate.90"),
+        ("E-mail", "envelope.fill"), ("Mensagens", "note.text"), ("Rádios", "antenna.radiowaves.left.and.right"), ("Outros Dispositivos", "cable.connector"),
+        ("Documentos", "folder.fill"), ("Vídeos", "play.fill"), ("Música", "music.note"), ("Gravação de Tela", "record.circle.fill"), ("Movimento", "location.circle.fill"),
     ];
     M.iter().find(|(k, _)| *k == label).map(|(_, v)| v.to_string()).unwrap_or_default()
 }
@@ -1485,23 +1530,9 @@ pub fn open_update_page() {
 }
 pub fn sidebar_index_for(id_or_uri: &str) -> i32 {
     let mut id = id_or_uri.to_string();
-    // links ms-settings: → página equivalente
-    const URIS: &[(&str, &str)] = &[
-        ("ms-settings:network-wifi", "wifi"), ("ms-settings:bluetooth", "bluetooth"), ("ms-settings:network", "rede"),
-        ("ms-settings:powersleep", "energia"), ("ms-settings:batterysaver", "energia"), ("ms-settings:about", "geral"),
-        ("ms-settings:easeofaccess", "acessibilidade"), ("ms-settings:colors", "aparencia"), ("ms-settings:personalization-colors", "aparencia"),
-        ("ms-settings:taskbar", "dock"), ("ms-settings:display", "telas"), ("ms-settings:lockscreen", "bloqueio"),
-        ("ms-settings:personalization-background", "fundo"), ("ms-settings:personalization", "fundo"), ("ms-settings:notifications", "notificacoes"),
-        ("ms-settings:sound", "som"), ("ms-settings:quiethours", "foco"), ("ms-settings:privacy", "privacidade"),
-        ("ms-settings:signinoptions", "senha"), ("ms-settings:otherusers", "usuarios"), ("ms-settings:yourinfo", "conta"),
-        ("ms-settings:emailandaccounts", "contas"), ("ms-settings:gaming", "jogos"), ("ms-settings:typing", "teclado"),
-        ("ms-settings:keyboard", "teclado"), ("ms-settings:mousetouchpad", "mouse"), ("ms-settings:devices-touchpad", "trackpad"),
-        ("ms-settings:printers", "impressoras"), ("ms-settings:dateandtime", "geral"), ("ms-settings:windowsupdate", "geral"),
-        ("ms-settings:storagesense", "geral"), ("ms-settings:search", "spotlight"),
-    ];
-    if id.starts_with("ms-settings:") {
-        let best = URIS.iter().filter(|(u, _)| id.starts_with(u)).max_by_key(|(u, _)| u.len()).map(|(_, p)| *p);
-        id = best.unwrap_or("geral").to_string();
+    // links ms-settings: e ids de subpáginas → o painel equivalente (o mapa inteiro está em w_mapa.rs)
+    if let Some(lado) = crate::w_mapa::lado(&id) {
+        id = lado.to_string();
     }
     sidebar_items().iter().position(|i| i.id == id).map(|x| x as i32).unwrap_or(-1)
 }
@@ -1560,4 +1591,23 @@ fn runas_powershell(args: String, mostrar: SHOW_WINDOW_CMD) {
         let _ = comum::windows::Win32::UI::Shell::ShellExecuteW(None, w!("runas"), w!("powershell.exe"), pc(&a), None, mostrar);
         crate::rebuild(); // a opção mostra o estado novo
     });
+}
+
+/// Estilo do Launchpad (pedido do Discord, 07/12/2026): `launchpad_estilo` = auto | classico | painel. O
+/// `launchpad_tela_cheia=1` do GitHub PR #62 vale como Clássico até a escolha; ao escolher, os dois ficam em acordo
+/// (uma versão antiga do WacOS ainda lê o `launchpad_tela_cheia`)
+fn estilo_launchpad() -> Row {
+    let atual = || match setting("launchpad_estilo", "").trim() {
+        "classico" => 1,
+        "painel" => 2,
+        "auto" => 0,
+        _ if setting("launchpad_tela_cheia", "0") == "1" => 1,
+        _ => 0,
+    };
+    let mut r = popup("Estilo do Launchpad", &["Automático", "Clássico em tela cheia", "Painel Apps"], atual, |i| {
+        set_setting("launchpad_estilo", ["auto", "classico", "painel"][i.clamp(0, 2) as usize]);
+        set_setting("launchpad_tela_cheia", if i == 1 { "1" } else { "0" });
+    });
+    r.detail = "Automático segue o tema: a grade em tela cheia no Sequoia e no Leopard, o painel Apps do Spotlight no Tahoe e no Golden Gate. O Painel Apps só existe no Tahoe e no Golden Gate; nos outros temas fica a grade.".into();
+    r
 }

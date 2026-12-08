@@ -689,7 +689,7 @@ fn formatos() {
         let _ = meta.SetTrimming(&t, None);
         let _ = campo.SetTrimming(&t, None);
         let _ = previa.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        let _ = previa.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        let _ = comum::cjk::quebrar(&previa, DWRITE_WORD_WRAPPING_WRAP);
     }
     st.tfs = vec![campo, linha, previa, meta, meta_d, vazio];
 }

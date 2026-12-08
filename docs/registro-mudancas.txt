@@ -2771,3 +2771,800 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - cae0dcf: janela de barra própria toda coberta não é medida nem tem a cor trocada pela foto (vinha cinza).
   - Instalado no PC: rust-cae0dcf (Shell reaberto pelo WMI). Conferido no WhatsApp e no ChatGPT.
   DESFAZER: git revert cae0dcf 057a11d (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 07:20] Instalador: o Shell volta depois de instalar/atualizar (Rust 23aebdc)
+  - WacOSSetup --teste instalar|atualizar não reabria o WacOS: cada instalação feita pelas sessões deixava o PC sem
+    barra e sem Dock até reabrir pelo WMI. Agora, se o WacOSShell estava aberto e deu certo (modo completo), ele é
+    aberto de novo; o arquivo de resultado ganhou shell_antes/shell_reaberto.
+  - Janela normal: fechar a tela final pelo X faz o mesmo que o botão Fechar (abre o WacOS se "Abrir o WacOS agora"
+    estiver marcado); antes o X saía com o Shell fechado.
+  DESFAZER: git revert 23aebdc (ramo do Rust).
+
+[2026-12-05 07:25] GitLab: código do Rust sincronizado no main (385ccde, de dd3b5bd), sem build
+  - Sincronização sanitizada do rust-teste (sem teste-pc, conferido sem nome/e-mail/chaves) + os commits de registro.
+    Sem tag, sem zip no branch downloads e sem mudar o atualizacao.json: ninguém recebe atualização.
+  DESFAZER: git revert 385ccde no main e git push gitlab main.
+
+[2026-12-05 13:30] App Store: app novo (WacOSAppStore) com o catálogo da Microsoft Store e o winget (Rust 11f0f50)
+  - rust-teste/apps/appstore: main.rs (telas e os 3 visuais), loja.rs (catálogo storeedgefd v9.0: busca, listas por
+    categoria, página do produto; cache em %LOCALAPPDATA%\WacOS\AppStore), winget.rs (instalar/atualizar/desinstalar
+    num ConPTY para ler a barra de progresso; list/upgrade para instalados e atualizações; Abrir pelo AppsFolder).
+  - Ajuste appstore_padrao (0 de fábrica; Ajustes > Geral): pastas.rs troca a janela da Microsoft Store pela App Store
+    e o menu Apple mostra "App Store…". Launchpad, Spotlight, Forçar Encerrar, Setup, recursos.ps1 e as 12 línguas.
+  - Conferido em foto nos três temas (claro e escuro). Instalação real: EarTrumpet instalado e desinstalado (progresso
+    2%..100% lido). Não instalado no PC e sem push.
+  DESFAZER: git revert 11f0f50 (ramo do Rust); e apagar appstore_padrao do ajustes.txt se tiver sido ligado.
+
+[2026-12-05 04:40] Janelas do Windows no visual do Mac (Rust 5350060, 70d1c7d, f478d79, dd3b5bd, 49c4427)
+  - Inventário de todas as janelas do Windows que ainda aparecem, com o que dá e o que não dá para trocar:
+    docs/janelas-windows-mac.md.
+  - Executar (Win+R): painel do Mac; a Executar do Windows fica viva fora da tela e é ela quem roda (o texto vai
+    para o campo dela e o OK é apertado nela). Histórico do RunMRU, pastas/arquivos do caminho digitado com
+    %VARIÁVEIS% e ~ (numa thread), Procurar…, Ctrl+Shift+Enter como administrador. Não captura o Win+R (MR !42).
+    Ajuste executar_mac=1.
+  - Desligar o Windows (Alt+F4 na área de trabalho): alerta do Mac Desligar/Reiniciar/Cancelar. desligar_mac=1.
+  - Substituir ou Ignorar (cópia do Explorador): alerta do Mac Substituir/Ignorar/Parar. conflito_mac=1.
+  - Propriedades: Obter Informações do Finder (novo WacOSFinder --info-arquivo). propriedades_mac=1.
+  - Cor e Fonte (ChooseColor/ChooseFont): Painel de Cores e Painel de Fontes do Mac. cores_mac=1, fontes_mac=1.
+  - Todas desligadas por padrão, fora do Leopard; nada espera o outro programa na thread da interface.
+  - Conferido: fotos nos temas Sequoia, Tahoe e Golden Gate (--painel=executar, alerta:desligar, alerta:conflito,
+    cores, fontes), testes do cargo, e os ids das janelas do Windows lidos ao vivo (abertas pelo WMI/COM e fechadas
+    com Cancelar). NÃO instalado no PC e não testado ao vivo com o Shell rodando.
+  DESFAZER: desligar o ajuste no ajustes.txt (ou apagar a linha); no código, git revert 49c4427 dd3b5bd f478d79
+  70d1c7d 5350060 (ramo do Rust).
+
+[2026-12-05 09:40] Ajustes: o Configurações do Windows trazido para o nosso Ajustes (Rust e3586cf, a979277, cc17a24, 6100a07, 5a377e2)
+  - Inventário de todas as páginas e opções do Windows 11 (Sistema até Windows Update), como mudar cada uma por código e
+    onde fica no layout do Mac: docs/ajustes-windows-inventario.md no ramo do Rust.
+  - Páginas novas (apps/ajustes/src/w_*.rs): Telas (escala, rotação, HDR, Night Shift), Som (volume por app), Notificações
+    (cada app, tela bloqueada, sons, dicas), Privacidade (20 permissões com lista de apps), Geral > Aplicativos
+    (instalados, desinstalar), Geral > Windows Update (verificar, pausar, histórico), Data e Hora, Idioma e Região,
+    Teclado (fontes de entrada, digitação), Energia (botões, tampa, hibernar, Economia de Bateria), Rede (detalhes,
+    Proxies), Bluetooth (esquecer dispositivo, Reprodução Automática). O que só o Windows muda tem "Abrir no Windows…".
+    Ações de administrador ou que podem cortar o acesso perguntam antes, com Não como padrão.
+  - Links ms-settings: abrem a página equivalente (w_mapa.rs). Ajuste Experimental "Abrir este Ajustes no lugar das
+    Configurações do Windows" (ajustes_no_lugar_windows=0): o Shell desvia os links dele e troca a janela do
+    SystemSettings pela nossa (UI Automation, shell/src/configuracoes.rs). Win+I continua abrindo o nosso Ajustes.
+  - Conferido: fotos --foto de todas as páginas novas (Sequoia e Tahoe, inglês); --teste-ajustes mudou e devolveu a Luz
+    Noturna (o Configurações mostrou ligada/desligada) e o formato de 24 h (iguais ao lido); --teste-configuracoes leu
+    certo 21 páginas do Configurações. Não instalado no PC; o desvio ao vivo pelo Shell não foi testado.
+  - Achado: devolver os bytes antigos da Luz Noturna não desliga (o Windows ignora o carimbo de hora velho); volta-se o
+    estado com carimbo novo.
+  DESFAZER: git revert 6100a07 cc17a24 a979277 e3586cf 5a377e2 (ramo do Rust).
+
+[2026-12-05 14:10] App Store: apps instalados detectados como a Store faz (Rust 66a5d5e)
+  - O WhatsApp instalado aparecia como Obter (o winget list --source msstore não o lista) e o Obter dava erro 0x8A15002B.
+    Agora lê as famílias de pacote do repositório do AppModel (HKCU) e os nomes em Programas e Recursos; 0x8A15002B = instalado.
+  DESFAZER: git revert 66a5d5e (ramo do Rust).
+
+[2026-12-05 14:40] App Store: progresso no anel do Mac (Rust 2c9e9f3)
+  - No lugar da barra com Installing/45%: um arco girando enquanto espera e o anel enchendo (azul, a partir do alto)
+    com o quadradinho de parar no meio, como na App Store do macOS.
+  DESFAZER: git revert 2c9e9f3 (ramo do Rust).
+
+[2026-12-05 15:05] App Store: conta com a foto e o nome do Windows (Rust 23087b4)
+  - Lateral e página Conta: foto da conta (AccountPicture do usuário), nome completo (GetUserNameEx) e "Conta do Windows",
+    como no topo do Ajustes (ocultar_windows=1 mostra só "Conta").
+  DESFAZER: git revert 23087b4 (ramo do Rust).
+
+[2026-12-05 15:15] App Store: rodapé da lateral só com a foto e o nome (Rust 0765e71)
+  - Sem o "Conta do Windows" embaixo do nome, como na App Store do Mac.
+  DESFAZER: git revert 0765e71 (ramo do Rust).
+
+[2026-12-05 11:10] Ajustes: o que faltava do Configurações do Windows e "Conta Apple" (Rust 5aaf14a, a49ff86)
+  - Embaixo do nome, na barra lateral, "Conta Apple" (Apple Account etc.), como no Mac; antes "Conta do Windows".
+  - Notificações: cada app abre a página dele (Permitir, Mostrar banners, Mostrar na Central, Prioridade); a lista
+    mostra "Banners, Central". Wi-Fi > Redes Conhecidas com Esquecer… (pergunta antes). Aplicativos Instalados com os
+    apps da Store (Remove-AppxPackage, sem administrador). Telas > Gráficos: placa de vídeo por app
+    (UserGpuPreferences). Privacidade > Pesquisa e Fala (SafeSearch, pesquisa na nuvem, histórico, destaques, fala
+    online, dicionário de escrita). Telas: popup Tela com mais de um monitor (não testado, o PC tem um).
+  - Conferido em --foto (Tahoe, inglês). Não instalado no PC.
+  DESFAZER: git revert a49ff86 5aaf14a (ramo do Rust).
+
+[2026-12-05 04:36] Executar e alertas mais opacos, sem piscar; instalado no PC (Rust b7139ed)
+  - Instalado no PC: rust-b7139ed (backup em %LOCALAPPDATA%\WacOSBinariosAntigosin-antes-executar2-2026-12-05) e
+    executar_mac=1 ligado no ajustes.txt (antes não havia a linha). Shell reaberto pelo instalador.
+  - Alertas, Executar e Cores/Fontes não descem mais com o ajuste de transparência (tinta 0,11 no PC deixava ~60 %):
+    Piece::piso segura ~88 % (escuro) / ~85 % (claro), como o material do NSAlert do macOS 26.
+  - A Executar do Windows sai da tela dentro do próprio evento (CREATE/SHOW): não pisca mais no canto.
+  - Sem o foco, o painel pede de novo (shell::libera_frente).
+  - Conferido ao vivo: Executar aberta pelo rundll32 vira o painel, com o foco; Esc cancela a original.
+  DESFAZER: executar_mac=0 no ajustes.txt; ou git revert b7139ed (ramo do Rust) e reinstalar o backup.
+
+[2026-12-05 11:50] Ajustes: conferência das traduções das páginas do Configurações do Windows (Rust 52c3658)
+  - A foto 01-privacidade-fim.png com textos em português era de antes da segunda rodada de tradução (a49ff86).
+  - Novo no modo foto: --idioma=<código> (só na memória) e --textos-faltando=<arquivo> (todo texto desenhado sem
+    tradução). Rodado em 23 páginas em en, de e ja: só sobram nomes (apps, redes, monitor) e valores já traduzidos
+    montados com dados. Fotos de Privacidade em en, pt e ja conferidas ("Apple Account"/"Conta Apple" na barra lateral).
+  - O cabeçalho da página Experimental (texto antigo) ganhou tradução nas 12 línguas.
+  DESFAZER: git revert 52c3658 (ramo do Rust).
+
+[2026-12-05 05:00] Win+X e Win+P no menu do Mac; instalado no PC (Rust dc94b14, 50278b1, eb6bb22, 5f3c354)
+  - Win+X: menu de vidro abaixo da Apple com os itens do Windows (Gerenciador de Dispositivos, Terminal...) e os
+    nossos (Monitor de Atividade, Ajustes, Finder, Spotlight, Executar). Ajuste winx_mac=1.
+  - Win+P: menu no canto da Central de Controle com os quatro modos de projetar (SetDisplayConfig). projetar_mac=1.
+  - O menu precisa de um dono na frente (janela de 1 px transparente, ShellMenuDono): sem isso abria e fechava.
+  - Instalado no PC: rust-5f3c354 (backups bin-antes-winx*-2026-12-05 em %LOCALAPPDATA%\WacOSBinariosAntigos);
+    ligados winx_mac=1 e projetar_mac=1 (antes não havia as linhas). Conferido ao vivo: os dois menus aparecem na
+    frente e o Esc fecha. Inventário atualizado em docs/janelas-windows-mac.md (o que não dá: UAC fora da tela
+    segura, credenciais, Abrir com; emoji fica para um pedido próprio).
+  DESFAZER: winx_mac=0 e projetar_mac=0 no ajustes.txt; ou git revert 5f3c354 eb6bb22 50278b1 dc94b14 (ramo do
+  Rust) e reinstalar o backup.
+
+[2026-12-05 05:40] Polimento das janelas do Mac; instalado no PC (Rust 9b5fc67, 0d22d4e, 9757a96, 6b6df93)
+  - Executar: desenhada como o Ir para a Pasta do Mac (460 x 183, campo de 34, linhas de 22, pílula de canto 11),
+    com o caminho em partes, o completar em cinza, x que limpa, botão de pasta (Procurar, Ctrl+O) e saída animada.
+  - Substituir ou Ignorar: alerta largo do Finder com o ícone do documento e o triângulo de aviso.
+  - Desligar: "Se você não fizer nada, o computador será desligado automaticamente em 60 segundos." com a contagem;
+    no zero desliga, como o Mac (só com desligar_mac=1, que segue desligado no PC).
+  - Win+X com um símbolo por item; Win+P com "Ajustes de Tela...".
+  - Cores: barra de painel, Roda / Controles RGB / Lápis (48), amostra, conta-gotas e cores guardadas.
+    Fontes: Coleção (Todas / Monoespaçadas), Família, Tipo, Tamanho com campo, lista e régua.
+  - Referências e comparações lado a lado em docs/janelas-windows-mac-refs/ (LEIA-ME.md).
+  - Instalado no PC: rust-6b6df93 (backup bin-antes-polimento-2026-12-05). Conferido ao vivo: a Executar nova abre
+    na frente e o Esc fecha a original.
+  DESFAZER: git revert 6b6df93 9757a96 0d22d4e 9b5fc67 (ramo do Rust) e reinstalar o backup.
+
+[2026-12-05 05:50] Ajustes: o que o Ajustes do macOS 15/26/27 tinha e o nosso não; instalado no PC (Rust c678ddc, 4fd5e91, 7e54718)
+  - Levantamento com as capturas reais do macOS 27 (macOS27-Theme-Reference\512pixels) e as chaves que o Shell lê sem
+    opção no Ajustes: docs/ajustes-windows-inventario.md, seção "Do Mac" (o que entrou, o que ficou de fora e por quê).
+  - Novo (w_mac.rs): Som > Efeitos Sonoros (som de alerta com os sons do Mac, volume de alerta, som ao ligar, sons da
+    interface, som ao mudar o volume); Tela Bloqueada no layout do macOS 27 (tela na bateria/adaptador, exigir senha,
+    mensagem, nome e foto, botões de desligar no início de sessão, bloqueio dinâmico); Game Center (Modo de Jogo,
+    Barra de Jogo, capturas, controles); Geral > AirDrop e Continuidade, Preenchimento Automático e Senhas,
+    Compartilhamento (nome do computador, Área de Trabalho Remota), Time Machine; tipo de conta em Usuários; sugestões
+    da web no Spotlight; sacudir o ponteiro; Experimental > Janelas do Windows no visual do Mac. 12 línguas.
+  - Shell: sons_interface e som_volume_feedback; o desvio do Configurações agora também pelo aparecer da janela (aberto
+    por processo de fundo ele não vem para a frente).
+  - Conferido: fotos --foto em en, pt e ja e --textos-faltando sem textos sem tradução; --teste-ajustes=mac= mudou e
+    devolveu igual o som de alerta, o CONSOLELOCK (sem administrador o Windows recusa: a página pede e usa o powercfg
+    elevado) e o AirDrop. Desvio ao vivo: ms-settings:display virou o Ajustes em Telas; ajuste devolvido (ausente).
+  - Instalado no PC do HEAD 7e54718 (cópia limpa numa pasta temporária, build-rust -Unica, WacOSSetup --teste
+    instalar; o Setup reabriu o Shell: "pronto: 15 apps no Dock", sem panico.log).
+  DESFAZER: git revert 7e54718 4fd5e91 c678ddc (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 06:35] Barra do Mac: trava/some e polimento (Rust b7727de, 3a76e4f, docs fba995a)
+  - b7727de: recusa por 4 trocas dura 30 s (antes, para sempre); janelas puladas com o Windows "ocupado" entram numa
+    fila e são tentadas a cada 3 s; foto da janela inteira fora do Chromium a cada 30 s; linhas "barra:" no shell.log
+    (diagnóstico da WacOSWindow.dll por WM_COPYDATA 'JLOG').
+  - 3a76e4f: o grupo do app acaba no primeiro vão de linhas vazias (o ícone de baixo do Discord fazia recusar).
+  - Tabela app por app em docs/barra-titulo-apps.md; antes/depois em docs/barra-titulo-antes-depois.png.
+  - Instalado no PC: rust-b7727de e depois rust-3a76e4f (o Setup reabriu o Shell sozinho). Backup do ajustes em
+    %LOCALAPPDATA%\WacOS-backups\ajustes-titlebar-*.txt. Limpo o target-unica do wacos-finder e do windows (artefato
+    velho quebrava a build: "crate windows required in rlib format").
+  DESFAZER: git revert 3a76e4f b7727de (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 16:16] Safari: a lista do que faltava (Rust 59497fc)
+  - Downloads: pausar, continuar, cancelar, mostrar no Finder, tirar da lista; Ajustes > Geral: pasta dos downloads e
+    "perguntar onde salvar".
+  - Favoritos com pastas (Página Inicial, barra, menu e lateral), tela Editar Favoritos (renomear, mover, apagar,
+    subir, pasta nova), importar/exportar HTML; o import do Chrome mantém as pastas.
+  - Histórico: busca, apagar um site, "Remover itens do histórico" (podado ao abrir). Lista de Leitura: lido/não lido
+    e cópia offline (MHTML). Página Inicial: imagem de fundo e Abas Fechadas Recentemente. Janela privada: aviso das
+    extensões.
+  - Leitor: fonte, tamanho, tema (branco/sépia/cinza/preto), Ouvir a Página, Leitor automático por site.
+    Picture in Picture e Visualizador de Vídeo (DevTools com gesto do usuário).
+  - Ajustes: Preenchimento, Senhas (apagar), Segurança (aviso de fraude, JavaScript, bloquear pop-ups com aviso no
+    campo), Sites (permissões por site com a pergunta do Safari, zoom lembrado por site, Leitor automático).
+  - Grupos de Abas guardados (menu e barra lateral, renomear, apagar), barra de abas que rola com muitas abas, prévia
+    da aba ao passar o mouse, arrastar a aba para fora vira janela, Window > Merge All Windows e lista das janelas.
+  - Extensões: atualização uma vez por dia pela loja, Detalhes com as permissões, ícone escuro ganha fundo claro.
+  - Campo de endereço desenhado pelo Safari (seleção clara, cursor, Ctrl+A/C/V/X, Shift+setas, arrastar).
+  - Conferido: compila, testes ok, fotos (Editar Favoritos, Sites, sugestões com o campo novo, Segurança), teste
+    --testar-sugestao com o campo novo (foi ao GitLab). Instalado no PC só o WacOSSafari.exe.
+  DESFAZER: git revert 59497fc (ramo do Rust) e devolver o exe de %LOCALAPPDATA%\WacOS-backups\safari-20261205-1615.
+
+[2026-12-05 12:40] Issues do GitLab #7 a #13 (Rust c4bdb21, a676e1e, 18d00f9; main 6fdc7bd; não instalado)
+  - #9 (Atualização ainda no GitHub na build-67): o pacote copia tools\atualizar-github.ps1 do main, que era o velho.
+    Copiado o do ramo do Rust (GitLab + SHA-256 obrigatório) para o main (6fdc7bd). Textos do Ajustes já em GitLab.
+  - #11 (Comprimir falha em algumas pastas): o tar.exe caía com emoji no nome (access violation), desistia do zip por
+    um arquivo em uso e entrava em junções. O Finder agora comprime e expande com a crate zip (zipar.rs): nomes UTF-8,
+    hora local, junções vazias, itens que não abrem ficam de fora e são contados. Testado com --teste-comprimir: emoji,
+    arquivo travado (1 de fora), junção e caminho longo, comprimindo e expandindo de volta.
+  - #12 (pedido): Alt+` alterna as janelas do app da frente (Shift para trás), pelo scan code 0x29; fica com o Windows
+    nos teclados ja/ko/zh (IME). alternar_janelas_app=0 desliga. Não testado ao vivo.
+  - #13 (InDesign/Illustrator sem clique nas ferramentas): indesign.exe e illustrator.exe na lista EXCLUDED_EXE da DLL
+    das janelas, como o Premiere (#219) e o SolidWorks (#369). Sem os apps no PC para testar.
+  - #7 (trava e fecha ao trocar de mesa), #8 (semáforos no Edge/VS Code/Spotify/Brave) e #10 (commits num fork do
+    GitHub): sem mudança aqui. A #8 é da sessão da barra de título (0930b93 já deixa Brave e os navegadores não
+    medidos com os próprios botões).
+  Compilado (shell e Finder, release).
+  DESFAZER: git revert c4bdb21 a676e1e 18d00f9 (ramo do Rust); git revert 6fdc7bd (main).
+
+[2026-12-05 16:25] Bugs do Discord, rodada 7 (Rust 5370226; vai na próxima build)
+  - shell apps.rs: janelas da Steam (steamwebhelper.exe) contam como o steam.exe; a Steam fixada pelo helper abre o
+    steam.exe; um .exe fixado abre na pasta dele (jogos da Steam não abriam pelo Dock; Kappo).
+  - shell launchpad.rs: busca longa fica recortada na caixa e rolada até o fim ("Overtyped"); Ctrl+Backspace apaga a
+    palavra em vez de pôr um quadrado (também no nome da pasta).
+  - finder vistas.rs: celulares e câmeras (MTP) aparecem em Este Computador e abrem no Explorador (Kappo).
+  Conferido: foto do Launchpad (busca longa e "term"), cargo build do Shell e do Finder. NÃO instalado.
+  Sem teste: Steam ao vivo, celular ligado por USB.
+  DESFAZER: git revert 5370226 (ramo do Rust).
+
+[2026-12-05 16:55] Mapas: cartão do perfil como o da conta Apple no Mac e botões em liquid glass (Rust 9dc6d43). O
+  botão da conta mostra a foto da conta do Windows; o clique abre um cartão de vidro com foto, nome e e-mail da conta
+  Microsoft (lidos no PC: AccountPicture e IdentityCRL; nada sai do PC), e o grupo Relatórios (página de feedback do
+  Maps da Apple) e Ajustes (cartão com Tipo de Mapa, Mostrar o Tempo, Limpar Recentes). Botões do mapa (tipo +
+  localização, zoom, bússola), conta, mini da lateral, pílula do lugar e tempo em liquid glass. Corrigido: o título
+  da página inicial ("Apple Maps: Directions...") virava recente (os gravados saem) e " - Map & Directions" sai dos
+  nomes. Testado pelo CDP e --foto.
+  DESFAZER: git revert 9dc6d43 (ramo do Rust).
+
+[2026-12-05 16:52] Safari: cor de destaque e tema trocando na hora (Rust d608bc9)
+  - Cor de destaque do WacOS (grafite) no Safari: seleções, sugestões, botões e o campo de endereço.
+  - Visual (Sequoia/Tahoe/Golden Gate), grafite e claro/escuro trocam com a janela aberta: confere a cada segundo e
+    no WM_SETTINGCHANGE; claro/escuro também muda o prefers-color-scheme das páginas e a moldura.
+  - Leopard continua caindo no visual do Sequoia (o Safari não tem desenho Leopard).
+  - Instalado no PC só o WacOSSafari.exe (backup em %LOCALAPPDATA%\WacOS-backups\safari-20261205-1651).
+  DESFAZER: git revert d608bc9 (ramo do Rust) e devolver o exe do backup.
+
+[2026-12-05 17:05] Safari: voltar para o Golden Gate travava a barra de cima (Rust 76cd8ce)
+  - Ao sair do Tahoe/Sequoia para o Golden Gate o Safari trocava da Composição para o desenho comum e a camada
+    antiga da Composição ficava por cima. Agora desenha sempre pela Composição; no Golden Gate só o vidro da barra
+    lateral é desligado. Conferido com --testar-temas (Golden > Tahoe > Sequoia > Golden): igual ao Golden direto.
+  - Instalado no PC só o WacOSSafari.exe.
+  DESFAZER: git revert 76cd8ce (ramo do Rust) e devolver o exe anterior de %LOCALAPPDATA%\WacOS-backups.
+
+[2026-12-05 17:05] Barra do Mac: estresse dos botões (Rust a27a8cb, 93599d1, db20225, 2c82362)
+  - a27a8cb: fora do Chromium os botões ficam sempre à esquerda (o WhatsApp ia para a direita); a filha
+    ReunionWindowingCaptionControls do WinUI ganha região vazia (os botões do Windows apareciam ao arrastar,
+    maximizado e sem foco), devolvida na recusa e ao soltar.
+  - 93599d1: o Shell também pega a janela ao vir para a frente ou ao deixar de estar escondida pelo DWM (Proton VPN
+    voltando da bandeja ficava sem a barra).
+  - db20225: Chromium estreito (Claude ~600 px) leva o grupo com vão de 8 pt em vez de recusar.
+  - 2c82362: a recusa logo depois de mudar de tamanho também precisa de uma 2ª medida (Claude sumia por 6 s).
+  - Teste: tb-estresse.ps1 em C:\Users\Public (mover, estreitar, alargar, maximizar, restaurar, minimizar), sem
+    SendInput, no WhatsApp, Proton VPN, Discord e Claude.
+  DESFAZER: git revert 2c82362 db20225 93599d1 a27a8cb (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 17:20] Mapas: o botão da lateral fica na linha dos semáforos. No Golden Gate o centro estava em 21 pt (os
+  semáforos ficam em 26 pt): ficava mais alto e encostado na borda de cima. Agora centro em 26 pt no Golden Gate e no
+  Tahoe (medido pelo CDP), e no Golden Gate em liquid glass como os outros botões.
+  DESFAZER: git revert do commit "Maps: sidebar button lines up with the traffic lights" (ramo do Rust).
+
+[2026-12-05 17:20] Propriedades do Windows -> Obter Informações do Mac, também unidades e atalhos (Rust abdfea2, 7a4a925)
+  - Finder (Obter Informações): título "Informações de x" (inglês "x Info") com o ícone pequeno, "Onde" com as pastas
+    separadas por ▸, "Oculto" ao lado de "Bloqueado" (o atributo que a folha do Windows tinha), unidade com Formato,
+    Capacidade, Disponível e Usado, atalho com a linha "Original". Referência: 512 Pixels, Finder Get Info (macOS 27).
+  - Shell: a folha de uma unidade (pelo "Drive C:" da pizza) e a de um atalho (a aba Geral é pedida com
+    PSM_SETCURSEL) também viram o Obter Informações. Conferido ao vivo: pasta de teste, Local Disk (C:) e um .lnk de
+    teste abriram o Obter Informações (shell.log "propriedades: ... -> Obter Informações do Finder").
+  - Instalado no PC: rust-7a4a925 (backup bin-antes-info2-2026-12-05, com o ajustes.txt) e ligado
+    propriedades_mac=1 (antes não havia a linha). A primeira compilação falhou por metadados corrompidos na pasta de
+    compilação (target-unica apagada e refeita); o instalador daquela vez reinstalou o pacote anterior, sem dano.
+  - Antes/depois em docs/janelas-windows-mac-refs/comparacao-propriedades-*.png.
+  DESFAZER: propriedades_mac=0 no ajustes.txt; ou git revert 7a4a925 abdfea2 (ramo do Rust) e reinstalar o backup.
+
+[2026-12-05 21:00] 55 merge requests do GitLab portadas para o Rust (lote em claude/mrs-gitlab-port3, fast-forward até 1463cf13)
+  - Portadas sem ajuste: !3 !8 !10 !11 !13 !14 !16 !17 !24 !25 !35 !36 !37 !39 !48 !52 !53 !54 !55 !59 !60 !64 !65 !66 !67
+    !69 !71 !72 !73 !75 !76 !78 !79 !81 !83 !84 !85 !86 !87 !88 !89 !90 !91. Cada uma num commit, autor em Co-authored-by.
+  - Com ajuste no porte:
+    !12 junto com o limite de fim de mês da !10; !26 e !27 juntadas ao finder_held e ao Cmd+Tab que o branch já tinha;
+    !28 zera as recusas só no SIZE_RESTORED (mantém a trava anti-pisca); !38 por cima da !52 (sem o clear_icons);
+    !47 reaproveita som::esconde_osd_windows (sem um 2º SetWinEventHook); !49 sem WS_EX_NOACTIVATE (teclado na mesa);
+    !58 pausa de 100 ms quando IsHungAppWindow (laço da sentinela não gira a 100%); !77 Ctrl+Backspace sempre para a
+    Lixeira; !82 só a parte Rust, "delete" mantém o rótulo do Windows, "Criar Atalho" traduzido nos 12 idiomas;
+    !93 sem animação com Reduzir movimento; !94 nome traduzido só para atalhos dos nossos WacOS*.exe.
+  - Rebase sobre o branch duplicou o bloco da App Store nos idiomas; corrigido (commit "Language files: drop the block
+    duplicated..."), conferido que nada do upstream sumiu.
+  - Compilado (release, workspace) e testes de shell, comum, lembretes, contatos e finder passando. Não instalado no PC.
+  - GitLab: aceitas pelo botão de merge (API) !52, !58, !39 (main 65e01f1f, 241f0139, dd434afc). Push da sincronização
+    do rust-teste foi recusado pela checagem de permissão (nada foi enviado). A sessão "Teste briefing completo" pediu
+    para parar as ações no GitLab até o usuário decidir.
+  DESFAZER: git revert <commit> de cada porte no ramo do Rust (lista em dist/notas-proxima-build.md, seção Community
+  merge requests); no GitLab, git revert -m 1 dd434afc 241f0139 65e01f1f.
+
+[2026-12-05 17:25] Barra do Mac: bugs do Discord da build 67 (Rust b152403e)
+  - Modo 1: HTCLOSE/HTMAXBUTTON/HTMINBUTTON/HTHELP viram HTCAPTION (× vermelho no WinBox maximizado, michitta).
+  - keep_above: camada logo abaixo de janela "sempre por cima" vai para HWND_TOP (apps presos por cima, 3bly).
+  - Sem ShellMensagens e sem WacOSTitleBars por 20 s, a DLL solta cada janela (botões ficavam depois de fechar, Austin).
+  - Instalado rust-b152403e (contém a 7a4a9255 que estava no PC). WinBox e fechar o WacOS sem teste ao vivo.
+  DESFAZER: git revert b152403e (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 21:00] GitHub de volta como espelho (github.com/renzyxreal/WacOS) e atualização GitHub primeiro
+  - GitHub novo: main = build-67 (c197c85) + .gitattributes (src/ C++ fora das linguagens) + README; tag e release
+    build-67 com o WacOS-build-67.zip (mesmo SHA-256 do GitLab). origin aponta para renzyxreal/WacOS.
+  - Atualizador (Rust bbff33af; main 557282b4): tools/atualizar-github.ps1, WacOSSetup, Ajustes e WacOSTroca procuram
+    primeiro a release mais nova do GitHub e só depois o atualizacao.json do GitLab; cada fonte só baixa do próprio
+    projeto e o SHA-256 continua obrigatório. Testado o -Verificar com GitHub e com GitHub fora (caiu no GitLab).
+  - README no GitHub (8b73e398) e no GitLab (fbe23185): estrelas, downloads, forks e build vindos do GitHub, botão
+    Download para a release do GitHub, selo "also on GitLab"; seção de rede e de atualizações explicando a ordem.
+  DESFAZER: git revert bbff33af (ramo do Rust) e 557282b4 (main); no GitLab git revert fbe23185; no GitHub
+  git revert 8b73e398 2f06796b.
+
+[2026-12-05 17:45] Safari: faixa clara ao ampliar, opções da Página Inicial e última sessão (Rust e414d4a1)
+  - Ampliada, a moldura que passa da área útil aparecia cinza-clara pela barra de menus e pelo Dock (DWM na
+    janela inteira por causa do vidro). Agora a janela ampliada é recortada na área do cliente (= área útil).
+  - Página Inicial: Favoritos podem ser desligados (Personalizar e Ajustes). Ajustes > Geral: "janelas e abas novas
+    abrem com" Página Inicial, Página Vazia ou Página Inicial Própria (definir pela página atual ou digitando).
+  - "O Safari abre com: Todas as janelas da última sessão" (como o "continuar de onde parou" do Chrome): agora cada
+    janela guarda as abas num arquivo (perfil\sessao\<pid>.txt); fechar uma janela com outras abertas não a traz de
+    volta; ao desligar o Windows todas guardam.
+  - Instalado no PC só o WacOSSafari.exe.
+  DESFAZER: git revert e414d4a1 (ramo do Rust) e devolver o exe anterior de %LOCALAPPDATA%\WacOS-backups.
+
+[2026-12-05 17:45] Limites: janelas debaixo da barra ao acordar/entrar (Rust 4ae40613, Huli_Reece)
+  - Ao acordar (WM_POWERBROADCAST 0x12/7) o Shell reaplica a área de trabalho; ao acordar e a cada vez que outro
+    programa devolve a área para a tela inteira, limites::reconferir_todas() confere todas as janelas 0,7/2,5/6 s depois.
+  - Instalado rust-4ae40613. Sem teste ao vivo do acordar (exige suspender o PC); a DLL já impede mover de fora para
+    debaixo da barra com a área certa.
+  DESFAZER: git revert 4ae40613 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 18:15] Barra do Mac: teste antes da atualização na rust-d712d756 (com os MRs portados)
+  - Estresse (10 passos) sem regressão: Claude, WhatsApp, Proton VPN, Discord, Chrome e Notes do WacOS; fotos da
+    Calculadora e do Finder; nenhuma janela "sempre por cima"; ShellReiniciar e os 6 apps voltam com os botões em 9 s.
+  - Achado: Claude voltando ao tamanho grande ficou 18 s recusado (janela sem foco só era medida de novo ao mudar).
+    Corrigido no Rust 4b764ef5 (recusada: medir de novo a cada 3 s no Chromium, 10 s fora). NÃO instalado (pedido).
+  DESFAZER: git revert 4b764ef5 (ramo do Rust).
+
+[2026-12-05 23:30] GitLab: merge requests que não quebram o código mescladas na main (pedido do usuário, uma por vez)
+  - Pelo botão de merge (API), cada uma com mensagem própria e intervalo de ~40 s: !3 !8 !10 !11 !13 !14 !16 !17 !24 !25 !35 !36 !37 !39 !47 !48 !52 !53 !54 !55 !58 !59 !60 !64 !65 !66 !67 !69 !72 !73 !75 !76 !78 !79 !81 !82 !83 !84 !85 !86 !87 !93 
+  - Antes: as candidatas foram mescladas juntas numa worktree sobre a gitlab/main, workspace compilado (release) e testes
+    de shell, lembretes, contatos e finder passando. Depois: a main do GitLab (59b9d725) compilada de novo, ok.
+  - Ficaram de fora: !38 !77 !71 !12 !26 !27 (conflitam com a main ou com outra já mesclada; precisam de rebase do autor;
+    no Rust já estão portadas); !28 !49 !94 (a versão da MR traz regressão; no Rust entraram corrigidas); !88-!91
+    (fechadas pelo autor); as que pedem correção e as que dependem de conferir o visual (lista em gitlab-mrs-05-12).
+  - Sem comentários, sem fechar MR, sem push direto, sem build nova. A próxima sincronização do rust-teste traz as
+    versões do ramo do Rust (com os ajustes do porte).
+  DESFAZER: git revert -m 1 <merge> de cada uma na main do GitLab.
+
+[2026-12-05 18:40] Instalador: escolha do idioma antes de tudo (Rust d184a4c0) e links do projeto no GitHub (d712d756)
+  - Primeira tela nova (Page::Lang), no estilo do Instalador do macOS: os 13 idiomas do WacOS pelo nome nativo; a
+    tela muda de idioma na hora. Começa no idioma= do ajustes.txt ou no da interface do Windows. Voltar na
+    Introdução/Início leva de volta a ela. Não aparece em --atualizar, --desinstalar e --teste.
+  - Textos do instalador traduzidos para es, fr, de, it, ja, zh, ko, ru, pl, tr, vi em
+    rust-teste/comum/idioma/instalador_<l>.inc (chave "pt|en", lida pelo tr_pick; o build.rs lê os arquivos).
+  - Ao instalar (não na atualização), grava só a linha idioma=<código> do ajustes.txt; o resto do arquivo fica igual.
+  - --idioma <código> força o idioma (fotos: WacOSSetup --idioma ja --foto <pasta>). Conferido em pt, ja e de.
+  - Links do projeto (Ajustes, Setup, Aplicativos instalados, Favoritos do Safari) abrem github.com/renzyxreal/WacOS.
+  DESFAZER: git revert d184a4c0 d712d756 (ramo do Rust).
+
+[2026-12-05 23:50] GitLab: comentários pedindo correção postados (pedido do usuário, um por vez, ~40 s de intervalo)
+  - !18 !19 !20 !22 !2 !31 !42 !9 !50 !56 !68 !70. Textos em inglês, os mesmos de gitlab-mrs-05-12 (notas),
+    atualizados onde a !3 e a !17 já entraram na main. Nenhuma MR foi fechada.
+
+[2026-12-05 18:40] Barra do Mac: WhatsApp e Proton VPN piscando com o mouse na barra (Rust c25bc806)
+  - Com o mouse no grupo movido (ícone/título do WhatsApp, menu do Proton) a faixa refazia a foto da janela inteira a
+    cada 250 ms (PrintWindow com conteúdo do DWM) e o WinUI piscava. A refoto do realce agora é só no Chromium.
+  - Instalado rust-c25bc806 (contém a d184a4c0 que estava no PC). Falta o usuário conferir com o mouse.
+  DESFAZER: git revert c25bc806 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 19:35] Barra do Mac: cor instantânea e menos pisca (Rust b8267882, f7e26240, diagnóstico ae0d918f/3d27d417/62b37bae)
+  - Cor por estado (ativa/inativa) lembrada em HKCU\Software\ShellProprio\MacJanela\Cores ("exe|classe|propria-ativa"):
+    a faixa abre e troca de estado já na cor certa; troca de tema relê a cada 33 ms por 1,5 s; releitura rápida 33 ms.
+  - Pintura igual à anterior (hash dos pixels) não vai para a composição; fora do Chromium sem foto periódica, sem foto
+    ao ativar e sem foto com a barra coberta; gancho EVENT_OBJECT_REORDER no próprio app devolve a faixa ao topo das
+    filhas na hora (o WinUI subia uma filha ao ativar).
+  - Diagnóstico no shell.log: "barra: ... 5 s: N pinturas (M iguais), fotos, trocas de cor, WinUI, topo" e "cor certa
+    já ao ativar (lembrada)" / "cor errada ao ativar: certa N ms depois".
+  - Medido no uso real (19:24-19:26): 0 fotos da janela; cor certa no 1º quadro em Discord, ChatGPT, Claude e WhatsApp.
+  - Instalado rust-62b37bae.
+  DESFAZER: git revert 62b37bae f7e26240 3d27d417 ae0d918f b8267882 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 21:15] Barra do Mac: canto do Claude indo de um lado para o outro (Rust 80dd8535)
+  - Com o mouse no grupo copiado para a borda direita (⤢ e ▭ do Claude) a foto a cada 250 ms pegava o realce do
+    app, a medida do grupo mudava e a cópia andava; agora, com o mouse em cima, lugar/tamanho/recusa ficam congelados
+    e só a imagem é refeita. Diagnóstico: fotos da janela agora contadas (antes sempre 0, linhas erradas) e mudanças de
+    lugar das cópias.
+  - Teste simulado (mensagens à faixa): 20 fotos/5 s com o mouse em cima, 0 mudanças de lugar. Instalado rust-80dd8535.
+  DESFAZER: git revert 80dd8535 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 21:30] Barra do Mac: canto do Claude ainda oscilava (Rust 5e332fe7)
+  - O usuário testou a 80dd8535: "continua". shell.log 21:17:01: 7 fotos e 4 mudanças de lugar das cópias em 5 s.
+    O congelamento só valia com o mouse exatamente na cópia; agora vale com o ponteiro em qualquer ponto da barra e
+    enquanto a refoto do realce roda. Foto periódica que não serviu espera o próximo período (antes, a cada 33 ms).
+  - Teste simulado: 16-18 fotos/5 s com o mouse em cima, 0 mudanças de lugar. Instalado rust-5e332fe7.
+  DESFAZER: git revert 5e332fe7 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 21:55] Ableton caindo na WacOSWindow (Rust 390cc9d9)
+  - Dumps (LocalAppData\CrashDumps) das 21:15 (c0000409, abort por falta de memória) e 21:17 (c0000005 em memcpy):
+    diag_barra <- overlay_proc. Mapeado recompilando a 80dd8535 com PDB e casando as funções pelo .pdata.
+  - Causa: 6 cópias da DLL no Ableton, todas com o Info na mesma propriedade "MacJanelaInfo"; o gancho de
+    reordenação de uma cópia antiga escrevia no Info de uma nova com o layout antigo e estragava a String do
+    diagnóstico. Agora a propriedade leva o endereço do módulo e o diagnóstico não usa String.
+  - A quebra das 18:52 é no driver da NVIDIA (nvwgf2umx.dll), não na DLL.
+  - Instalado rust-390cc9d9 (contém a 5e332fe7 do canto do Claude). Ableton estava fechado.
+  DESFAZER: git revert 390cc9d9 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-05 22:10] Barra do Mac: "Close" e ponta vermelha em cima da cópia do ▭ do Claude (Rust 9b4197da)
+  - As cópias da direita ficam em cima dos botões do Windows que o Chromium desenha; o movimento repassado leva a
+    posição real do ponteiro (dica e realce do Chromium usam ela). No Chromium o movimento não é mais repassado nas
+    cópias da direita (alvo 2/3); o véu da faixa marca o botão sob o ponteiro; a faixa da direita cobre a altura toda
+    (menos no Chrome com o gancho das abas).
+  - Conferido por mensagem: clique na cópia do ▭ abre/fecha o painel lateral do Claude e a janela continua aberta.
+  - Instalado rust-9b4197da (contém a 390cc9d9 do Ableton).
+  DESFAZER: git revert 9b4197da (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-06 16:30] Discord rodada 8: ícones dos menus viravam quadrados sem a Segoe Fluent Icons (Rust 5b85ccf0)
+  - paralax.y: menu de contexto do Finder com um quadrado no lugar de cada ícone. Os menus (comum/ctxmenu,
+    shell/menus, ícone de arquivo em ui.rs) pediam a Segoe Fluent Icons pelo nome; ela não existe no Windows 10.
+    Agora usam a família que existe (Fluent ou MDL2 Assets) e pulam o glifo que a MDL2 não tem (cjk::icon_glyph_ok).
+  - Lidos os outros relatos novos: o crash do K1ngFG (dock.rs index out of bounds, build-67) já está corrigido no
+    f850a2df; a cor fixa da barra de menus (w1zard) já existe no f3c33cf9; PowerShell, MPC-HC, Spotify RTL, Outlook,
+    Foxit, bx_console, PAYDAY 2 e o salto ao ampliar foram para a sessão da barra de título.
+  DESFAZER: git revert 5b85ccf0 (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 17:05] Discord rodada 8, barra de título e ampliar (Rust a0c8df50..6cff1c07)
+  - PowerShell no Win10 (0x04rt3m): o conhost limita o tamanho e, com só dois lados mudando, prendia a janela pelo canto
+    de baixo/direita; move_animated (mj2) devolve o canto de cima/esquerda pedido quando o app encolheu a janela. a0c8df50
+  - Spotify em árabe (RTL): janela espelhada (WS_EX_LAYOUTRTL) fica sem o modo 2 e sem o modo leve. b913f22a. Não
+    reproduzido; se o "barra de cima" do relato for a barra de menus do Shell, é do lado do Shell.
+  - Outlook novo (olk.exe) e Foxit (foxitpdfreader/foxitreader/foxitpdfeditor/foxitphantompdf) fora da DLL
+    (shell/janelas.rs EXCLUDED_EXE), como o Outlook clássico (#322). 3a6d6891, 631d0ef5. Não instalados aqui.
+  - Tranco no fim do ampliar (tuneactive, deli mi ne): second_photo (ampliar.rs) cortava a foto pela área do Windows e
+    limites::maximizada levava a janela para a área do WacOS logo depois; agora corta por principal::work_area_for. 6cff1c07
+  - Sem correção na DLL: MPC-HC (continua com o app fora da lista, então não é a DLL), bx_console no Studio Pro (pedir
+    o teste com studio pro na lista "Sem os botões do Mac"), PAYDAY 2 (jogo: a DLL não carrega nele).
+  - Instalado rust-6cff1c07 (backup ajustes-titlebar-20261206-1701.txt).
+  DESFAZER: git revert 6cff1c07 631d0ef5 3a6d6891 b913f22a a0c8df50 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-06 19:00] Features da comunidade, rodada 3 (Discord 04-06/12, GitLab, GitHub), no Rust (um commit por feature)
+  - 6a3754f3 Minimizar com Efeito Escala (minimizar_efeito=genio|escala); b4cd160b velocidade das animações
+    (anim_velocidade=100, 50-200).
+  - 5ddb5f52 Barra de menus some com janela maximizada na frente (barra_ocultar_maximizada=0).
+  - 6af19d9d Central: AirDrop abre menu com "Abrir o LocalSend" quando ele está instalado (sem chave).
+  - Alt+` entre janelas do app já existia (a676e1e4, alternar_janelas_app=1); só ganhou o interruptor nos Ajustes.
+  - 9697044a Ilha: botões aleatório e repetir no player quando o app permite (sem chave).
+  - 7813c237 Prévia do Dock: botão vermelho de fechar em cada miniatura (WM_CLOSE).
+  - 9313e2f0 Qualquer pasta fixada no Dock troca de ícone (icones-dock\Pasta <nome> <hash>.png).
+  - 8a2c508b Botão Mostrar Mesa no Dock (dock_mostrar_mesa=0).
+  - 7aada691 + 61b37b99 Discos na mesa (mesa_discos_internos=0, mesa_discos_externos=0; Abrir, Obter Informações, Ejetar).
+  - 7be0c571 Cantos arredondados na tela (cantos_tela=0, cantos_tela_raio=12; cantos_tela.rs; somem em jogo).
+  - 62e33ccd Widgets Fase da Lua, Notas e Lembretes (widget.lua/notas/lembretes.on=0; só leitura dos arquivos dos apps).
+  - 7432200d Força do contorno do Liquid Glass (vidro_contorno=100, 0-200; comum::vidro::contorno()).
+  - 871ec218 Modo agente da Ilha com serviços por chave (Groq, OpenAI...) por uma ferramenta PowerShell
+    (ilha_ia_agente_api=0; destrutivos pedem confirmação; siri_agente_api.rs).
+  - 8209fd27 Apps Padrão em Ajustes > Geral (monitor_padrao=1, calculadora_padrao=1, midia_padrao=1).
+  - e8d57ae3 Ajustes e traduções (47 textos, 12 línguas). cargo check do workspace ok. Nada instalado no PC e nada
+    testado na tela. Respostas em dist\discord-features-r3.md (não postadas); itens em dist\notas-proxima-build.md.
+  DESFAZER: git revert dos commits acima no ramo do Rust (e8d57ae3 primeiro) e reinstalar; ou desligar as chaves nos Ajustes.
+
+[2026-12-06] GitLab: os 6 MRs prontos mesclados na main e portados para o Rust ("Só os 6 prontos")
+  - Mesclados pelo botão de merge, um por vez: !101 (reinício seguro do Shell), !114 (snap cede ao FancyZones),
+    !103 (Mission Control esconde barra e Ilha), !104 (captura não pausa o papel vivo), !110 (ícones do Dock mais
+    nítidos), !111 (neve na barra e no Dock, desligada por padrão).
+  - No ramo do Rust, um commit por MR com Co-authored-by: 9cd77e5f !101, 037d180f !114, ed0be238 !103, 3470f99a !104,
+    64766eec !110, 78e1a9bf !111. Workspace compilado (release).
+  - Não comentados: o resto fica para responder com a build-68 (revisão em gitlab-mrs-06-12 nas notas).
+  DESFAZER: git revert 9cd77e5f^..78e1a9bf (ramo do Rust); no GitLab, git revert -m 1 de cada merge.
+[2026-12-06 17:50] Canto do Claude: sem o véu de realce nas cópias da direita do Chromium (Rust df70465c)
+  - Relato: "ainda aparece quando passa o mouse ali no canto". Os 4 ícones do print (+, nova janela, ⤢, ▭) são do
+    próprio Claude (foto do app pelo PrintWindow, sem a faixa, mostra os mesmos). Mouse simulado em 4 pontos do canto:
+    nenhum pixel mudou na tela (dup.exe), sem dica Close. Desde 9b4197da o mouse não vai mais ao app ali; o véu era a
+    única coisa que surgia com o mouse de verdade. Tirado no Chromium (seta e grupo da direita).
+  - Instalado rust-df70465c (backup ajustes-titlebar-20261206-1747.txt). Não conferido com o mouse de verdade.
+  DESFAZER: git revert df70465c (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-06 20:30] GitHub #14 (sobra da rodada 3): barra do Windows nos monitores secundários, no Rust (751ceee1)
+  - barra_windows_secundaria=0. Ligado: Shell_SecondaryTrayWnd fica visível (a principal continua escondida), o Dock
+    só no monitor principal, a work area dos secundários reserva a barra; põe MMTaskbarEnabled=1 guardando o valor
+    antigo em barra_windows_monitores_antes (volta ao sair). Ajustes > Mesa e Dock > Dock. Traduções nas 12 línguas.
+  - #3, #6, #10 já entraram na rodada 3; #13 (Downloads abre e fecha) já corrigido em 5a731314; Firefox já tem a
+    barra Mac com a opção experimental; Gerenciador de Tarefas no visual do Mac e a variante Dock no secundário ficaram
+    de fora. cargo check ok; não testado (sem dois monitores).
+  DESFAZER: git revert 751ceee1 (ramo do Rust) e reinstalar; ou desligar o ajuste.
+[2026-12-06 17:58] Abas dos diálogos no visual do Mac não trocavam em alguns apps (Rust 0ca1127c, GitHub #17)
+  - controles.rs: o clique no segmento virava TCM_SETCURFOCUS, que não faz nada se a aba já tem o foco e o app trocou
+    a escolhida por código. Agora o clique vai ao retângulo real da aba (TCM_GETITEMRECT, LBUTTONDOWN/UP no controle),
+    que escolhe e avisa o app; o SETCURFOCUS fica de reserva. Não reproduzido (o app do print não está aqui).
+  - GitHub #8 / GitLab #8 (Brave/Edge com os semáforos na 1ª aba, VS Code/Spotify sem): já coberto pela 0930b93 (navegadores
+    sem suporte ficam com os botões deles) e pelo modo barra própria experimental; nada novo nesta rodada.
+  - Instalado rust-0ca1127c (backup ajustes-titlebar-20261206-1756.txt).
+  DESFAZER: git revert 0ca1127c (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 18:07] Dica "Close" no canto do Claude com o mouse de verdade (Rust 308ba793)
+  - Causa: a faixa media 35 px (a cor da barra do Claude) e os botões do Windows dele têm 36 (y 30..65). Na linha y=65
+    WindowFromPoint dava a janela do Claude e o WM_NCHITTEST dela HTCLOSE/HTMINBUTTON/HTMAXBUTTON: o mouse cruzando essa
+    linha acendia o Fechar e a dica ficava. Agora cada amostra da barra (sample_bar) pergunta ao app até onde vai o HTCLOSE
+    perto da borda direita (medir_botoes) e bar_rect nunca fica mais baixa. Depois: faixa 30..66 no Claude, 30..70 no
+    Chrome, sem HTCLOSE logo abaixo da faixa no Claude, Chrome e Discord.
+  - Print 297 (Chrome): não é defeito. O Chrome (0..1720) e o Claude (1720..3440) estão lado a lado; o semáforo e os
+    ícones cortados na borda direita do print são o começo da janela do Claude.
+  - Instalado rust-308ba793 (backup ajustes-titlebar-20261206-1805.txt). Não conferido com o mouse de verdade.
+  DESFAZER: git revert 308ba793 (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 18:12] Barra própria: botões do Windows escondidos respondem como barra de título (Rust 896b242e)
+  - Segunda proteção para o "Close" do Claude: no modo 2, com a faixa à mostra e não recusada, o WM_NCHITTEST da janela
+    troca HTCLOSE/HTMAXBUTTON/HTMINBUTTON por HTCAPTION (o modo 1 já fazia, b152403e). Conferido: Claude e Chrome dão 2
+    onde davam 8/9/20. Faixa recusada: os botões do Windows continuam valendo.
+  - Avaliado e NÃO feito: tirar WS_MINIMIZEBOX/WS_MAXIMIZEBOX do estilo (o ampliar, o Win+↑, o menu da janela e várias
+    checagens da DLL dependem deles) e um ajuste liga/desliga (sem caso em que se queira os botões escondidos ativos).
+  - Print 298: Chrome e Claude lado a lado; o semáforo e o "+ Cr..." são do Claude. Não é defeito.
+  - Instalado rust-896b242e (backup ajustes-titlebar-20261206-1810.txt).
+  DESFAZER: git revert 896b242e (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 18:20] Chrome: risco e ponta vermelhos do Fechar no canto direito (Rust e7df8b46)
+  - Causa: com o gancho das abas a região da faixa à direita parava na altura medida da linha das abas, 1 linha acima do
+    fim do Fechar do Chrome (aceso por baixo: risco vermelho); e o canto de 8 pt da nossa cor não casava com o do DWM
+    (ponta vermelha). Agora a região vai até o fim dos botões do Windows (botoes_h) e a cor por cima deles tem canto reto.
+    Fotos antes/depois em C:\Users\Public\wac-fotos\chrome-canto-x3.png e chrome-canto-depois-x3.png.
+  - Encolher a área reservada pelo Chrome (trailing exclusion no gancho das abas): não feito; os botões continuam lá
+    desenhados pelo Chrome e o + de nova aba iria para baixo da faixa.
+  - Instalado rust-e7df8b46 (backup ajustes-titlebar-20261206-1816.txt).
+  DESFAZER: git revert e7df8b46 (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 19:36] Chrome: o risco vermelho do Fechar voltou com a e7df8b46 instalada (Rust 181ffb82)
+  - Causa: a medida dos botões do app (medir_botoes) passava pelo nosso próprio filtro de hit-test, que com a faixa à
+    mostra troca Fechar/Ampliar/Minimizar por barra de título. Na 2ª medida (redimensionar, ampliar) dava 0 e a faixa
+    voltava a parar 1 linha acima do fim do Fechar (medido no PC: faixa 30..68, Fechar até 69).
+  - Agora a medida lê o hit-test real do app (MEDINDO_BOTOES) e as mensagens de mouse da área não-cliente em cima dos
+    botões escondidos vão direto ao DefWindowProc como barra de título: o Chrome nem vê o mouse ali, não acende nem
+    fecha. Arrastar, duplo clique e o menu da janela continuam.
+  - O bloco cinza com semáforos e "+ Criar" à direita do Chrome no print 300 é a janela do Claude encostada (x>=1720).
+  - Foto depois: C:\Users\Public\wac-fotos\chrome-canto-181-x3.png (canto preto liso).
+  - Instalado rust-181ffb82 (backup ajustes-titlebar-20261206-1935.txt).
+  DESFAZER: git revert 181ffb82 (ramo do Rust) e reinstalar a build anterior.
+[2026-12-06 21:10] Discord rodada 9: pasta do Salvar e tela cheia do Stremio (Rust 41d3658e, cfe7df13)
+  - Ren! (FL Studio / navegador): o Abrir/Salvar do WacOS abria sempre na última pasta usada naquele programa,
+    mesmo quando o programa pedia uma pasta (SetFolder/SetSaveAsItem, ex.: a pasta do projeto ao exportar).
+    Agora a DLL do diálogo manda --pasta-fixa e o Finder só usa a pasta lembrada quando o programa deu apenas a
+    pasta padrão (SetDefaultFolder), como o diálogo do Windows. O log (bin\dialogo.log) mostra --pasta-fixa.
+  - Mike (Stremio): o Dock ficava por cima do vídeo em tela cheia. Apps Qt deixam 1 px de borda em tela cheia e a
+    área de conteúdo não cobria o monitor. Janela sem barra de título cobrindo o monitor, com o conteúdo a até 2 px
+    das bordas, agora conta como tela cheia. Não testado com o Stremio (não instalado aqui); o glitch ao reabrir
+    pelo Dock (vídeo) não deu para ver e foi pedido mais detalhe.
+  - Triagem sem código: Notas sem redimensionar (⃟) = mesmo bug da 9b388a8, já na build-68; o resto dos posts foi
+    só conversa nos tópicos já respondidos na rodada 8. Respostas em dist\discord-respostas-r9.md (não postadas).
+  DESFAZER: git revert cfe7df13 41d3658e (ramo do Rust) e reinstalar a build anterior.
+[2026-12-07 16:40] Discord rodada 10: a Ilha piscava ao abrir o Launchpad (Rust 005247ea)
+  - meedo (Sequoia): o Launchpad abre TOPMOST por cima de tudo e a Ilha (o "notch") sumia atrás dele até a próxima
+    atualização a pôr de volta. Agora o Launchpad chama ilha::raise() logo depois de aparecer, como já fazia com o
+    Dock. Não testado na tela (sem computer-use); só compilado e instalado.
+  - Triagem sem código (respostas em dist\discord-respostas-r10.md, não postadas):
+    Stremio (Mike) = cfe7df13 + PR #58 do GitHub (zarovsxk), ainda não portado; Control Center (FromTheFuture) diz
+    que o PR #27 resolveu, ainda não portado; Liquid Glass com artefatos de VRAM (S.E.V) = "fix do Blitz", sem PR
+    achado no ramo; AuthUX com ícones em quadrado (Evelyn, sinawwaf) = família "SF Pro" no AuthUX.dll + fontes SF
+    fora do C:\Windows\Fonts, código fora deste repo (sessão do bloqueio / PR do zarovsxk);
+    Chrome perde os semáforos ao passar na 1ª aba maximizado (TON) e Paint com a barra do Mac por cima do menu e
+    faixa clara no tema escuro (ZzZ) = sessão da barra de título; Launchpad com Calculator/Clock duplicados
+    (คɭ๓คг) e Dock sumindo no Zen (13Cờ Ríp Pơ) = falta detalhe; Alterar Ícone abre o Finder para escolher a imagem
+    (Leonidas) = por design; Can't Install / GitHub down / Insider lock screen = suporte.
+  DESFAZER: git revert 005247ea (ramo do Rust) e reinstalar a build anterior.
+[2026-12-07 12:50] Paint do Windows fica com a barra dele (Rust 29f88904, Discord ZzZ)
+  - A barra do Mac ficava por cima da linha Arquivo/Editar/Exibir do Paint e a faixa de ferramentas ficava clara com o
+    Windows escuro. mspaint.exe entrou no EXCLUDED_EXE (shell/src/janelas.rs), como o Outlook novo e o Foxit.
+  - Não testado no PC (o usuário não usa o Paint).
+  - Instalado rust-29f88904 (backup ajustes-titlebar-20261207-1249.txt).
+  DESFAZER: git revert 29f88904 (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-07] PRs do GitHub (renzyxreal/WacOS) #41 a #78 portadas para o Rust (930444b5..78873938)
+  - Portadas: #54 Spotlight com cursor e seleção (69fade55); #62 Launchpad em tela cheia, desligado (930444b5); #73 física
+    do Dock, desligada (ce9b84dc); #74 molas e inércia, desligadas (42c8c717; juntado ao Reduzir movimento do ocultar e à
+    Velocidade das animações); #68 limite do vidro real sob carga (2af82e9b).
+  - Em parte: #64 só o balão vazio, o teste e o TEST_LOCK (05008921; o resto já veio pelas !38/!39/!52); #69 só o .icns
+    (7319340b; sem o seletor online: catálogo padrão no GitHub Pages do autor, redirecionamento sem nova checagem; porte:
+    limite de 4 níveis nas variantes aninhadas e 64 MB); #67 só o vigia do gênio (19788110; o relógio de quadros cedendo
+    ao WM_TIMER mudaria o ritmo de toda animação); #78 ocultos no Finder e na mesa (bf04cb5d; porte: o Quick Look não
+    esmaece, atalho do bloco numérico só com NumLock).
+  - Não portadas: #41-#53, #55, #56 (mínimas); #66 (igual ao !39, já no Rust); #61 (muda as notificações mesmo desligada);
+    #65 (troca o abrir dos apps Squirrel); #70 (atalhos vêm ligados, inclusive encerrar processo e executar); #71/#76
+    (Mission Control e gestos: mudam coisas para todos e a cadeia `let ok` pode impedir o Shell de subir); #72 (gênio
+    D3D11: risco, pouco ganho); #75 (Stage Manager: reescreve o modo clássico).
+  - Strings em inglês para as opções novas (9200742f); bloco duplicado nos idiomas pelo rebase removido (78873938).
+  - Compilado do HEAD (build-rust.ps1 -Unica) e testes do shell, finder e ajustes passando.
+  DESFAZER: git revert 930444b5^..78873938 (ramo do Rust) e reinstalar o backup.
+[2026-12-07 13:00] Chrome maximizado: semáforos somem com o mouse na 1ª aba (Rust c47d3e5f, Discord TON)
+  - Causa: o realce da 1ª aba mudava a medida do ˅ (medir_seta), e com ela a área reservada no começo das abas
+    (G_SETA_AJUSTE). Maximizada, cada ajuste refaz a janela (refaz_maximizada: esconde, restaura e amplia de novo), e o
+    realce mudava a medida outra vez: os botões do Mac e a área reservada sumiam e as abas iam para a borda.
+  - Agora o ajuste só muda com o ponteiro fora da barra (como as outras medidas, 'congelado'). Não testado com o mouse
+    de verdade (sem SendInput).
+  - Instalado rust-c47d3e5f. Outra sessão instalou o mesmo commit ao mesmo tempo (12:57); os 3 cursores em uso não
+    foram copiados (iguais). Backup ajustes-titlebar-20261207-1257.txt.
+  DESFAZER: git revert c47d3e5f (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-07] Release: Safari fica fora da build-68 (Rust 3e5f3217)
+  - Decisão do usuário: o Safari ainda não está pronto. O build-rust.ps1 -Unica não copia o WacOSSafari.exe (lista
+    $foraDaRelease, junto com o WacOSTroca) e apaga uma cópia velha do dist. O código do app continua no ramo do Rust.
+  - WacOSSetup: atalhos do Menu Iniciar só para os apps que vieram no pacote. Launchpad e Spotlight já listavam os
+    nossos apps só quando o exe existe.
+  - Notas: os itens do Safari foram para a seção interna "Not in this build", prontos para quando ele entrar.
+  DESFAZER: git revert 3e5f3217 (ramo do Rust).
+
+[2026-12-07] Ajustes: "Programas excluídos" do App Nap traduzido em todas as línguas (Rust 7ccd1776)
+  - A linha, a nota e a folha de edição (vindas do PR #30 do GitHub) só existiam em português e apareciam assim com o
+    WacOS em inglês. Agora o título e a mensagem da folha passam pelo tr() e as 4 frases estão nos 12
+    rust-teste/comum/idioma/idioma_<l>.inc. Conferido por foto (--foto --idioma=en/ja/de --pagina=energia).
+  DESFAZER: git revert 7ccd1776 (ramo do Rust).
+[2026-12-07 14:50] Configurações do Windows: dois conjuntos de botões e semáforos desalinhados (Rust 9f0346cd, 2bc00349)
+  - Com barra_mac_propria=1 o quadro UWP (ApplicationFrameWindow do ApplicationFrameHost) pegava a barra própria. Os
+    botões do Windows ficam na ApplicationFrameTitleBarWindow (y 352..384, 1 px abaixo da faixa 351..383), composta
+    por cima da faixa filha: os dois conjuntos juntos, os do Mac por cima do título e a linha azul antes do Minimizar.
+    Não é do hit-test (896b242e/181ffb82).
+  - O quadro UWP saiu da barra própria: propria_ok (shell/src/janelas.rs) e classe_barra_propria (shell/src/jogos.rs,
+    usada também pela DLL, que já carregada no ApplicationFrameHost pegava a janela sozinha). Apps UWP ficam com a
+    barra do Windows.
+  - Conferido: sem MacJanelaBarra na janela do Configurações; ApplicationFrameHost fora do shell.log. Foto da tela não
+    deu (a janela está atrás do Paint). O instalador não reabriu o Shell: reaberto pelo WMI às 14:48.
+  - Instalado rust-2bc00349 (backups ajustes-titlebar-20261207-1440.txt e 20261207-1447-b.txt).
+  DESFAZER: git revert 2bc00349 9f0346cd (ramo do Rust) e reinstalar a build anterior.
+
+[2026-12-07] Estilo do Launchpad para qualquer tema (pedido do Discord; Rust 77acc6c0 + 355e6e8c)
+  - Ajustes > Mesa e Dock > Personalizar o Dock > "Estilo do Launchpad" (launchpad_estilo): Automático (padrão, segue o
+    tema como antes), Clássico em tela cheia (a grade em qualquer tema, também no Tahoe e no Golden Gate) e Painel Apps
+    (o painel do Spotlight; só existe com o vidro do Tahoe/Golden Gate: no Sequoia e no Leopard o modo Apps do Spotlight
+    é uma barra vazia, então lá fica a grade). Não há outros estilos no código: o Leopard usa a grade com o visual dele e
+    o Golden Gate o painel do Tahoe.
+  - launchpad_tela_cheia=1 (GitHub PR #62) vale como Clássico até escolher; escolher grava as duas chaves em acordo.
+  - --foto --painel=launchpad segue o estilo. Fotos conferidas: tahoe/golden/sequoia/leopard x auto/classico/painel e
+    o legado launchpad_tela_cheia=1. A linha do Ajustes não sai na foto (fica numa subpágina).
+  - 12 idiomas: 4 linhas no fim de cada um. O sed do commit 77acc6c0 trocou os finais de linha do idioma_de.inc
+    (150 linhas CRLF viraram LF); 355e6e8c devolve o arquivo original + as 4 linhas.
+  DESFAZER: git revert 355e6e8c 77acc6c0 (ramo do Rust).
+
+07/12/2026 - Modo foto: --papel e --exemplo (Rust de847e88)
+  - Pedido da sessao do video: fotos sem dados pessoais. --papel=<imagem> troca o papel de parede so na foto (o
+    registro nao e lido nem mudado; vale tambem p/ o Launchpad). --exemplo: Central com musica/Wi-Fi de exemplo,
+    widgets com nota, lembretes, tempo de Cupertino e musica de exemplo, Executar com historico de exemplo.
+  DESFAZER: git revert de847e88 (ramo do Rust).
+
+07/12/2026 - Helium e outros Chromium com o nome certo (Rust e0593d3a)
+  - Discord (Hex): o Helium aparecia como "Chrome" na busca e no Monitor de Atividade. comum::util::nome_chromium:
+    chrome.exe/chromium.exe fora de \Google\Chrome com descricao generica usa o nome da pasta do produto
+    (...\Helium\Application\chrome.exe -> Helium). Usado em apps.rs (Spotlight/Dock), Monitor e Forcar Encerrar.
+  DESFAZER: git revert e0593d3a (ramo do Rust).
+
+07/12/2026 - WhatsApp: a faixa dos botoes do Mac nao cobre mais o topo do painel (Rust c6f67186 + 31d2e910, branch claude/whatsapp-faixa)
+  - Print do usuario (tema escuro): um retangulo da cor da barra atras dos semaforos e do titulo descia ~10 px
+    sobre o painel ao lado (o canto e a borda de cima dele). Causa: sample_bar media a altura da barra so do lado
+    direito, descendo enquanto a cor era a da barra; com uma conversa aberta o cabecalho dela tem a mesma cor e a
+    medida ia ate o limite de 48 pt (a faixa da esquerda ficava 48 px; a barra do WhatsApp tem 38).
+  - Fora do Chromium (i.cromo falso) a altura tambem e medida do lado esquerdo, logo depois da faixa, e vale a menor
+    (minimo 30 pt). Chrome/Electron nao mudam. Conferido: compila (cargo check); medida da tela pelo PrintWindow do
+    WhatsApp (barra 38 px, faixa 39 px agora sem conversa aberta). Falta ver com uma conversa aberta na build nova.
+  - 31d2e910: a medida da esquerda so vale se nao for mais baixa que os botoes do Windows do app (a 1a build deixou
+    a faixa com 30 px uma vez, sem causa achada: a janela saiu da tela). Cada valor usado vai para o shell.log
+    ("altura da barra pela esquerda"). Instalada rust-31d2e910 (HEAD a44b1154 + os dois): faixa 39 px.
+  DESFAZER: git revert 31d2e910 c6f67186 (ramo do Rust, depois de levados para claude/rust-port-teste-23da8b).
+
+07/12/2026 - Modo foto dos apps com perfil de exemplo (Rust a44b1154)
+  - Para o video: no --foto, Ajustes/App Store/Mapas/Terminal usam o perfil "Alex" e dados de exemplo (sem nome,
+    avatar, PC, enderecos ou pastas reais). App Store espera os resultados da busca (app2d::foto_aguardar) e nao grava
+    cache; Mapas usa perfil WebView2 temporario. 17 textos de exemplo do Shell ganharam ingles.
+  DESFAZER: git revert a44b1154 (ramo do Rust).
+
+07/12/2026 - WhatsApp: arrastar nao trava mais; Windows Terminal: a aba anda para depois dos semaforos (Rust 13f5ae52, branch claude/whatsapp-faixa)
+  - "trava ao mover a janela" / "pisca os farois": no log, 3069 vezes "a faixa de volta ao topo" em 5 s arrastando o
+    WhatsApp. O WinUI poe a InputNonClientPointerSource (so entrada, nao desenha) de volta no topo das filhas a cada
+    movimento e o gancho EVENT_OBJECT_REORDER levantava a faixa de novo: briga de ~600/s. faixa_no_topo() (mj5.rs)
+    conta a faixa como no topo quando so essa janela esta acima e da a ela uma regiao sem o canto dos botoes do Mac
+    (o clique neles chega a faixa). Qualquer outra briga: no maximo 20 vezes/s, depois uma vez 120 ms apos a ultima
+    troca (shell.log: "briga pela ordem das filhas com <classe>"). Usada tambem no timer e na pintura.
+  - "o cmd esta bugado": no Windows Terminal os semaforos cobriam o comeco do titulo da aba ("NDOWS\system32\cmd.").
+    A aba ativa tem a cor do terminal e atravessa a barra, entao o grupo era recusado (gb >= yb) e a faixa cobria.
+    mj4.rs: fora do Chromium, grupo que atravessa a barra para um conteudo da mesma cor (aba) anda com a copia ate o
+    pe da barra; e o 1o grupo pode ter ate 420 pt (a aba tem ~240 px). Medido no PrintWindow do Terminal: barra
+    #2e2e2e/#333333, aba e terminal #0c0c0c, barra 42 px.
+  - Conferido: compila (build -Unica rust-13f5ae52, nao instalada: o Shell esta sendo gravado). Nao visto na tela.
+  DESFAZER: git revert 13f5ae52 (ramo do Rust, depois de levado para claude/rust-port-teste-23da8b).
+
+07/12/2026 - Windows Terminal: a aba levada vai ate o pe da barra (Rust fc14e5ef, branch claude/whatsapp-faixa)
+  - Print 308 ("corrigiu, porem ta comendo uma partezinha"): a copia da aba parava 8 px antes do terminal. A altura
+    usada era a dos botoes do app (bar_glyph, 32 px) e a barra tem 40. mj4.rs: na aba, a copia vai ate o pe da barra
+    pela cor (bar_cor); mj1.rs bar_rect: a faixa e pelo menos tao alta quanto o grupo levado.
+  - Instalada rust-fc14e5ef (HEAD ecab5919 + fc14e5ef), backup em WacOS-backups\terminal-20261207-160300. Conferido na
+    tela (Terminal 4 s por cima, sem foco): faixa 40 px, copia da aba encostando no terminal, titulo inteiro.
+  DESFAZER: git revert fc14e5ef (ramo do Rust, depois de levado para claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] ÁRABE (العربية), pedido do Discord (commit 59573afd no ramo claude/rust-port-teste-23da8b, Rust).
+  - Ajustes > Geral > Idioma e a primeira tela do WacOSSetup listam "العربية" (idioma=ar no ajustes.txt). Dicionários
+    completos: src\comum\idioma_ar.inc (1826), rust-teste\comum\idioma\idioma_ar.inc (1199), ajustes-windows_ar.inc
+    (343), instalador_ar.inc (106), todas as chaves dos outros idiomas (App Nap, Estilo do Launchpad, textos do modo foto);
+    a tabela do Safari ganhou a coluna árabe. Datas pelo locale ar-EG (gregoriano; o ar-SA do Windows usa o Hijri).
+  - Texto da direita para a esquerda: cjk::format deixa os formatos RTL em árabe (bidi: números e nomes em latim no meio
+    da frase na ordem certa). O layout NÃO é espelhado (barra de menus e Dock como estão): cjk::alinhar (todos os
+    SetTextAlignment) troca início/fim para o texto ficar no mesmo lugar e cjk::quebrar (SetWordWrapping) alinha os
+    parágrafos à direita. Terminal e editor do Notas ficam da esquerda para a direita. Glifos pelo fallback do sistema
+    (Segoe UI). Conferido com --foto em árabe: barra de menus + menu, Central de Controle, Spotlight, Ajustes > Geral e as
+    11 telas do instalador (claro/escuro), sem quadrado vazio nem letra solta. Nada instalado; nada no registro do Windows.
+  - Ficou de fora: espelhar o layout inteiro (Dock, barra de menus, barras laterais e caixas de seleção à direita).
+  DESFAZER: git revert 59573afd (ramo do Rust); quem estiver em árabe escolhe outro idioma nos Ajustes.
+
+07/12/2026 - Windows Terminal volta a ter a barra do Windows (Rust 8e490e5c, branch claude/sem-terminal sobre 59573afd)
+  - Pedido do usuario ("remova do terminal melhor", "e do settings do windows tambem"): o Terminal sai de
+    jogos::classe_barra_propria (CASCADIA_HOSTING_WINDOW_CLASS), entao nem o Shell nem a DLL das janelas poe a faixa
+    com os semaforos; fica a barra dele com as abas e os botoes do Windows. O conhost (ConsoleWindowClass) nunca esteve
+    na lista e nao muda. As Configuracoes do Windows ja estavam fora (ApplicationFrameWindow, 9f0346cd/2bc00349): a
+    janela aberta (SystemSettings desde 12:24) nao tem MacJanelaBarra.
+  - Os commits da aba do Terminal (64275754 clique pelo UIA, 79ca8951 copia que segue as abas) ficaram so no branch
+    claude/whatsapp-faixa e nao vao para o Rust.
+  - Instalada rust-8e490e5c, backup em WacOS-backups\sem-terminal-20261207-162645, Shell reaberto. Conferido: Terminal
+    34474940 e Configuracoes sem faixa, botoes do Windows na foto da janela (PrintWindow); WhatsApp, Chrome, Discord e
+    Splice continuam com a faixa.
+  DESFAZER: git revert 8e490e5c (ramo do Rust, depois de levado para claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] ILHA - FUNDO DE VIDRO (ilha_vidro=1), commit ac628ce3 no branch claude/ilha-vidro-preto (saído do HEAD de claude/rust-port-teste-23da8b; a sessão de origem aplica com cherry-pick). Fechada, música, avisos e volume ficam pretos; só expandida (painel aberto, barra do assistente) vira Liquid Glass, num crossfade junto com a mola. Defeito da abertura achado em fotos quadro a quadro (C:\Users\Public\ilha-quadros.ps1, pelo WMI): o vidro real ficava parado num tamanho do meio (~610x340 px) até ~360 ms e pulava; agora a peça é desenhada uma vez no tamanho final e o recorte da janela de vidro segue a forma (com as orelhas do notch). Só código (rust-teste\shell\src\ilha.rs); nada instalado nem gravado no PC. DESFAZER: git revert ac628ce3.
+
+07/12/2026 - Barra propria: a faixa vai ate o pe da barra em todo app Electron (Rust e397b690, branch claude/electron-canto sobre 7cd97fe6)
+  - Print 310 (Discord, "ainda temos o vermelho do botao de fechar"): um risco vermelho de 32 px embaixo da faixa, no canto
+    direito. A barra do Discord tem 32 px e a faixa 31: a altura vinha da medida pelos botoes do app (2 x centro do
+    desenho + 1, medir_desenho em mj4.rs), que da um a menos com barra de altura par; a ultima linha do Fechar aceso
+    (HTML, sem HTCLOSE, entao a correcao do Chrome 181ffb82/e7df8b46 pelo hit-test nao pegava) ficava a mostra.
+  - Agora, depois dessa conta, desce na coluna do X enquanto e a cor da barra, ate 3 pt. Vale para todo Chromium/Electron
+    (Discord, Spotify, VS Code, Slack, Teams, Notion...), sem lista de nomes.
+  - Instalada rust-e397b690, backup em WacOS-backups\electron-canto-20261207-164441, Shell reaberto. Conferido: faixa do
+    Discord 776,209-2354,241 (32 px, antes 31), foto da tela com CAPTUREBLT sem vermelho e a linha separadora logo
+    abaixo; Claude, Chrome, Splice e WhatsApp com faixa normal. Hover nao testado (sem SendInput).
+  DESFAZER: git revert e397b690 (ramo do Rust, depois de levado para claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] FINDER - RECENTES E ORDEM NOS GRUPOS DE DATA, commit 550181fc no claude/rust-port-teste-23da8b
+  - Recentes lia a pasta Recent do Windows: com o historico desligado (Start_TrackDocs=0, do debloat) so tinha
+    AutomaticDestinations, CustomDestinations e uma pasta solta. Agora pergunta ao indice do Windows (documentos, imagens,
+    filmes, musica dentro da pasta do usuario, ultimos 30 dias; sem AppData, pastas de compilacao nem arquivos dentro de
+    repositorios git) e varre com limite os Favoritos de outros discos (ex.: D:\My Songs). ~1 s para abrir.
+  - Os filtros de caminho com LIKE no SQL custavam 13-24 s; o filtro de lixo e feito no codigo.
+  - Agrupado por data (Data de Adicao/Modificacao) e ordenado por Tamanho/Tipo, o maior arquivo ficava no alto de Hoje;
+    agora so uma ordem por data muda a ordem dentro dos grupos de data (base.rs sort_entries).
+  - Junto: 4f00aa51 (b1685d5e do claude/dialogo-whatsapp), DialogoMac.dll nao derruba mais apps .NET (QueryInterface
+    copiava 3 das 6 entradas da vtable IInspectable).
+  DESFAZER: git revert 550181fc 4f00aa51 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] JANELA ABRIR/SALVAR DO MAC LIGADA NO WINDOWS REAL (pedido: "Sim, para todos")
+  - O HKCU e o dialogo.txt que existiam eram so a copia virtual do app Claude (MSIX); fora dele nada era trocado.
+  - Rodado pelo WMI (fora da virtualizacao): tools\dialogo-ligar.ps1 (CLSID C0B4E2F3 e DC1C5A9C, 64 e 32 bits) e
+    %APPDATA%\Shell\dialogo.txt = *. Conferido num PowerShell .NET aberto pelo WMI: objeto criado, DialogoMac.dll
+    carregada, sem queda (4f00aa51 instalada antes).
+  DESFAZER: pelo Win+R, powershell -ExecutionPolicy Bypass -File "%LOCALAPPDATA%\Programs\WacOS\tools\dialogo-desligar.ps1"
+
+[2026-12-07 PC] ILHA - JANELA DO VIDRO PEGAVA CLIQUES NO ALTO DA TELA, commit 4b929e22 (6535cb89 do claude/ilha-regiao)
+  - Bug do 7cd97fe6: a ShellIlhaFundo (970x646 com ilha_tamanho=grande, x 1235..2204, no topo) so ganhava recorte quando
+    a forma do vidro mudava; do inicio do Shell ate a primeira abertura ficava sem recorte, invisivel, pegando os cliques
+    das abas e da barra de endereco do Chrome maximizado. Abrir e fechar a Ilha consertava.
+  - Agora nasce com recorte vazio e a primeira passada sempre grava. Instalada rust-4b929e22; conferido logo apos abrir o
+    Shell, sem abrir a Ilha: GetWindowRgnBox da ShellIlhaFundo = 1 (NULLREGION).
+  DESFAZER: git revert 4b929e22 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] CENTRAL DE CONTROLE - BOTAO VOLTAR DO TOCANDO AGORA, commit ab1faa8f no claude/rust-port-teste-23da8b
+  - Nao existe backward.fill no pacote de simbolos: o botao caia no glifo vazado da Segoe, diferente do avancar e do pausar
+    cheios. Agora e o forward.fill espelhado, como na Ilha e no widget de musica. Instalada rust-ab1faa8f.
+  DESFAZER: git revert ab1faa8f (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] GOLDEN GATE - SEMAFOROS OFICIAIS + SAFARI (canto e 3 bugs do Discord), commits 1cfcfd89, 8ce5111f, 84d1987a
+  - src/comum/semaforo_mac27.inc refeito por tools/semaforo-gg-sprite.py a partir da folha oficial que o usuario mandou
+    (96x96: fechar/minimizar/zoom de 28 px e o inativo claro). O inativo escuro continua o da captura antiga; os simbolos
+    do hover seguem desenhados pelos apps. Conferido em fotos do Finder Golden Gate claro e escuro.
+  - Safari (fora da build-68): borda em pixels fisicos (8ce5111f); menus da barra nao fecham sozinhos, realce redondo igual
+    nos grupos, secao da barra lateral recolhe (84d1987a). Instalador so do Safari regerado (Documents/WacOS-Safari).
+  - Instalada rust-1cfcfd89.
+  DESFAZER: git revert 1cfcfd89 84d1987a 8ce5111f (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] CENTRAL DE NOTIFICACOES NO CLARO + BORDA DOS SEMAFOROS GOLDEN GATE, commits d079bbfd (8767db34 do claude/notif-claro) e d8d69344
+  - Central de Notificacoes com vidro_real: min_frost 0 -> 20 e tinta clara do Tahoe 0.50/0.42 -> 0.74/0.66 (cartoes legiveis
+    no claro). A "oncinha" das laterais no print era a moldura do perfil aberto no WhatsApp, nao o vidro.
+  - Semaforos Golden Gate: versao 14 px refeita por media de area (o Lanczos deixava anel escuro); na DLL das barras o disco
+    liso por baixo e o aro escuro por cima saem no Golden Gate (apareciam na borda da imagem no Chrome).
+  - Instalada rust-d8d69344. Vidro real da Central e semaforos do Chrome nao conferidos ao vivo.
+  DESFAZER: git revert d8d69344 d079bbfd (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] VIDRO REAL DA CENTRAL NO CLARO + TECLA WIN COM AS CENTRAIS ABERTAS + PE DA 1a ABA DO CHROME, commits 4f8e4859 (3f9ccb07), cce8fbd5 (eb23d32a), f8263808 e 348ff325 (02cde437)
+  - Central de Notificacoes no claro volta ao vidro real com refracao na borda; veu suave atras do texto.
+  - Com a Central de Notificacoes ou a de Controle em foco o gancho do teclado nao via o Win: abria o Iniciar e o Win+Shift+S
+    ia para a captura do Windows. principal::win_na_janela avisa o gancho (tecla muda 0xE8) e o painel sai da frente na hora.
+  - Barra propria no Chrome: a faixa dos semaforos nao corta mais em degrau o pe curvo da 1a aba.
+  - Instalada rust-348ff325. Teclas e canto nao conferidos ao vivo.
+  DESFAZER: git revert 348ff325 f8263808 cce8fbd5 4f8e4859 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] WIN COM A CENTRAL DE NOTIFICACOES ABERTA, 2a RODADA, commit f4340292
+  - A 1a rodada fechava a Central no Win: nao dava para tirar print dela e o Spotlight do Win perdia o foco para a Central fechando.
+    Agora o Win so passa a frente para a janela de antes (o gancho volta a ver as teclas) e a Central fica visivel: Win sozinho
+    fecha e faz a acao do Win; Win+Shift+S/3/4 tira a captura com ela aberta e o foco volta para ela no fim.
+  - Instalada rust-f4340292. Nao conferido ao vivo.
+  DESFAZER: git revert f4340292 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] PAINEL DO TEMPO NA BARRA DE MENUS, commit 82d6b876 (6746734e do tempo-painel)
+  - Clique no item do Tempo (barra_clima=1) abre um painel como o do macOS: cidade, temperatura, condicao, max/min, aviso de
+    tempestade (WMO 95-99), 5 horas com % de chuva e "Abrir o Tempo". Botao direito abre o app. Novo shell/src/clima_barra.rs;
+    widgets.rs pede precipitation_probability na mesma chamada do Open-Meteo; texto novo nos 13 idiomas.
+  - Instalada rust-82d6b876. Painel nao conferido ao vivo (barra_clima esta desligado no PC).
+  DESFAZER: git revert 82d6b876 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] WIN COM O PAINEL DO TEMPO / CENTRAL DE CONTROLE + VISUAL DO PAINEL DO TEMPO, commit 4ff8fb46
+  - O painel novo do Tempo pegava o foco e o Win/Win+Shift+S voltaram a ir para o Windows. Novo shell/src/win_painel.rs
+    (mesma logica da Central de Notificacoes) usado pelo painel do Tempo e pela Central de Controle.
+  - Painel do Tempo: horas e temperaturas em branco negrito, max/min em branco, azul da chuva mais suave, vidro mais claro.
+  - Instalada rust-4ff8fb46. Nao conferido ao vivo.
+  DESFAZER: git revert 4ff8fb46 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] PAINEL DO TEMPO: SEPARADORES E AZUL DA CHUVA, commit 22ff0a93
+  - Separadores mais visiveis (0.12 -> 0.20) e % de chuva num azul acinzentado como no macOS. Instalada rust-22ff0a93.
+  DESFAZER: git revert 22ff0a93 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PC] PAINEL DO TEMPO: ICONES COLORIDOS OU MONOCROMATICOS, commit 9e38f8e1
+  - Ajustes > Barra de Menus > Tempo na Barra de Menus: "Icones coloridos no painel" (clima_painel_cor, ligado por padrao).
+    Texto novo nos 13 idiomas. Instalada rust-9e38f8e1.
+  DESFAZER: git revert 9e38f8e1 (claude/rust-port-teste-23da8b).

@@ -377,7 +377,7 @@ unsafe fn keyboard_font(size: f32, centered: bool) -> Result<IDWriteTextFormat> 
     )?;
     font.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
     if centered {
-        font.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+        comum::cjk::alinhar(&font, DWRITE_TEXT_ALIGNMENT_CENTER)?;
     }
     Ok(font)
 }
