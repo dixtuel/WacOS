@@ -79,7 +79,7 @@ pub static PROVEDORES: [Provedor; 14] = [
     // CLIs instalados no PC: usam a conta que já está entrada neles (sem chave aqui); a pergunta vai pela entrada padrão
     pv("Codex (local)", Formato::Cli, "", "codex exec --skip-git-repo-check --sandbox read-only --color never --output-last-message ultima.txt -", "", 0, false, "", &[], "developers.openai.com/codex"),
     pv("Claude Code (local)", Formato::Cli, "", "claude -p", "", 0, false, "", &[], "claude.com/claude-code"),
-    pv("Google Antigravity (local)", Formato::Acp, "", "agy acp", "", 0, false, "gemini-4-hydrogen-medium", &[], "antigravity.google/docs/cli/acp"),
+    pv("Google Antigravity (local)", Formato::Acp, "", "agy acp", "", 0, false, "", &[], "antigravity.google/docs/cli/acp"),
 ];
 
 // ---- instruções personalizadas (issue #38): texto livre, linhas com # são comentários, até 8000 caracteres

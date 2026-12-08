@@ -13,8 +13,4 @@ path = "src/main.rs"
 [dependencies]
 comum = { package = "wacos-comum", path = "../comum" }
 windows-core = "0.58"
-agent-client-protocol = { version = "=5.6.1", features = ["process"] }
-async-io = "2"
-futures = { version = "0.3", features = ["executor"] }
 serde_json = "1"
-base64 = "0.23.1"

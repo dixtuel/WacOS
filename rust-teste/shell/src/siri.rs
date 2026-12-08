@@ -61,20 +61,7 @@ fn modelo_sumiu(status: u32, msg: &str) -> bool {
         return false;
     }
     let l = msg.to_lowercase();
-    [
-        "no longer available",
-        "not found",
-        "does not exist",
-        "not supported",
-        "decommissioned",
-        "deprecated",
-        "invalid model",
-        "unknown model",
-        "model_not_found",
-        "is not a valid model",
-    ]
-    .iter()
-    .any(|w_| l.contains(w_))
+    ["no longer available", "not found", "does not exist", "not supported", "decommissioned", "deprecated", "invalid model", "unknown model", "model_not_found", "is not a valid model"].iter().any(|w_| l.contains(w_))
 }
 /// Gemini sem cota para a pesquisa no Google (issue #42): pergunta de novo sem a pesquisa e lembra até o Shell reiniciar
 static SEM_BUSCA: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -82,11 +69,7 @@ static SEM_BUSCA: Mutex<Vec<String>> = Mutex::new(Vec::new());
 fn reserva(lista: &[String], atual: &str, gemini: bool) -> String {
     let mut alt = String::new();
     for m in lista {
-        if m == atual
-            || ["lite", "preview", "omni", "exp", "latest"]
-                .iter()
-                .any(|x| m.contains(x))
-        {
+        if m == atual || ["lite", "preview", "omni", "exp", "latest"].iter().any(|x| m.contains(x)) {
             continue;
         }
         if !gemini || m.contains("flash") {
@@ -101,30 +84,15 @@ fn reserva(lista: &[String], atual: &str, gemini: bool) -> String {
 /// O que a Siri precisa saber do PC (issue #38: perguntou a hora e ela inventou 14:37 às 23:56): a data e a hora daqui,
 /// com o fuso, e o tempo da cidade do widget (o mesmo que a mesa mostra). Vai junto com cada pergunta.
 fn contexto() -> String {
-    use comum::windows::Win32::Globalization::{
-        GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_FORMATS_FLAGS, TIME_FORMAT_FLAGS,
-    };
+    use comum::windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, ENUM_DATE_FORMATS_FLAGS, TIME_FORMAT_FLAGS};
     use comum::windows::Win32::System::SystemInformation::GetLocalTime;
     use comum::windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     unsafe {
         let st = GetLocalTime();
         let (mut data, mut hora) = ([0u16; 120], [0u16; 40]);
         let loc = wz("en-US");
-        let nd = GetDateFormatEx(
-            pc(&loc),
-            ENUM_DATE_FORMATS_FLAGS(0),
-            Some(&st),
-            pc(&wz("dddd, MMMM d, yyyy")),
-            Some(&mut data),
-            None,
-        );
-        let nh = GetTimeFormatEx(
-            pc(&loc),
-            TIME_FORMAT_FLAGS(0),
-            Some(&st),
-            pc(&wz("HH:mm")),
-            Some(&mut hora),
-        );
+        let nd = GetDateFormatEx(pc(&loc), ENUM_DATE_FORMATS_FLAGS(0), Some(&st), pc(&wz("dddd, MMMM d, yyyy")), Some(&mut data), None);
+        let nh = GetTimeFormatEx(pc(&loc), TIME_FORMAT_FLAGS(0), Some(&st), pc(&wz("HH:mm")), Some(&mut hora));
         let txt = |b: &[u16], n: i32| {
             if n > 0 {
                 from_w(&b[..n as usize - 1])
@@ -135,14 +103,7 @@ fn contexto() -> String {
         let mut tz = TIME_ZONE_INFORMATION::default();
         let z = GetTimeZoneInformation(&mut tz);
         let bias = -(tz.Bias + if z == 2 { tz.DaylightBias } else { 0 }) as i64; // 2 = TIME_ZONE_ID_DAYLIGHT
-        let mut s = format!(
-            "Current local date and time on the user's PC: {}, {} (UTC{}{:02}:{:02}).",
-            txt(&data, nd),
-            txt(&hora, nh),
-            if bias < 0 { '-' } else { '+' },
-            bias.abs() / 60,
-            bias.abs() % 60
-        );
+        let mut s = format!("Current local date and time on the user's PC: {}, {} (UTC{}{:02}:{:02}).", txt(&data, nd), txt(&hora, nh), if bias < 0 { '-' } else { '+' }, bias.abs() / 60, bias.abs() % 60);
         let t = crate::widgets::resumo_tempo();
         if !t.is_empty() {
             s.push(' ');
@@ -156,70 +117,28 @@ fn contexto() -> String {
 /// conta ("gpt-6.2-astra ... not supported"), então a Ilha não respondia; o do app (0.171) responde. Depois o do PATH,
 /// o do npm e, por último, a cópia do .sandbox-bin.
 pub fn acha_codex() -> Option<String> {
-    let mut do_app: Vec<std::path::PathBuf> = std::fs::read_dir(r"C:\Program Files\WindowsApps")
-        .map(|d| {
-            d.flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.file_name()
-                        .is_some_and(|n| n.to_string_lossy().starts_with("OpenAI.Codex_"))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut do_app: Vec<std::path::PathBuf> = std::fs::read_dir(r"C:\Program Files\WindowsApps").map(|d| d.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("OpenAI.Codex_"))).collect()).unwrap_or_default();
     // o nome traz a versão (OpenAI.Codex_26.1120.6357.0_x64__...): a maior primeiro
     do_app.sort_by_key(|p| {
-        let n = p
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        n.trim_start_matches("OpenAI.Codex_")
-            .split('_')
-            .next()
-            .unwrap_or("")
-            .split('.')
-            .map(|x| x.parse::<u64>().unwrap_or(0))
-            .collect::<Vec<_>>()
+        let n = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        n.trim_start_matches("OpenAI.Codex_").split('_').next().unwrap_or("").split('.').map(|x| x.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>()
     });
-    if let Some(p) = do_app
-        .iter()
-        .rev()
-        .map(|d| d.join("app").join("resources").join("codex.exe"))
-        .find(|p| p.is_file())
-    {
+    if let Some(p) = do_app.iter().rev().map(|d| d.join("app").join("resources").join("codex.exe")).find(|p| p.is_file()) {
         return Some(p.to_string_lossy().into_owned());
     }
-    let no_path = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p).any(|d| {
-                ["codex.exe", "codex.cmd", "codex.bat"]
-                    .iter()
-                    .any(|n| d.join(n).is_file())
-            })
-        })
-        .unwrap_or(false);
+    let no_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| ["codex.exe", "codex.cmd", "codex.bat"].iter().any(|n| d.join(n).is_file()))).unwrap_or(false);
     if no_path {
         return Some("codex".into());
     }
     let home = std::env::var_os("USERPROFILE").map(std::path::PathBuf::from)?;
-    let candidatos = [
-        home.join("AppData")
-            .join("Roaming")
-            .join("npm")
-            .join("codex.cmd"),
-        home.join(".codex").join(".sandbox-bin").join("codex.exe"),
-    ];
-    candidatos
-        .iter()
-        .find(|p| p.is_file())
-        .map(|p| p.to_string_lossy().into_owned())
+    let candidatos = [home.join("AppData").join("Roaming").join("npm").join("codex.cmd"), home.join(".codex").join(".sandbox-bin").join("codex.exe")];
+    candidatos.iter().find(|p| p.is_file()).map(|p| p.to_string_lossy().into_owned())
 }
 /// os modelos que a conta do Codex pode usar (o próprio Codex guarda em %USERPROFILE%\.codex\models_cache.json):
 /// (id, nome), só os visíveis na lista
 pub fn modelos_codex() -> Vec<(String, String)> {
     // guardado por 30 s: o seletor do Chat pergunta a cada quadro (02/12/2026: reler o arquivo de 586 KB pesava)
-    static CACHE: std::sync::Mutex<Option<(u64, Vec<(String, String)>)>> =
-        std::sync::Mutex::new(None);
+    static CACHE: std::sync::Mutex<Option<(u64, Vec<(String, String)>)>> = std::sync::Mutex::new(None);
     let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
     if let Some((t, v)) = CACHE.lock().unwrap().as_ref() {
         if agora - t < 30000 {
@@ -234,11 +153,7 @@ fn modelos_codex_le() -> Vec<(String, String)> {
     let Some(home) = std::env::var_os("USERPROFILE") else {
         return Vec::new();
     };
-    let Ok(t) = std::fs::read_to_string(
-        std::path::PathBuf::from(home)
-            .join(".codex")
-            .join("models_cache.json"),
-    ) else {
+    let Ok(t) = std::fs::read_to_string(std::path::PathBuf::from(home).join(".codex").join("models_cache.json")) else {
         return Vec::new();
     };
     let campo = |obj: &str, k: &str| -> Option<String> {
@@ -252,17 +167,10 @@ fn modelos_codex_le() -> Vec<(String, String)> {
     let partes: Vec<&str> = t.split("\"slug\"").skip(1).collect();
     for p in partes {
         let obj = format!("\"slug\"{p}");
-        let (Some(id), vis) = (
-            campo(&obj, "slug"),
-            campo(&obj, "visibility").unwrap_or_default(),
-        ) else {
+        let (Some(id), vis) = (campo(&obj, "slug"), campo(&obj, "visibility").unwrap_or_default()) else {
             continue;
         };
-        if vis != "list"
-            || !id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
-        {
+        if vis != "list" || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_')) {
             continue;
         }
         let nome = campo(&obj, "display_name").unwrap_or_else(|| id.clone());
@@ -272,50 +180,13 @@ fn modelos_codex_le() -> Vec<(String, String)> {
 }
 /// o Claude Code está instalado (o "claude" no PATH ou em %USERPROFILE%\.local\bin)
 pub fn tem_claude() -> bool {
-    let no_path = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p).any(|d| {
-                ["claude.exe", "claude.cmd"]
-                    .iter()
-                    .any(|n| d.join(n).is_file())
-            })
-        })
-        .unwrap_or(false);
-    no_path
-        || std::env::var_os("USERPROFILE")
-            .map(|h| {
-                std::path::PathBuf::from(h)
-                    .join(".local")
-                    .join("bin")
-                    .join("claude.exe")
-                    .is_file()
-            })
-            .unwrap_or(false)
+    let no_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| ["claude.exe", "claude.cmd"].iter().any(|n| d.join(n).is_file()))).unwrap_or(false);
+    no_path || std::env::var_os("USERPROFILE").map(|h| std::path::PathBuf::from(h).join(".local").join("bin").join("claude.exe").is_file()).unwrap_or(false)
 }
 /// Antigravity CLI oficial; usa o login que o próprio CLI já mantém.
 pub fn acha_antigravity() -> Option<String> {
-    let no_path = std::env::var_os("PATH")
-        .map(|p| {
-            std::env::split_paths(&p).find_map(|d| {
-                ["agy.exe", "agy.cmd", "agy"]
-                    .iter()
-                    .map(|n| d.join(n))
-                    .find(|p| p.is_file())
-            })
-        })
-        .flatten();
-    no_path
-        .or_else(|| {
-            std::env::var_os("LOCALAPPDATA")
-                .map(|d| {
-                    std::path::PathBuf::from(d)
-                        .join("agy")
-                        .join("bin")
-                        .join("agy.exe")
-                })
-                .filter(|p| p.is_file())
-        })
-        .map(|p| p.to_string_lossy().into_owned())
+    let no_path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).find_map(|d| ["agy.exe", "agy"].iter().map(|n| d.join(n)).find(|p| p.is_file()))).flatten();
+    no_path.or_else(|| std::env::var_os("LOCALAPPDATA").map(|d| std::path::PathBuf::from(d).join("agy").join("bin").join("agy.exe")).filter(|p| p.is_file())).map(|p| p.to_string_lossy().into_owned())
 }
 /// o comando do CLI com o modelo escolhido (siri_modelo): "--model" no Claude Code, "-m" no Codex; sem modelo (ou um
 /// que não é desse CLI), o padrão da conta do app
@@ -325,55 +196,25 @@ fn comando_cli(pv: &sr::Provedor, ag: bool) -> String {
 /// o comando com outro modelo no lugar do escolhido (o rápido das perguntas simples). ag: o modo agente vale para esta
 /// chamada (só a IA da Ilha; GitLab #4: a Siri herdava o CLI sem restrição do ajuste global, com o prompt dizendo o contrário)
 fn comando_cli_modelo(pv: &sr::Provedor, outro: Option<&str>, ag: bool) -> String {
-    let m = outro
-        .map(|x| x.to_string())
-        .unwrap_or_else(|| shell::setting("siri_modelo", ""));
-    let seguro = !m.is_empty()
-        && m.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
+    let m = outro.map(|x| x.to_string()).unwrap_or_else(|| shell::setting("siri_modelo", ""));
+    let seguro = !m.is_empty() && m.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'));
     if let Some(resto) = pv.caminho.strip_prefix("codex ") {
         let exe = acha_codex().unwrap_or_else(|| "codex".into());
         // com espaço no caminho, o cmd /c precisa das aspas de fora
-        let exe_q = if exe.contains(' ') {
-            format!("\"{exe}\"")
-        } else {
-            exe
-        };
-        let modelo = if seguro
-            && !m.starts_with("claude")
-            && !matches!(m.as_str(), "opus" | "sonnet" | "haiku" | "fable")
-        {
-            format!("-m {m} ")
-        } else {
-            String::new()
-        };
+        let exe_q = if exe.contains(' ') { format!("\"{exe}\"") } else { exe };
+        let modelo = if seguro && !m.starts_with("claude") && !matches!(m.as_str(), "opus" | "sonnet" | "haiku" | "fable") { format!("-m {m} ") } else { String::new() };
         // --search: a busca na web do Codex (sem ela, perguntas de agora ficavam sem resposta)
         let resto = resto.replacen("exec ", &format!("--search exec {modelo}"), 1);
         // o modo agente: o Codex pode agir no PC (sem a caixa de areia só de leitura)
-        let resto = if ag {
-            resto.replace("--sandbox read-only", "--sandbox danger-full-access")
-        } else {
-            resto
-        };
+        let resto = if ag { resto.replace("--sandbox read-only", "--sandbox danger-full-access") } else { resto };
         let c = format!("{exe_q} {resto}");
-        return if c.starts_with('"') {
-            format!("\"{c}\"")
-        } else {
-            c
-        };
+        return if c.starts_with('"') { format!("\"{c}\"") } else { c };
     }
     if pv.caminho.starts_with("claude ") {
         // 02/12/2026: no modo -p o Claude Code pede permissão para a busca na web e, sem ninguém para dizer sim, respondia
         // "a permissão para a busca na web foi negada". Só a pesquisa e a leitura de páginas ficam liberadas (nada de
         // comandos nem arquivos)
-        let modelo = if seguro
-            && (m.starts_with("claude-")
-                || matches!(m.as_str(), "opus" | "sonnet" | "haiku" | "fable"))
-        {
-            format!("--model {m} ")
-        } else {
-            String::new()
-        };
+        let modelo = if seguro && (m.starts_with("claude-") || matches!(m.as_str(), "opus" | "sonnet" | "haiku" | "fable")) { format!("--model {m} ") } else { String::new() };
         if ag {
             // o modo agente (02/12/2026, "igual você faz aqui"): todas as ferramentas, sem pedir permissão a cada passo;
             // o que for destrutivo ele descreve e pede confirmação na conversa (instruções em pergunta_cli)
@@ -390,11 +231,7 @@ fn agente() -> bool {
 }
 /// Stable, isolated temporary working directory for one assistant conversation.
 pub(crate) fn workspace_for_conversation(id: &str) -> std::path::PathBuf {
-    let safe: String = id
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-        .take(96)
-        .collect();
+    let safe: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).take(96).collect();
     let safe = if safe.is_empty() { "default" } else { &safe };
     let root = std::env::temp_dir().join("WacOS-Siri").join("workspaces");
     let dir = root.join(safe);
@@ -416,11 +253,118 @@ fn workspace_for_call(proprio: Option<&str>) -> std::path::PathBuf {
         dir
     }
 }
+
+/// Per-turn MCP configuration for the local CLI providers. The CLI owns the MCP child and
+/// tears it down with the turn; WacOS only keeps the tiny provider config until the call ends.
+struct DesktopMcpTurn {
+    provider: DesktopMcpProvider,
+    config: std::path::PathBuf,
+    cleanup: Vec<std::path::PathBuf>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DesktopMcpProvider {
+    Codex,
+    Claude,
+}
+
+impl Drop for DesktopMcpTurn {
+    fn drop(&mut self) {
+        for path in &self.cleanup {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) -> Option<DesktopMcpTurn> {
+    let provider = if pv.caminho.starts_with("codex ") {
+        DesktopMcpProvider::Codex
+    } else if pv.caminho.starts_with("claude ") {
+        DesktopMcpProvider::Claude
+    } else {
+        return None;
+    };
+    let mcp = desktop_mcp()?;
+    let agents = workspace.join(".agents");
+    std::fs::create_dir_all(&agents).ok()?;
+    let id = format!("{}-{num}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos());
+    let config = match provider {
+        DesktopMcpProvider::Claude => agents.join(format!("desktop-mcp-{id}.json")),
+        DesktopMcpProvider::Codex => {
+            let codex_home = std::env::var_os("CODEX_HOME").map(std::path::PathBuf::from).or_else(|| std::env::var_os("USERPROFILE").map(|p| std::path::PathBuf::from(p).join(".codex")))?;
+            std::fs::create_dir_all(&codex_home).ok()?;
+            codex_home.join(format!("wacos-desktop-{id}.config.toml"))
+        }
+    };
+    let ready = agents.join(format!("desktop-mcp-{id}.ready"));
+    let approval = agents.join(format!("desktop-approval-{id}.json"));
+    let _ = std::fs::remove_file(&ready);
+    let _ = std::fs::remove_file(&approval);
+    let mut env = serde_json::Map::new();
+    env.insert("WACOS_AGENT_MCP_READY_FILE".into(), serde_json::Value::String(ready.to_string_lossy().into_owned()));
+    env.insert("WACOS_AGENT_APPROVAL_FILE".into(), serde_json::Value::String(approval.to_string_lossy().into_owned()));
+    env.insert("WACOS_AGENT_ALLOW_INLINE_APPROVAL".into(), serde_json::Value::String("1".into()));
+    match provider {
+        DesktopMcpProvider::Claude => {
+            let value = serde_json::json!({
+                "mcpServers": {
+                    "wacos_desktop": {
+                        "type": "stdio",
+                        "command": mcp.to_string_lossy(),
+                        "args": [],
+                        "env": env
+                    }
+                }
+            });
+            std::fs::write(&config, serde_json::to_vec(&value).ok()?).ok()?;
+        }
+        DesktopMcpProvider::Codex => {
+            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_AGENT_MCP_READY_FILE = {}\nWACOS_AGENT_APPROVAL_FILE = {}\nWACOS_AGENT_ALLOW_INLINE_APPROVAL = \"1\"\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()),);
+            std::fs::write(&config, toml).ok()?;
+        }
+    }
+    Some(DesktopMcpTurn { provider, config: config.clone(), cleanup: vec![config, ready, approval] })
+}
+
+fn toml_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn command_with_desktop_mcp(command: String, turn: &DesktopMcpTurn) -> String {
+    match turn.provider {
+        DesktopMcpProvider::Claude => {
+            let config = turn.config.to_string_lossy().replace('"', "\\\"");
+            command.replace(" -p", &format!(" --mcp-config \"{config}\" -p"))
+        }
+        DesktopMcpProvider::Codex => {
+            let profile = turn.config.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".config")).unwrap_or("wacos-desktop");
+            command.replacen(" exec ", &format!(" --profile {profile} exec "), 1)
+        }
+    }
+}
+
 fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     let ag = agente() && proprio.is_some();
     sr::LIMITE_CLI.store(if ag { 600 } else { 180 }, Ordering::Relaxed);
     let instr = match proprio {
-        Some(p) if ag => format!("{p}\n\nYou are running on the user's own Windows PC, in agent mode, with permission to run PowerShell commands, open apps and websites, and read, create and edit files in order to do what the user asks (their home folder is {}). Do the task yourself, then answer in one or two short sentences saying what you did. Before anything destructive or hard to undo (deleting or overwriting files, uninstalling, changing system or security settings, sending messages or e-mails, buying or paying, publishing, closing apps with unsaved work), do NOT do it: say exactly what you would do and ask the user to confirm; they will answer in the next message. Never type passwords. When the question needs current information, search the web first. Answer in plain words without links.\n\nUser: ", std::env::var("USERPROFILE").unwrap_or_default()),
+        Some(p) if ag => format!(
+            "{p}\n\nYou are running on the user's own Windows PC, in agent mode, with permission to run PowerShell commands, open apps and websites, and read, create and edit files in order to do what the user asks (their home folder is {}). Do the task yourself, then answer in one or two short sentences saying what you did. Before anything destructive or hard to undo (deleting or overwriting files, uninstalling, changing system or security settings, sending messages or e-mails, buying or paying, publishing, closing apps with unsaved work), do NOT do it: say exactly what you would do and ask the user to confirm; they will answer in the next message. Never type passwords. When the question needs current information, search the web first. Answer in plain words without links.\n\nUser: ",
+            std::env::var("USERPROFILE").unwrap_or_default()
+        ),
         Some(p) => format!("{p}\n\nDo not run commands or edit files yourself. When the question needs current information (news, prices, versions, weather, results), search the web first and answer in plain words without links.\n\nUser: "),
         None => sr::com_instrucoes(&format!("Answer briefly and clearly, in the same language as the question, in plain text without Markdown. Do not run commands or edit files. When the question needs current information, search the web first and answer without links. {}", contexto())) + "\n\nQuestion: ",
     };
@@ -430,51 +374,35 @@ fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> 
     // outra pergunta feita ou o painel fechado: o CLI é encerrado na hora
     let cancel = move || NUM.load(Ordering::SeqCst) != num;
     // a Ilha com o Claude Code: ele fica aberto entre as perguntas (mais rápido; siri_claude_aberto.rs)
-    if proprio.is_some() && pv.caminho.starts_with("claude ") {
+    if proprio.is_some() && pv.caminho.starts_with("claude ") && !ag {
         // as perguntas simples vão para o Haiku (bem mais rápido); pedidos ao PC e perguntas longas, para o escolhido
         let cmd = comando_cli_modelo(pv, claude_modelo_para(q), ag);
-        if let Some((r, erro)) = claude_pergunta(
-            &cmd,
-            &format!("{instr}{q}"),
-            &cancel,
-            if ag { 600 } else { 180 },
-            &workspace,
-        ) {
-            return if r.is_empty() {
-                (String::new(), true)
-            } else {
-                (limpa(&r), erro)
-            };
+        if let Some((r, erro)) = claude_pergunta(&cmd, &format!("{instr}{q}"), &cancel, if ag { 600 } else { 180 }, &workspace) {
+            return if r.is_empty() { (String::new(), true) } else { (limpa(&r), erro) };
         }
         log!("siri: o Claude Code aberto não respondeu; abre um só para esta pergunta");
     }
-    let (r, codigo, tempo) = sr::roda_cli_em(
-        &comando_cli(pv, ag),
-        &(instr + q),
-        Some(&cancel),
-        &workspace,
-    );
+    let needs_mcp = ag && (pv.caminho.starts_with("codex ") || pv.caminho.starts_with("claude "));
+    let mcp_turn = if needs_mcp {
+        match desktop_mcp_turn(pv, &workspace, num) {
+            Some(turn) => Some(turn),
+            None => return (tr("The WacOS desktop MCP helper could not be prepared."), true),
+        }
+    } else {
+        None
+    };
+    let command = mcp_turn.as_ref().map(|mcp| command_with_desktop_mcp(comando_cli(pv, ag), mcp)).unwrap_or_else(|| comando_cli(pv, ag));
+    let prompt = if mcp_turn.is_some() { format!("{}\n\nThe WacOS desktop MCP server is connected for this Agent Mode turn. Use its window listing/activation, screenshot, UI inspection/invocation, click, and typing tools when they are needed. Complete multi-step tasks in order in this turn and check each tool result before continuing. If a desktop tool is unavailable or fails, say so; never claim an action succeeded without checking. Never interact with a full-screen app.", instr) } else { instr };
+    let (r, codigo, tempo) = sr::roda_cli_em(&command, &(prompt + q), Some(&cancel), &workspace);
     if codigo == ERROR_CANCELLED.0 {
         return (String::new(), true); // descartada
     }
-    log!(
-        "siri: {} -> código {codigo}, {} caracteres{}",
-        pv.nome,
-        r.len(),
-        if tempo { " (passou do tempo)" } else { "" }
-    );
+    log!("siri: {} -> código {codigo}, {} caracteres{}", pv.nome, r.len(), if tempo { " (passou do tempo)" } else { "" });
     if tempo {
         return (tr("O app demorou demais para responder."), true);
     }
     if codigo == 9009 || codigo == ERROR_FILE_NOT_FOUND.0 {
-        return (
-            format!(
-                "{} {}",
-                tr("Não achei o app neste PC. Instale e entre na sua conta nele:"),
-                pv.site
-            ),
-            true,
-        );
+        return (format!("{} {}", tr("Não achei o app neste PC. Instale e entre na sua conta nele:"), pv.site), true);
     }
     // o Codex grava a última mensagem num arquivo (a saída tem o resto da conversa)
     let mut r = r;
@@ -487,42 +415,18 @@ fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> 
     if codigo != 0 || r.is_empty() {
         let mut t = limpa(&r);
         if t.chars().count() > 400 {
-            t = t
-                .chars()
-                .rev()
-                .take(400)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
+            t = t.chars().rev().take(400).collect::<Vec<_>>().into_iter().rev().collect();
         }
-        return (
-            format!(
-                "{}{}",
-                tr("O app não respondeu. Ele está instalado e com a conta entrada?"),
-                if t.is_empty() {
-                    String::new()
-                } else {
-                    format!("\n\n{t}")
-                }
-            ),
-            true,
-        );
+        return (format!("{}{}", tr("O app não respondeu. Ele está instalado e com a conta entrada?"), if t.is_empty() { String::new() } else { format!("\n\n{t}") }), true);
     }
     (limpa(&r), false)
 }
 /// (texto, erro)
 /// proprio: as instruções de quem chama (a IA da Ilha, `pergunta_ilha`); None = as da Siri
 fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
-    let p = shell::setting("siri_provedor", "0")
-        .parse::<usize>()
-        .unwrap_or(0)
-        .min(PROVEDORES.len() - 1);
+    let p = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0).min(PROVEDORES.len() - 1);
     if p == 0 {
-        return (
-            tr("Escolha um serviço para a Siri em Ajustes do Sistema > Apple Intelligence e Siri."),
-            true,
-        );
+        return (tr("Escolha um serviço para a Siri em Ajustes do Sistema > Apple Intelligence e Siri."), true);
     }
     let pv = &PROVEDORES[p];
     if pv.fmt == Formato::Acp {
@@ -532,11 +436,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         return pergunta_cli(pv, q, num, proprio);
     }
     let mut modelo = shell::setting("siri_modelo", pv.modelos.first().copied().unwrap_or(""));
-    let chave = if pv.precisa_chave {
-        sr::le_chave(p)
-    } else {
-        String::new()
-    };
+    let chave = if pv.precisa_chave { sr::le_chave(p) } else { String::new() };
     if pv.precisa_chave && chave.is_empty() {
         return (tr("Falta a chave da API. Cole a chave em Ajustes do Sistema > Apple Intelligence e Siri."), true);
     }
@@ -547,11 +447,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
             modelo = m;
         }
     }
-    let sistema = if let Some(p) = proprio {
-        p.to_string()
-    } else {
-        sr::com_instrucoes(&format!("You are Siri inside WacOS, a macOS-style desktop for Windows. Answer briefly and clearly, in the same language as the question. Use plain text, without Markdown. {}", contexto()))
-    };
+    let sistema = if let Some(p) = proprio { p.to_string() } else { sr::com_instrucoes(&format!("You are Siri inside WacOS, a macOS-style desktop for Windows. Answer briefly and clearly, in the same language as the question. Use plain text, without Markdown. {}", contexto())) };
     let cab = sr::cabecalhos(pv, &chave);
     drop(chave);
     // a IA da Ilha no modo agente com um serviço por chave (GitLab #2): a conversa com a ferramenta do PowerShell
@@ -565,11 +461,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         web = false; // já se sabe: sem cota para a pesquisa
     }
     let mut tirou_busca = false;
-    let mut r = sr::Resposta {
-        status: 0,
-        falha: 0,
-        corpo: String::new(),
-    };
+    let mut r = sr::Resposta { status: 0, falha: 0, corpo: String::new() };
     for tentativa in 0..3 {
         let mut caminho = pv.caminho.to_string();
         let body = match pv.fmt {
@@ -583,13 +475,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
             _ => format!("{{\"model\":{},\"messages\":[{{\"role\":\"system\",\"content\":{}}},{{\"role\":\"user\",\"content\":{}}}]{}", sr::jstr(&modelo), sr::jstr(&sistema), sr::jstr(q), if pv.fmt == Formato::Ollama { ",\"stream\":false}" } else { "}" }),
         };
         r = sr::http(pv, "POST", &caminho, &cab, body.as_bytes(), 60000);
-        log!(
-            "siri: {} {modelo} -> {} ({} bytes, erro {})",
-            pv.nome,
-            r.status,
-            r.corpo.len(),
-            r.falha
-        );
+        log!("siri: {} {modelo} -> {} ({} bytes, erro {})", pv.nome, r.status, r.corpo.len(), r.falha);
         if r.falha != 0 || tentativa >= 2 {
             break;
         }
@@ -609,11 +495,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
                 continue;
             }
             let mut e = String::new();
-            let alt = reserva(
-                &sr::lista_modelos(p, &mut e),
-                &modelo,
-                pv.fmt == Formato::Gemini,
-            );
+            let alt = reserva(&sr::lista_modelos(p, &mut e), &modelo, pv.fmt == Formato::Gemini);
             if !alt.is_empty() {
                 log!("siri: {modelo} sobrecarregado; tentando {alt}");
                 modelo = alt;
@@ -633,11 +515,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         if sem_cota {
             let mut e = String::new();
             let lista = sr::lista_modelos(p, &mut e);
-            let outro = if lista.first().is_some_and(|m| *m != modelo) {
-                lista[0].clone()
-            } else {
-                reserva(&lista, &modelo, pv.fmt == Formato::Gemini)
-            };
+            let outro = if lista.first().is_some_and(|m| *m != modelo) { lista[0].clone() } else { reserva(&lista, &modelo, pv.fmt == Formato::Gemini) };
             if !outro.is_empty() {
                 log!("siri: sem cota em {modelo}; tentando {outro}");
                 modelo = outro;
@@ -646,10 +524,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         }
         if !modelo_sumiu(r.status, &msg_erro) {
             if r.status >= 400 {
-                log!(
-                    "siri: erro do serviço: {}",
-                    msg_erro.chars().take(200).collect::<String>()
-                );
+                log!("siri: erro do serviço: {}", msg_erro.chars().take(200).collect::<String>());
             }
             break;
         }
@@ -657,10 +532,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         let mut e = String::new();
         let lista = sr::lista_modelos(p, &mut e);
         if lista.first().is_none_or(|m| *m == modelo) {
-            log!(
-                "siri: o modelo saiu do ar, mas a lista não trouxe outro ({})",
-                if e.is_empty() { "vazia" } else { &e }
-            );
+            log!("siri: o modelo saiu do ar, mas a lista não trouxe outro ({})", if e.is_empty() { "vazia" } else { &e });
             break;
         }
         log!("siri: {modelo} não existe mais; agora {}", lista[0]);
@@ -682,19 +554,9 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
     drop(cab); // a chave ia no cabeçalho
     if r.falha != 0 {
         if pv.porta != 443 {
-            return (
-                format!(
-                    "{} ({})",
-                    tr("Não deu para falar com o app neste PC. Ele está aberto?"),
-                    pv.nome
-                ),
-                true,
-            );
+            return (format!("{} ({})", tr("Não deu para falar com o app neste PC. Ele está aberto?"), pv.nome), true);
         }
-        return (
-            tr("Não deu para falar com o serviço. Confira a internet."),
-            true,
-        );
+        return (tr("Não deu para falar com o serviço. Confira a internet."), true);
     }
     if (200..300).contains(&r.status) {
         let (chave, de) = match pv.fmt {
@@ -702,10 +564,7 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
             Formato::Anthropic => ("text", r.corpo.find("\"content\"")),
             _ => ("content", r.corpo.find("\"message\"")),
         };
-        if let Some((t, _)) = de
-            .and_then(|d| sr::jle(&r.corpo, chave, d))
-            .filter(|t| !t.0.is_empty())
-        {
+        if let Some((t, _)) = de.and_then(|d| sr::jle(&r.corpo, chave, d)).filter(|t| !t.0.is_empty()) {
             return (limpa(&t), false);
         }
         return (tr("O serviço respondeu sem texto."), true);
@@ -725,22 +584,9 @@ fn pergunta(q: &str, num: i32, proprio: Option<&str>) -> (String, bool) {
         t = t.chars().take(237).collect::<String>() + "...";
     }
     if !t.is_empty() {
-        return (
-            format!(
-                "{}{t}",
-                if r.status == 401 || r.status == 403 {
-                    tr("Chave recusada pelo serviço.") + " "
-                } else {
-                    String::new()
-                }
-            ),
-            true,
-        );
+        return (format!("{}{t}", if r.status == 401 || r.status == 403 { tr("Chave recusada pelo serviço.") + " " } else { String::new() }), true);
     }
-    (
-        format!("{} ({}).", tr("O serviço recusou a pergunta"), r.status),
-        true,
-    )
+    (format!("{} ({}).", tr("O serviço recusou a pergunta"), r.status), true)
 }
 
 // ---------------------------------------------------------------- painel
@@ -779,13 +625,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S {
-        cursor_on: true,
-        w: 560.0,
-        pecas: (-1, -1, false, 0.0),
-        mic: rf(0.0, 0.0, 0.0, 0.0),
-        ..Default::default()
-    })
+    SS.get().get_or_insert_with(|| S { cursor_on: true, w: 560.0, pecas: (-1, -1, false, 0.0), mic: rf(0.0, 0.0, 0.0, 0.0), ..Default::default() })
 }
 fn sc() -> f32 {
     if s().wnd.0.is_null() {
@@ -796,36 +636,22 @@ fn sc() -> f32 {
 }
 fn altura_texto(t: &str, f: &IDWriteTextFormat, w_: f32) -> f32 {
     unsafe {
-        ui::dw()
-            .CreateTextLayout(&w(t), f, w_, 10000.0)
-            .ok()
-            .and_then(|l| {
-                let mut m = DWRITE_TEXT_METRICS::default();
-                l.GetMetrics(&mut m).ok().map(|_| m.height)
-            })
+        ui::dw().CreateTextLayout(&w(t), f, w_, 10000.0).ok().and_then(|l| {
+            let mut m = DWRITE_TEXT_METRICS::default();
+            l.GetMetrics(&mut m).ok().map(|_| m.height)
+        })
     }
     .unwrap_or(0.0)
 }
 /// u em [0,1): rosa, roxo, azul, ciano, laranja e de volta ao rosa
 fn cor_da_volta(u: f32) -> Cor {
-    let c_ = [
-        col(1.0, 0.33, 0.62, 1.0),
-        col(0.68, 0.36, 1.0, 1.0),
-        col(0.26, 0.52, 1.0, 1.0),
-        col(0.30, 0.86, 1.0, 1.0),
-        col(1.0, 0.64, 0.30, 1.0),
-    ];
+    let c_ = [col(1.0, 0.33, 0.62, 1.0), col(0.68, 0.36, 1.0, 1.0), col(0.26, 0.52, 1.0, 1.0), col(0.30, 0.86, 1.0, 1.0), col(1.0, 0.64, 0.30, 1.0)];
     let u = u - u.floor();
     let f = u * 5.0;
     let (a, b) = (f as usize % 5, (f as usize + 1) % 5);
     let mut k = f - f.floor();
     k = k * k * (3.0 - 2.0 * k); // suave entre as cores
-    col(
-        c_[a].r + (c_[b].r - c_[a].r) * k,
-        c_[a].g + (c_[b].g - c_[a].g) * k,
-        c_[a].b + (c_[b].b - c_[a].b) * k,
-        1.0,
-    )
+    col(c_[a].r + (c_[b].r - c_[a].r) * k, c_[a].g + (c_[b].g - c_[a].g) * k, c_[a].b + (c_[b].b - c_[a].b) * k, 1.0)
 }
 /// ponto da borda do retângulo arredondado em u (0..1, sentido horário a partir do meio de cima)
 fn ponto_da_borda(r: &RectF, rad: f32, u: f32) -> Ponto {
@@ -907,30 +733,17 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
             )
             .ok();
     }
-    let pts: Vec<Ponto> = (0..=N)
-        .map(|k| ponto_da_borda(&bx, rad, k as f32 / N as f32))
-        .collect();
-    let cores: Vec<Cor> = (0..N)
-        .map(|k| cor_da_volta((k as f32 + 0.5) / N as f32 * 2.0 + gira))
-        .collect(); // duas voltas de cor
-    let ondas: Vec<f32> = (0..N)
-        .map(|k| {
-            0.55 + 0.45 * (std::f32::consts::TAU * ((k as f32 + 0.5) / N as f32 - gira * 0.7)).cos()
-        })
-        .collect();
+    let pts: Vec<Ponto> = (0..=N).map(|k| ponto_da_borda(&bx, rad, k as f32 / N as f32)).collect();
+    let cores: Vec<Cor> = (0..N).map(|k| cor_da_volta((k as f32 + 0.5) / N as f32 * 2.0 + gira)).collect(); // duas voltas de cor
+    let ondas: Vec<f32> = (0..N).map(|k| 0.55 + 0.45 * (std::f32::consts::TAU * ((k as f32 + 0.5) / N as f32 - gira * 0.7)).cos()).collect();
     // a luz: o anel grosso numa lista de comandos, desfocado
     if let Ok(cl) = dc.CreateCommandList() {
         let alvo = dc.GetTarget().ok();
         dc.SetTarget(&cl);
         for k in 0..N {
             br.SetColor(&Cor { a: 1.0, ..cores[k] });
-            dc.DrawLine(
-                pts[k],
-                pts[k + 1],
-                &br,
-                7.0 + 5.0 * ondas[k],
-                st.round.as_ref(),
-            ); // opaco: as pontas se sobrepõem
+            dc.DrawLine(pts[k], pts[k + 1], &br, 7.0 + 5.0 * ondas[k], st.round.as_ref());
+            // opaco: as pontas se sobrepõem
         }
         dc.SetTarget(alvo.as_ref());
         let _ = cl.Close();
@@ -939,10 +752,7 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
         dc.SetTransform(&mat::ident()); // a lista já está no lugar (gravada com a transformação)
         let esc = if t.M11 > 0.0 { t.M11 } else { 1.0 };
         for (desvio, alfa) in [(11.0 * esc, 0.55), (3.5 * esc, 0.45)] {
-            if let (Ok(blur), Ok(opa)) = (
-                dc.CreateEffect(&CLSID_D2D1GaussianBlur),
-                dc.CreateEffect(&CLSID_D2D1Opacity),
-            ) {
+            if let (Ok(blur), Ok(opa)) = (dc.CreateEffect(&CLSID_D2D1GaussianBlur), dc.CreateEffect(&CLSID_D2D1Opacity)) {
                 blur.SetInput(0, &cl, true);
                 set_f32(&blur, 0, desvio); // D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION
                 let _ = blur.SetValue(1, D2D1_PROPERTY_TYPE_ENUM, &0u32.to_le_bytes()); // otimização: velocidade
@@ -951,13 +761,7 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
                 }
                 set_f32(&opa, 0, alfa * forca); // D2D1_OPACITY_PROP_OPACITY
                 if let Ok(img) = opa.GetOutput() {
-                    dc.DrawImage(
-                        &img,
-                        None,
-                        None,
-                        D2D1_INTERPOLATION_MODE_LINEAR,
-                        D2D1_COMPOSITE_MODE_SOURCE_OVER,
-                    );
+                    dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
                 }
             }
         }
@@ -965,10 +769,7 @@ unsafe fn brilho(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, t_ms: f64, forca:
     }
     // o fio nítido na borda
     for k in 0..N {
-        br.SetColor(&Cor {
-            a: 0.95 * forca * (0.75 + 0.25 * ondas[k]),
-            ..cores[k]
-        });
+        br.SetColor(&Cor { a: 0.95 * forca * (0.75 + 0.25 * ondas[k]), ..cores[k] });
         dc.DrawLine(pts[k], pts[k + 1], &br, 2.2, None);
     }
 }
@@ -977,71 +778,28 @@ unsafe fn orbe(dc: &ID2D1DeviceContext, c_: Ponto, r: f32, t: f64) {
     let busy = s().busy;
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
     let a = (t / if busy { 900.0 } else { 4000.0 }) as f32 + 2.3;
-    let pulso = if busy {
-        1.0 + 0.06 * (t / 260.0).sin() as f32
-    } else {
-        1.0
-    };
+    let pulso = if busy { 1.0 + 0.06 * (t / 260.0).sin() as f32 } else { 1.0 };
     let rr_ = r * pulso;
-    let (p0, p1) = (
-        pt(c_.x + a.cos() * rr_, c_.y + a.sin() * rr_),
-        pt(c_.x - a.cos() * rr_, c_.y - a.sin() * rr_),
-    );
-    let stops = [
-        (0.0, col(1.0, 0.62, 0.10, 1.0)),
-        (0.3, col(1.0, 0.24, 0.42, 1.0)),
-        (0.55, col(0.74, 0.33, 0.95, 1.0)),
-        (0.8, col(0.40, 0.45, 1.0, 1.0)),
-        (1.0, col(0.15, 0.55, 1.0, 1.0)),
-    ];
-    let ok = linear(&rt, &stops, p0, p1).is_some_and(|lg| {
-        simbolo::draw(
-            &rt,
-            "apple.intelligence",
-            rf(c_.x - rr_, c_.y - rr_, c_.x + rr_, c_.y + rr_),
-            &lg.cast().unwrap(),
-        )
-    });
+    let (p0, p1) = (pt(c_.x + a.cos() * rr_, c_.y + a.sin() * rr_), pt(c_.x - a.cos() * rr_, c_.y - a.sin() * rr_));
+    let stops = [(0.0, col(1.0, 0.62, 0.10, 1.0)), (0.3, col(1.0, 0.24, 0.42, 1.0)), (0.55, col(0.74, 0.33, 0.95, 1.0)), (0.8, col(0.40, 0.45, 1.0, 1.0)), (1.0, col(0.15, 0.55, 1.0, 1.0))];
+    let ok = linear(&rt, &stops, p0, p1).is_some_and(|lg| simbolo::draw(&rt, "apple.intelligence", rf(c_.x - rr_, c_.y - rr_, c_.x + rr_, c_.y + rr_), &lg.cast().unwrap()));
     if ok {
         return;
     }
     // a bolinha da Siri: as cores giram enquanto pensa, com um brilho que pulsa
     let a = (t / if busy { 700.0 } else { 2400.0 }) as f32;
-    let pulso = if busy {
-        1.0 + 0.07 * (t / 260.0).sin() as f32
-    } else {
-        1.0
-    };
+    let pulso = if busy { 1.0 + 0.07 * (t / 260.0).sin() as f32 } else { 1.0 };
     let rr_ = r * pulso;
-    let Ok(br) =
-        dc.CreateSolidColorBrush(&col(0.62, 0.38, 1.0, if busy { 0.22 } else { 0.12 }), None)
-    else {
+    let Ok(br) = dc.CreateSolidColorBrush(&col(0.62, 0.38, 1.0, if busy { 0.22 } else { 0.12 }), None) else {
         return;
     };
     dc.FillEllipse(&ell(c_, rr_ + 5.0, rr_ + 5.0), &br); // halo
-    let stops = [
-        (0.0, col(0.98, 0.36, 0.62, 1.0)),
-        (0.35, col(0.62, 0.38, 1.0, 1.0)),
-        (0.7, col(0.25, 0.62, 1.0, 1.0)),
-        (1.0, col(1.0, 0.62, 0.32, 1.0)),
-    ];
-    if let Some(lg) = linear(
-        &rt,
-        &stops,
-        pt(c_.x + a.cos() * rr_, c_.y + a.sin() * rr_),
-        pt(c_.x - a.cos() * rr_, c_.y - a.sin() * rr_),
-    ) {
+    let stops = [(0.0, col(0.98, 0.36, 0.62, 1.0)), (0.35, col(0.62, 0.38, 1.0, 1.0)), (0.7, col(0.25, 0.62, 1.0, 1.0)), (1.0, col(1.0, 0.62, 0.32, 1.0))];
+    if let Some(lg) = linear(&rt, &stops, pt(c_.x + a.cos() * rr_, c_.y + a.sin() * rr_), pt(c_.x - a.cos() * rr_, c_.y - a.sin() * rr_)) {
         dc.FillEllipse(&ell(c_, rr_, rr_), &lg);
     }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.38)); // reflexo em cima, como uma bolha de vidro
-    dc.FillEllipse(
-        &ell(
-            pt(c_.x - rr_ * 0.25, c_.y - rr_ * 0.38),
-            rr_ * 0.45,
-            rr_ * 0.25,
-        ),
-        &br,
-    );
+    dc.FillEllipse(&ell(pt(c_.x - rr_ * 0.25, c_.y - rr_ * 0.38), rr_ * 0.45, rr_ * 0.25), &br);
     br.SetColor(&col(1.0, 1.0, 1.0, 0.35));
     dc.DrawEllipse(&ell(c_, rr_ - 0.5, rr_ - 0.5), &br, 1.0, None);
 }
@@ -1070,10 +828,7 @@ fn animando(now: f64) -> bool {
     if st.entrada && voz::ouvindo() {
         return true;
     }
-    st.closing
-        || st.busy
-        || !anim::panel_in(now - st.open_at).done
-        || now - st.answer_at < 950.0f64.max(digitar_ms() + 50.0)
+    st.closing || st.busy || !anim::panel_in(now - st.open_at).done || now - st.answer_at < 950.0f64.max(digitar_ms() + 50.0)
 }
 fn tfs() -> (IDWriteTextFormat, IDWriteTextFormat) {
     s().tf
@@ -1090,21 +845,9 @@ fn tfs() -> (IDWriteTextFormat, IDWriteTextFormat) {
         })
         .clone()
 }
-unsafe fn txt(
-    dc: &ID2D1DeviceContext,
-    br: &ID2D1SolidColorBrush,
-    t: &str,
-    tf: &IDWriteTextFormat,
-    r: RectF,
-) {
-    dc.DrawText(
-        &w(t),
-        tf,
-        &r,
-        br,
-        D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-        DWRITE_MEASURING_MODE_NATURAL,
-    ); // emoji colorido
+unsafe fn txt(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, t: &str, tf: &IDWriteTextFormat, r: RectF) {
+    dc.DrawText(&w(t), tf, &r, br, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
+    // emoji colorido
 }
 fn paint() {
     let st = s();
@@ -1117,15 +860,7 @@ fn paint() {
     let (tf_q, tf_a) = tfs();
     let ww = st.w;
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
-    let mut a = if st.busy {
-        format!(
-            "{}{}",
-            tr("Pensando"),
-            ".".repeat((st.pontos % 3 + 1) as usize)
-        )
-    } else {
-        st.a.clone()
-    };
+    let mut a = if st.busy { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
     let mut ah = altura_texto(&a, &tf_a, text_w); // a altura do texto inteiro: o painel não cresce aos pulos enquanto ele "digita"
                                                   // a resposta aparece como se fosse digitada (issue #38): ~110 letras por segundo, no máximo 2,2 s
     if !st.busy && !st.entrada && st.answer_at > 0.0 {
@@ -1140,44 +875,23 @@ fn paint() {
     if st.entrada {
         // só o campo: uma linha (ou mais, se o texto quebrar)
         qh = 0.0;
-        ah = altura_texto(
-            if st.texto.is_empty() { "M" } else { &st.texto },
-            &tf_a,
-            text_w,
-        )
-        .max(20.0);
+        ah = altura_texto(if st.texto.is_empty() { "M" } else { &st.texto }, &tf_a, text_w).max(20.0);
         st.content_h = (ORB + PAD * 2.0).max(PAD + ah + PAD + 4.0);
     }
     let _ = qh;
-    let mut mi = MONITORINFO {
-        cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-        ..Default::default()
-    };
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
         let _ = GetMonitorInfoW(MonitorFromWindow(st.wnd, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
     let max_h = (mi.rcWork.bottom - mi.rcWork.top) as f32 / k * 0.6;
-    let h = st
-        .content_h
-        .clamp(ORB + PAD * 2.0, max_h.max(ORB + PAD * 2.0));
+    let h = st.content_h.clamp(ORB + PAD * 2.0, max_h.max(ORB + PAD * 2.0));
     st.scroll = st.scroll.clamp(0.0, (st.content_h - h).max(0.0));
-    let (wpx, hpx) = (
-        ((ww + 2.0 * M) * k).round() as i32,
-        ((h + 2.0 * M) * k).round() as i32,
-    );
+    let (wpx, hpx) = (((ww + 2.0 * M) * k).round() as i32, ((h + 2.0 * M) * k).round() as i32);
     unsafe {
         let mut wr = RECT::default();
         let _ = GetWindowRect(st.wnd, &mut wr);
         if wr.bottom - wr.top != hpx || wr.right - wr.left != wpx {
-            let _ = SetWindowPos(
-                st.wnd,
-                None,
-                0,
-                0,
-                wpx,
-                hpx,
-                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-            );
+            let _ = SetWindowPos(st.wnd, None, 0, 0, wpx, hpx, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
             if !st.back.0.is_null() {
                 let _ = SetWindowPos(st.back, st.wnd, wr.left, wr.top, wpx, hpx, SWP_NOACTIVATE);
             }
@@ -1187,35 +901,11 @@ fn paint() {
     st.wpx = wpx;
     st.hpx = hpx;
     st.hh = h;
-    if st.glass
-        && (wpx != st.pecas.0
-            || hpx != st.pecas.1
-            || dark != st.pecas.2
-            || now - st.pecas.3 > 250.0)
-    {
+    if st.glass && (wpx != st.pecas.0 || hpx != st.pecas.1 || dark != st.pecas.2 || now - st.pecas.3 > 250.0) {
         st.pecas = (wpx, hpx, dark, now);
-        backdrop::set_pieces(
-            st.back,
-            wpx as f32,
-            hpx as f32,
-            &[backdrop::Piece {
-                r: rf(mpx, mpx, wpx as f32 - mpx, hpx as f32 - mpx),
-                radius: R * k,
-                ..Default::default()
-            }],
-            if dark {
-                col(0.13, 0.13, 0.14, 0.55)
-            } else {
-                col(0.96, 0.96, 0.97, 0.50)
-            },
-            24.0,
-        );
+        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(mpx, mpx, wpx as f32 - mpx, hpx as f32 - mpx), radius: R * k, ..Default::default() }], if dark { col(0.13, 0.13, 0.14, 0.55) } else { col(0.96, 0.96, 0.97, 0.50) }, 24.0);
     }
-    let gdc = if st.glass {
-        backdrop::content_begin(st.back, wpx, hpx, k)
-    } else {
-        None
-    };
+    let gdc = if st.glass { backdrop::content_begin(st.back, wpx, hpx, k) } else { None };
     st.in_glass = gdc.is_some();
     let dc = match gdc {
         Some(d) => d,
@@ -1234,39 +924,20 @@ fn paint() {
             let rt: ID2D1RenderTarget = dc.cast().unwrap();
             let bx = rf(0.0, 0.0, ww, h);
             if !st.in_glass {
-                brilho(
-                    &dc,
-                    rf(-1.0, -1.0, ww + 1.0, h + 1.0),
-                    R + 1.0,
-                    now - st.open_at,
-                    forca_brilho(now),
-                );
+                brilho(&dc, rf(-1.0, -1.0, ww + 1.0, h + 1.0), R + 1.0, now - st.open_at, forca_brilho(now));
             }
             if !st.glass {
-                br.SetColor(&if dark {
-                    col(0.16, 0.16, 0.17, 0.95)
-                } else {
-                    col(0.96, 0.96, 0.97, 0.95)
-                });
+                br.SetColor(&if dark { col(0.16, 0.16, 0.17, 0.95) } else { col(0.96, 0.96, 0.97, 0.95) });
                 dc.FillRoundedRectangle(&rr(bx, R, R), &br);
             }
             if liquid::on() {
                 liquid::rim0(&rt, bx, R, dark);
             } else {
-                br.SetColor(&if dark {
-                    col(1.0, 1.0, 1.0, 0.14)
-                } else {
-                    col(0.0, 0.0, 0.0, 0.12)
-                });
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.12) });
                 dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, ww - 0.5, h - 0.5), R, R), &br, 1.0, None);
             }
             if !st.in_glass {
-                orbe(
-                    &dc,
-                    pt(PAD + ORB / 2.0, PAD + ORB / 2.0),
-                    ORB / 2.0,
-                    now - st.open_at,
-                );
+                orbe(&dc, pt(PAD + ORB / 2.0, PAD + ORB / 2.0), ORB / 2.0, now - st.open_at);
             }
             let x = PAD + ORB + 14.0;
             if st.entrada {
@@ -1274,15 +945,7 @@ fn paint() {
                 let y0 = (h - ah) / 2.0;
                 let ouvindo = voz::ouvindo();
                 let vazio = st.texto.is_empty();
-                let t = if vazio {
-                    tr(if ouvindo {
-                        "Ouvindo…"
-                    } else {
-                        "Pergunte à Siri…"
-                    })
-                } else {
-                    st.texto.clone()
-                };
+                let t = if vazio { tr(if ouvindo { "Ouvindo…" } else { "Pergunte à Siri…" }) } else { st.texto.clone() };
                 let (mx, my) = (ww - PAD - 14.0, h / 2.0);
                 st.mic = rf(mx - 16.0, my - 16.0, mx + 16.0, my + 16.0);
                 if ouvindo {
@@ -1297,16 +960,8 @@ fn paint() {
                 } else {
                     col(0.0, 0.0, 0.0, 0.6)
                 });
-                if !simbolo::draw(
-                    &rt,
-                    "microphone.fill",
-                    rf(mx - 7.0, my - 10.0, mx + 7.0, my + 10.0),
-                    &br.cast().unwrap(),
-                ) {
-                    dc.FillRoundedRectangle(
-                        &rr(rf(mx - 4.0, my - 9.0, mx + 4.0, my + 3.0), 4.0, 4.0),
-                        &br,
-                    );
+                if !simbolo::draw(&rt, "microphone.fill", rf(mx - 7.0, my - 10.0, mx + 7.0, my + 10.0), &br.cast().unwrap()) {
+                    dc.FillRoundedRectangle(&rr(rf(mx - 4.0, my - 9.0, mx + 4.0, my + 3.0), 4.0, 4.0), &br);
                     dc.DrawLine(pt(mx, my + 6.0), pt(mx, my + 10.0), &br, 1.6, None);
                 }
                 text_w -= 34.0;
@@ -1321,22 +976,11 @@ fn paint() {
                     // o cursor no fim do texto
                     let (mut cx, mut cy, mut ch) = (x, y0, 18.0);
                     if !vazio {
-                        if let Ok(lay) =
-                            ui::dw().CreateTextLayout(&w(&st.texto), &tf_a, text_w, 10000.0)
-                        {
+                        if let Ok(lay) = ui::dw().CreateTextLayout(&w(&st.texto), &tf_a, text_w, 10000.0) {
                             let (mut px, mut py) = (0f32, 0f32);
                             let mut hm = DWRITE_HIT_TEST_METRICS::default();
                             let n = st.texto.encode_utf16().count() as u32;
-                            if lay
-                                .HitTestTextPosition(
-                                    n.saturating_sub(1),
-                                    true,
-                                    &mut px,
-                                    &mut py,
-                                    &mut hm,
-                                )
-                                .is_ok()
-                            {
+                            if lay.HitTestTextPosition(n.saturating_sub(1), true, &mut px, &mut py, &mut hm).is_ok() {
                                 cx = x + px;
                                 cy = y0 + py;
                                 ch = hm.height;
@@ -1347,25 +991,14 @@ fn paint() {
                     dc.FillRectangle(&rf(cx + 1.0, cy + 1.0, cx + 3.0, cy + ch - 1.0), &br);
                 }
             } else {
-                dc.PushAxisAlignedClip(
-                    &rf(x - 2.0, 8.0, ww - PAD + 2.0, h - 8.0),
-                    D2D1_ANTIALIAS_MODE_ALIASED,
-                );
+                dc.PushAxisAlignedClip(&rf(x - 2.0, 8.0, ww - PAD + 2.0, h - 8.0), D2D1_ANTIALIAS_MODE_ALIASED);
                 let mut y = PAD - st.scroll;
                 let qh = altura_texto(&st.q, &tf_q, text_w);
-                br.SetColor(&if dark {
-                    col(1.0, 1.0, 1.0, 0.55)
-                } else {
-                    col(0.0, 0.0, 0.0, 0.5)
-                });
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
                 txt(&dc, &br, &st.q, &tf_q, rf(x, y, x + text_w, y + qh + 4.0));
                 y += qh + 8.0;
                 // a resposta entra subindo um pouco e aparecendo (0,35 s)
-                let kk = if st.busy {
-                    1.0
-                } else {
-                    (((now - st.answer_at) / 350.0) as f32).clamp(0.0, 1.0)
-                };
+                let kk = if st.busy { 1.0 } else { (((now - st.answer_at) / 350.0) as f32).clamp(0.0, 1.0) };
                 let e = 1.0 - (1.0 - kk).powi(3);
                 let mut tc = if st.erro {
                     col(1.0, 0.42, 0.38, 1.0)
@@ -1377,27 +1010,14 @@ fn paint() {
                 tc.a *= if st.busy { 0.6 } else { e };
                 br.SetColor(&tc);
                 let dy = (1.0 - e) * 8.0;
-                txt(
-                    &dc,
-                    &br,
-                    &a,
-                    &tf_a,
-                    rf(x, y + dy, x + text_w, y + dy + ah + 4.0),
-                );
+                txt(&dc, &br, &a, &tf_a, rf(x, y + dy, x + text_w, y + dy + ah + 4.0));
                 dc.PopAxisAlignedClip();
                 if st.content_h > h {
                     // barrinha de rolagem fina
                     let bh = 24.0f32.max(h * h / st.content_h);
                     let by = 6.0 + (h - 12.0 - bh) * (st.scroll / (st.content_h - h));
-                    br.SetColor(&if dark {
-                        col(1.0, 1.0, 1.0, 0.3)
-                    } else {
-                        col(0.0, 0.0, 0.0, 0.25)
-                    });
-                    dc.FillRoundedRectangle(
-                        &rr(rf(ww - 8.0, by, ww - 4.0, by + bh), 2.0, 2.0),
-                        &br,
-                    );
+                    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.3) } else { col(0.0, 0.0, 0.0, 0.25) });
+                    dc.FillRoundedRectangle(&rr(rf(ww - 8.0, by, ww - 4.0, by + bh), 2.0, 2.0), &br);
                 }
             }
         }
@@ -1424,19 +1044,8 @@ fn paint_frente() {
         let mut b2 = mat::ident();
         gd.GetTransform(&mut b2);
         gd.SetTransform(&mat::mul(&mat::trans(M, M), &b2));
-        brilho(
-            &gd,
-            rf(-1.0, -1.0, st.w + 1.0, st.hh + 1.0),
-            R + 1.0,
-            now - st.open_at,
-            forca_brilho(now),
-        );
-        orbe(
-            &gd,
-            pt(PAD + ORB / 2.0, PAD + ORB / 2.0),
-            ORB / 2.0,
-            now - st.open_at,
-        );
+        brilho(&gd, rf(-1.0, -1.0, st.w + 1.0, st.hh + 1.0), R + 1.0, now - st.open_at, forca_brilho(now));
+        orbe(&gd, pt(PAD + ORB / 2.0, PAD + ORB / 2.0), ORB / 2.0, now - st.open_at);
         gd.SetTransform(&b2);
     }
     ui::gpu_end(&mut st.s);
@@ -1463,11 +1072,7 @@ fn mola_no_compositor(fechar: bool) {
     }
     let (mut es, mut op) = (Vec::new(), Vec::new());
     for i in 0..400 {
-        let mo = if fechar {
-            anim::panel_out(i as f64 * 10.0)
-        } else {
-            anim::panel_in(i as f64 * 10.0)
-        };
+        let mo = if fechar { anim::panel_out(i as f64 * 10.0) } else { anim::panel_in(i as f64 * 10.0) };
         es.push(mo.scale);
         op.push(mo.fade);
         if mo.done {
@@ -1482,10 +1087,7 @@ fn mola_no_compositor(fechar: bool) {
     unsafe {
         let _ = GetWindowRect(st.wnd, &mut wr);
     }
-    let (cx, cy) = (
-        (wr.right - wr.left) as f32 / 2.0,
-        (wr.bottom - wr.top) as f32 / 2.0,
-    );
+    let (cx, cy) = ((wr.right - wr.left) as f32 / 2.0, (wr.bottom - wr.top) as f32 / 2.0);
     ui::gpu_motion_anim(&st.s, cx, cy, &es, &op, 10.0);
     if !st.back.0.is_null() {
         backdrop::fade_anim(st.back, cx, cy, &es, &op, 10.0);
@@ -1550,10 +1152,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_LBUTTONUP => {
             // o microfone do campo
             let k = sc();
-            let (x, y) = (
-                get_x_lparam(l) as f32 / k - M,
-                get_y_lparam(l) as f32 / k - M,
-            );
+            let (x, y) = (get_x_lparam(l) as f32 / k - M, get_y_lparam(l) as f32 / k - M);
             if st.entrada && in_rect(&st.mic, x, y) {
                 if voz::ouvindo() {
                     voz::parar();
@@ -1624,15 +1223,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let mut wr = RECT::default();
             let _ = GetWindowRect(h, &mut wr);
             let mpx = (M * sc()).round() as i32;
-            let dentro = x >= wr.left + mpx
-                && x < wr.right - mpx
-                && y >= wr.top + mpx
-                && y < wr.bottom - mpx;
-            LRESULT(if dentro {
-                HTCLIENT as isize
-            } else {
-                HTTRANSPARENT as isize
-            })
+            let dentro = x >= wr.left + mpx && x < wr.right - mpx && y >= wr.top + mpx && y < wr.bottom - mpx;
+            LRESULT(if dentro { HTCLIENT as isize } else { HTTRANSPARENT as isize })
         }
         WM_TIMER => {
             match w_.0 {
@@ -1681,8 +1273,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 }
                 return LRESULT(0);
             }
-            let ctrl_sem_alt =
-                GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0;
+            let ctrl_sem_alt = GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_MENU.0 as i32) >= 0;
             if ch >= 32 && ch != 127 && !ctrl_sem_alt {
                 if !st.entrada {
                     nova_entrada(); // digitou depois da resposta: outra pergunta
@@ -1704,16 +1295,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if vk.0 == b'V' as u16 && ctrl && !st.busy {
                 // colar no campo
                 if let Some(t) = clipboard_get_text(h) {
-                    let t: String = t
-                        .chars()
-                        .map(|c_| {
-                            if matches!(c_, '\r' | '\n' | '\t') {
-                                ' '
-                            } else {
-                                c_
-                            }
-                        })
-                        .collect();
+                    let t: String = t.chars().map(|c_| if matches!(c_, '\r' | '\n' | '\t') { ' ' } else { c_ }).collect();
                     if !st.entrada {
                         nova_entrada();
                     }
@@ -1766,49 +1348,10 @@ fn ready() -> bool {
             return true;
         }
         let hi = shell::inst();
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(proc_),
-            hInstance: hi,
-            lpszClassName: w!("ShellSiri"),
-            hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
-            ..Default::default()
-        });
-        RegisterClassW(&WNDCLASSW {
-            lpfnWndProc: Some(back_proc),
-            hInstance: hi,
-            lpszClassName: w!("ShellSiriFundo"),
-            ..Default::default()
-        });
-        st.wnd = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP,
-            w!("ShellSiri"),
-            w!("Siri"),
-            WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            None,
-            None,
-            hi,
-            None,
-        )
-        .unwrap_or_default();
-        st.back = CreateWindowExW(
-            WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-            w!("ShellSiriFundo"),
-            w!(""),
-            WS_POPUP,
-            0,
-            0,
-            10,
-            10,
-            None,
-            None,
-            hi,
-            None,
-        )
-        .unwrap_or_default();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc_), hInstance: hi, lpszClassName: w!("ShellSiri"), hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(back_proc), hInstance: hi, lpszClassName: w!("ShellSiriFundo"), ..Default::default() });
+        st.wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP, w!("ShellSiri"), w!("Siri"), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+        st.back = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellSiriFundo"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
         if st.wnd.0.is_null() || st.back.0.is_null() {
             log!("siri: janela não criada");
             return false;
@@ -1828,9 +1371,7 @@ fn ready() -> bool {
 }
 /// um serviço de IA escolhido nos Ajustes (com a chave, se ele pede)
 pub fn pronta() -> bool {
-    let p = shell::setting("siri_provedor", "0")
-        .parse::<usize>()
-        .unwrap_or(0);
+    let p = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0);
     if p == 0 || p >= PROVEDORES.len() {
         return false;
     }
@@ -1850,15 +1391,9 @@ fn mostra_painel(teste: bool) {
     // alinhada ao Spotlight: o mesmo monitor (o do ponteiro), o mesmo centro e o topo do painel na altura do campo dele
     let k = ui::scale(st.wnd);
     st.w = spotlight::largura_campo();
-    let (wpx, hpx) = (
-        ((st.w + 2.0 * M) * k).round() as i32,
-        ((ORB + PAD * 2.0 + 2.0 * M) * k).round() as i32,
-    );
+    let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((ORB + PAD * 2.0 + 2.0 * M) * k).round() as i32);
     let sp = spotlight::lugar();
-    let (x, y) = (
-        (sp.left + sp.right - wpx) / 2,
-        sp.top - (M * k).round() as i32,
-    );
+    let (x, y) = ((sp.left + sp.right - wpx) / 2, sp.top - (M * k).round() as i32);
     unsafe {
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
         if !st.back.0.is_null() {
@@ -1953,14 +1488,7 @@ pub fn perguntar_com(q: &str, teste: bool) {
         let r = pergunta(&q, num, None);
         let b = Box::into_raw(Box::new(r));
         unsafe {
-            if PostMessageW(
-                HWND(to as *mut _),
-                WM_SIRI_FIM,
-                WPARAM(num as usize),
-                LPARAM(b as isize),
-            )
-            .is_err()
-            {
+            if PostMessageW(HWND(to as *mut _), WM_SIRI_FIM, WPARAM(num as usize), LPARAM(b as isize)).is_err() {
                 drop(Box::from_raw(b)); // janela já fechada: não vaza
             }
             CoUninitialize();
@@ -1984,11 +1512,7 @@ pub fn foto(tela_w: f32, tela_h: f32, campo: bool) {
     let top = tela_h * if liquid::on() { 0.30 } else { 0.22 } * k;
     let tf = tfs().1;
     let text_w = st.w - PAD * 2.0 - ORB - 14.0;
-    let h = if campo {
-        ORB + PAD * 2.0
-    } else {
-        PAD + altura_texto(&st.q, &tfs().0, text_w) + 8.0 + altura_texto(&st.a, &tf, text_w) + PAD
-    };
+    let h = if campo { ORB + PAD * 2.0 } else { PAD + altura_texto(&st.q, &tfs().0, text_w) + 8.0 + altura_texto(&st.a, &tf, text_w) + PAD };
     st.hh = h;
     st.s.foto_pos = ((tela_w / 2.0 - st.w / 2.0 - M) * k, top - M * k);
     foto_paint(h);
@@ -1996,10 +1520,7 @@ pub fn foto(tela_w: f32, tela_h: f32, campo: bool) {
 fn foto_paint(h: f32) {
     let st = s();
     let k = ui::foto_scale();
-    let (wpx, hpx) = (
-        ((st.w + 2.0 * M) * k).round() as i32,
-        ((h + 2.0 * M) * k).round() as i32,
-    );
+    let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((h + 2.0 * M) * k).round() as i32);
     let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else {
         return;
     };
@@ -2008,16 +1529,7 @@ fn foto_paint(h: f32) {
         dc.GetTransform(&mut base);
         dc.SetTransform(&mat::mul(&mat::trans(M, M), &base));
         let dark = ui::dark();
-        backdrop::foto_vidro(
-            &dc,
-            rf(0.0, 0.0, st.w, h),
-            R,
-            if dark {
-                col(0.13, 0.13, 0.14, 0.55)
-            } else {
-                col(0.96, 0.96, 0.97, 0.50)
-            },
-        );
+        backdrop::foto_vidro(&dc, rf(0.0, 0.0, st.w, h), R, if dark { col(0.13, 0.13, 0.14, 0.55) } else { col(0.96, 0.96, 0.97, 0.50) });
         dc.SetTransform(&base);
     }
     ui::gpu_end(&mut st.s);
@@ -2031,10 +1543,7 @@ fn foto_paint(h: f32) {
 fn foto_conteudo(h: f32) {
     let st = s();
     let k = ui::foto_scale();
-    let (wpx, hpx) = (
-        ((st.w + 2.0 * M) * k).round() as i32,
-        ((h + 2.0 * M) * k).round() as i32,
-    );
+    let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((h + 2.0 * M) * k).round() as i32);
     let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else {
         return;
     };
@@ -2045,13 +1554,7 @@ fn foto_conteudo(h: f32) {
         dc.SetTransform(&mat::mul(&mat::trans(M, M), &base));
         let dark = ui::dark();
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
-        brilho(
-            &dc,
-            rf(-1.0, -1.0, st.w + 1.0, h + 1.0),
-            R + 1.0,
-            1800.0,
-            0.9,
-        );
+        brilho(&dc, rf(-1.0, -1.0, st.w + 1.0, h + 1.0), R + 1.0, 1800.0, 0.9);
         if liquid::on() {
             liquid::rim0(&rt, rf(0.0, 0.0, st.w, h), R, dark);
         }
@@ -2060,38 +1563,14 @@ fn foto_conteudo(h: f32) {
             let x = PAD + ORB + 14.0;
             let text_w = st.w - PAD * 2.0 - ORB - 14.0;
             if st.entrada {
-                br.SetColor(&if dark {
-                    col(1.0, 1.0, 1.0, 0.38)
-                } else {
-                    col(0.0, 0.0, 0.0, 0.35)
-                });
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.38) } else { col(0.0, 0.0, 0.0, 0.35) });
                 let ah = altura_texto("M", &tf_a, text_w);
-                txt(
-                    &dc,
-                    &br,
-                    &tr("Pergunte à Siri…"),
-                    &tf_a,
-                    rf(x, (h - ah) / 2.0, x + text_w, (h + ah) / 2.0 + 4.0),
-                );
+                txt(&dc, &br, &tr("Pergunte à Siri…"), &tf_a, rf(x, (h - ah) / 2.0, x + text_w, (h + ah) / 2.0 + 4.0));
             } else {
                 let qh = altura_texto(&st.q, &tf_q, text_w);
-                br.SetColor(&if dark {
-                    col(1.0, 1.0, 1.0, 0.55)
-                } else {
-                    col(0.0, 0.0, 0.0, 0.5)
-                });
-                txt(
-                    &dc,
-                    &br,
-                    &st.q,
-                    &tf_q,
-                    rf(x, PAD, x + text_w, PAD + qh + 4.0),
-                );
-                br.SetColor(&if dark {
-                    col(1.0, 1.0, 1.0, 0.95)
-                } else {
-                    col(0.0, 0.0, 0.0, 0.88)
-                });
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
+                txt(&dc, &br, &st.q, &tf_q, rf(x, PAD, x + text_w, PAD + qh + 4.0));
+                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.95) } else { col(0.0, 0.0, 0.0, 0.88) });
                 txt(&dc, &br, &st.a, &tf_a, rf(x, PAD + qh + 8.0, x + text_w, h));
             }
         }

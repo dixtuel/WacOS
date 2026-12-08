@@ -2,13 +2,13 @@
 #![allow(dead_code)]
 
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
-use comum::windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use comum::windows::Win32::System::Power::*;
 use comum::windows::Win32::System::SystemInformation::*;
+use comum::windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
@@ -83,7 +83,15 @@ pub fn transparencia_efeitos() -> Page {
         for k in 0..3 {
             let t = rf(x, rr.top + 12.0, x + w_, rr.top + 12.0 + h);
             // papel de parede: degradê com duas manchas de cor
-            let st = if c.dark { [(0.0, col(0.1, 0.16, 0.38, 1.0)), (0.55, col(0.3, 0.12, 0.4, 1.0)), (1.0, col(0.55, 0.2, 0.25, 1.0))] } else { [(0.0, col(0.38, 0.62, 0.98, 1.0)), (0.55, col(0.78, 0.52, 0.95, 1.0)), (1.0, col(1.0, 0.62, 0.45, 1.0))] };
+            let st = if c.dark {
+                [(0.0, col(0.1, 0.16, 0.38, 1.0)), (0.55, col(0.3, 0.12, 0.4, 1.0)), (1.0, col(0.55, 0.2, 0.25, 1.0))]
+            } else {
+                [
+                    (0.0, col(0.38, 0.62, 0.98, 1.0)),
+                    (0.55, col(0.78, 0.52, 0.95, 1.0)),
+                    (1.0, col(1.0, 0.62, 0.45, 1.0)),
+                ]
+            };
             if let Some(lg) = gradient(c, &st, pt(t.left, t.top), pt(t.right, t.bottom)) {
                 c.rt.FillRoundedRectangle(&comum::rr(t, 6.0, 6.0), &lg);
             }
@@ -98,7 +106,12 @@ pub fn transparencia_efeitos() -> Page {
                 stroke_rr(c, d, rad, col(1.0, 1.0, 1.0, 0.5), 0.6);
             } else {
                 // contorno especular (claro em cima à esquerda e embaixo à direita)
-                if let Some(lg) = gradient(c, &[(0.0, col(1.0, 1.0, 1.0, 0.95)), (0.5, col(1.0, 1.0, 1.0, 0.15)), (1.0, col(1.0, 1.0, 1.0, 0.7))], pt(d.left, d.top), pt(d.right, d.bottom)) {
+                if let Some(lg) = gradient(
+                    c,
+                    &[(0.0, col(1.0, 1.0, 1.0, 0.95)), (0.5, col(1.0, 1.0, 1.0, 0.15)), (1.0, col(1.0, 1.0, 1.0, 0.7))],
+                    pt(d.left, d.top),
+                    pt(d.right, d.bottom),
+                ) {
                     c.rt.DrawRoundedRectangle(&comum::rr(inflate(d, -0.5), rad - 0.5, rad - 0.5), &lg, 1.0, None);
                 }
                 fill_rr(c, rf(d.left + 3.0, d.top + 1.5, d.right - 3.0, d.top + 4.5), 1.5, col(1.0, 1.0, 1.0, 0.22));
@@ -110,7 +123,13 @@ pub fn transparencia_efeitos() -> Page {
             if k == cur {
                 stroke_rr(c, inflate(t, 3.0), 8.0, c.accent, 2.5);
             }
-            text(c, names[k], rf(t.left - 10.0, t.bottom + 6.0, t.right + 10.0, t.bottom + 24.0), &c.note_center, if k == cur { c.text } else { c.text2 });
+            text(
+                c,
+                names[k],
+                rf(t.left - 10.0, t.bottom + 6.0, t.right + 10.0, t.bottom + 24.0),
+                &c.note_center,
+                if k == cur { c.text } else { c.text2 },
+            );
             x += w_ + gap;
         }
     });
@@ -133,40 +152,71 @@ pub fn transparencia_efeitos() -> Page {
             x += w_ + gap;
         }
     });
-    let mut lg = toggle("Liquid Glass", is1("liquid_glass", "0"), |v| {
-        set_setting("liquid_glass", if v { "1" } else { "0" });
-        if !v {
-            set_setting("golden_gate", "0");
-        } else {
-            set_setting("leopard", "0");
-        }
-        rebuild();
-    }, "O vidro do macOS Tahoe: pouco fosco e mais vivo, com brilho nas bordas e cantos mais redondos.");
+    let mut lg = toggle(
+        "Liquid Glass",
+        is1("liquid_glass", "0"),
+        |v| {
+            set_setting("liquid_glass", if v { "1" } else { "0" });
+            if !v {
+                set_setting("golden_gate", "0");
+            } else {
+                set_setting("leopard", "0");
+            }
+            rebuild();
+        },
+        "O vidro do macOS Tahoe: pouco fosco e mais vivo, com brilho nas bordas e cantos mais redondos.",
+    );
     lg.enabled = !reduce;
     // vidro real: a tela por baixo, com refração de verdade na borda (como o Tahoe); desligado, o vidro fosco
-    let mut real = toggle("Vidro real (refração)", is1("vidro_real", "1"), flag_set_rb("vidro_real"), "O fundo aparece através do vidro e dobra nas bordas, com o brilho da luz na borda, como no Tahoe. Desligado, o vidro fica fosco.");
+    let mut real = toggle(
+        "Vidro real (refração)",
+        is1("vidro_real", "1"),
+        flag_set_rb("vidro_real"),
+        "O fundo aparece através do vidro e dobra nas bordas, com o brilho da luz na borda, como no Tahoe. Desligado, o vidro fica fosco.",
+    );
     real.enabled = liquid && !reduce && !leve_on;
-    let mut refr = slider("Refração nas bordas", 0.0, 1.0, || num("liquid_refracao", "0.6"), set_num2("liquid_refracao"), "Nenhum", "Forte");
+    let mut refr = slider(
+        "Refração nas bordas",
+        0.0,
+        1.0,
+        || num("liquid_refracao", "0.6"),
+        set_num2("liquid_refracao"),
+        "Nenhum",
+        "Forte",
+    );
     refr.enabled = liquid && !reduce;
     refr.has_def = true;
     refr.def = 0.6;
     // GitHub #3: a força do contorno (aro de luz) do Liquid Glass, 0 a 200 % (vidro_contorno; 100 = o original)
-    let mut fio = slider("Contorno do vidro", 0.0, 2.0, || num("vidro_contorno", "100") / 100.0, |v| {
-        let t = format!("{}", (v * 100.0).round() as i32);
-        set_setting("vidro_contorno", &t);
-        comum::vidro::set_contorno(&t); // os ícones de vidro deste app também
-    }, "Nenhum", "Forte");
+    let mut fio = slider(
+        "Contorno do vidro",
+        0.0,
+        2.0,
+        || num("vidro_contorno", "100") / 100.0,
+        |v| {
+            let t = format!("{}", (v * 100.0).round() as i32);
+            set_setting("vidro_contorno", &t);
+            comum::vidro::set_contorno(&t); // os ícones de vidro deste app também
+        },
+        "Nenhum",
+        "Forte",
+    );
     fio.enabled = liquid && !reduce;
     fio.has_def = true;
     fio.def = 1.0;
-    let mut redo = button("Se o vidro ficar fosco, preto ou parado, refaz o Liquid Glass sem reiniciar o Shell.", "Reiniciar o Liquid Glass", || {
-        let msg = reg_msg("ShellReiniciarVidro");
-        if let Some(sh) = shell_msg_window() {
-            unsafe {
-                let _ = PostMessageW(sh, msg, WPARAM(0), LPARAM(0));
+    let mut redo = button(
+        "Se o vidro ficar fosco, preto ou parado, refaz o Liquid Glass sem reiniciar o Shell.",
+        "Reiniciar o Liquid Glass",
+        || {
+            let msg = reg_msg("ShellReiniciarVidro");
+            if let Some(sh) = shell_msg_window() {
+                unsafe {
+                    let _ = PostMessageW(sh, msg, WPARAM(0), LPARAM(0));
+                }
             }
-        }
-    }, "");
+        },
+        "",
+    );
     redo.enabled = liquid && !reduce;
     let sub = "Vale para o Dock, a barra de menus, os menus, a Central de Controle, o Spotlight e os painéis do Shell.";
     // issues #138 e #140: "Efeitos de transparência" do Windows desligado deixa o desfoque do Windows sólido, e com ele o
@@ -175,7 +225,17 @@ pub fn transparencia_efeitos() -> Page {
         use comum::windows::Win32::System::Registry::*;
         let (mut v, mut n) = (1u32, 4u32);
         let sem_transp = unsafe {
-            RegGetValueW(HKEY_CURRENT_USER, comum::windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), comum::windows::core::w!("EnableTransparency"), RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as *mut _), Some(&mut n)).is_ok() && v == 0
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                comum::windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                comum::windows::core::w!("EnableTransparency"),
+                RRF_RT_REG_DWORD,
+                None,
+                Some(&mut v as *mut _ as *mut _),
+                Some(&mut n),
+            )
+            .is_ok()
+                && v == 0
         };
         if sem_transp && !reduce {
             let liga = button(
@@ -183,7 +243,14 @@ pub fn transparencia_efeitos() -> Page {
                 "Ligar",
                 || unsafe {
                     let um = 1u32;
-                    let _ = RegSetKeyValueW(HKEY_CURRENT_USER, comum::windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), comum::windows::core::w!("EnableTransparency"), REG_DWORD.0, Some(&um as *const _ as *const _), 4);
+                    let _ = RegSetKeyValueW(
+                        HKEY_CURRENT_USER,
+                        comum::windows::core::w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"),
+                        comum::windows::core::w!("EnableTransparency"),
+                        REG_DWORD.0,
+                        Some(&um as *const _ as *const _),
+                        4,
+                    );
                     let mut r = 0usize;
                     let _ = comum::windows::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
                         comum::windows::Win32::UI::WindowsAndMessaging::HWND_BROADCAST,
@@ -204,54 +271,134 @@ pub fn transparencia_efeitos() -> Page {
         let mut ps = comum::windows::Win32::System::Power::SYSTEM_POWER_STATUS::default();
         if !sem_transp && !reduce && unsafe { comum::windows::Win32::System::Power::GetSystemPowerStatus(&mut ps) }.is_ok() && ps.SystemStatusFlag == 1 {
             p.groups.push(g(
-                vec![note("A Economia de energia do Windows está ligada e desliga a transparência do Windows: o vidro fosco fica sólido até ela desligar (Configurações do Windows > Sistema > Energia e bateria).")],
+                vec![note(
+                    "A Economia de energia do Windows está ligada e desliga a transparência do Windows: o vidro fosco fica sólido até ela desligar (Configurações do Windows > Sistema > Energia e bateria).",
+                )],
                 "Transparência do Windows",
                 "",
             ));
         }
     }
     if liquid && !reduce && leve_on {
-        p.groups.push(g(vec![mat, lg, real, note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."), refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(
+            vec![
+                mat,
+                lg,
+                real,
+                note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."),
+                refr,
+                fio,
+                redo,
+            ],
+            "Vidro",
+            sub,
+        ));
     } else if reduce {
         // issue #140: as opções de vidro ficam cinza; aqui diz por quê
-        p.groups.push(g(vec![mat, lg, note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."), real, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(
+            vec![
+                mat,
+                lg,
+                note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."),
+                real,
+                refr,
+                fio,
+                redo,
+            ],
+            "Vidro",
+            sub,
+        ));
     } else {
         p.groups.push(g(vec![mat, lg, real, refr, fio, redo], "Vidro", sub));
     }
-    let red = toggle("Reduzir transparência", is1("reduzir_transparencia", "0"), flag_set_rb("reduzir_transparencia"), "Deixa o vidro quase opaco (e desliga o Liquid Glass).");
-    let mut tint = slider("Transparência do vidro", 0.0, 1.0, || num("vidro_tinta", "0.5"), set_num2("vidro_tinta"), "Transparente", "Opaco");
+    let red = toggle(
+        "Reduzir transparência",
+        is1("reduzir_transparencia", "0"),
+        flag_set_rb("reduzir_transparencia"),
+        "Deixa o vidro quase opaco (e desliga o Liquid Glass).",
+    );
+    let mut tint = slider(
+        "Transparência do vidro",
+        0.0,
+        1.0,
+        || num("vidro_tinta", "0.5"),
+        set_num2("vidro_tinta"),
+        "Transparente",
+        "Opaco",
+    );
     tint.enabled = !reduce;
     tint.has_def = true;
     tint.def = 0.5;
-    let mut bar = toggle("Mostrar fundo da barra de menus", not0("barra_fundo", "1"), flag_set("barra_fundo"), "Desligado, a barra fica sem fundo, só com o papel de parede atrás (como no Tahoe).");
+    let mut bar = toggle(
+        "Mostrar fundo da barra de menus",
+        not0("barra_fundo", "1"),
+        flag_set("barra_fundo"),
+        "Desligado, a barra fica sem fundo, só com o papel de parede atrás (como no Tahoe).",
+    );
     bar.enabled = !reduce && !liquid; // no Tahoe a barra nunca tem fundo, como no macOS 26
-    let mut bar_glass = toggle("Barra de menus de vidro (Liquid Glass)", is1("barra_vidro", "0"), flag_set("barra_vidro"), "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede.");
+    let mut bar_glass = toggle(
+        "Barra de menus de vidro (Liquid Glass)",
+        is1("barra_vidro", "0"),
+        flag_set("barra_vidro"),
+        "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede.",
+    );
     bar_glass.enabled = !reduce && liquid;
-    let mut menu_glass = toggle("Menus de vidro (Liquid Glass)", is1("menu_vidro", "0"), flag_set("menu_vidro"), "Os menus (clique direito, barra de menus e Dock) ficam com o vidro claro do Dock, com refração na borda.");
+    let mut menu_glass = toggle(
+        "Menus de vidro (Liquid Glass)",
+        is1("menu_vidro", "0"),
+        flag_set("menu_vidro"),
+        "Os menus (clique direito, barra de menus e Dock) ficam com o vidro claro do Dock, com refração na borda.",
+    );
     menu_glass.enabled = !reduce && liquid;
     // macOS 26: "Permitir tingir janelas com o papel de parede"
-    let wtint = toggle("Permitir tingir janelas com o papel de parede", not0("tingir_janelas", "1"), flag_set("tingir_janelas"), "A barra lateral dos apps (Lembretes, Calendário, Contatos, Fotos, Música) ganha um pouco da cor do papel de parede. Vale ao abrir o app de novo.");
+    let wtint = toggle(
+        "Permitir tingir janelas com o papel de parede",
+        not0("tingir_janelas", "1"),
+        flag_set("tingir_janelas"),
+        "A barra lateral dos apps (Lembretes, Calendário, Contatos, Fotos, Música) ganha um pouco da cor do papel de parede. Vale ao abrir o app de novo.",
+    );
     p.groups.push(g(vec![red, tint, bar, bar_glass, menu_glass, wtint], "Transparência", ""));
     let genie = toggle("Efeito gênio ao minimizar", is1("genio", "1"), flag_set("genio"), "");
     let anim = toggle("Animar aplicativos ao abrir", is1("animar_abertura", "1"), flag_set("animar_abertura"), "");
     p.groups.push(g(vec![genie, anim], "Efeitos", ""));
     // Modo leve (src/shell/leve.cpp): PC fraco ou notebook na bateria
-    let leve = popup("Modo leve", &["Automático", "Ligado", "Desligado"], || match setting("modo_leve", "auto").as_str() {
-        "1" => 1,
-        "0" => 2,
-        _ => 0,
-    }, |i| {
-        set_setting("modo_leve", match i {
-            1 => "1",
-            2 => "0",
-            _ => "auto",
-        });
-        rebuild();
-    });
+    let leve = popup(
+        "Modo leve",
+        &["Automático", "Ligado", "Desligado"],
+        || match setting("modo_leve", "auto").as_str() {
+            "1" => 1,
+            "0" => 2,
+            _ => 0,
+        },
+        |i| {
+            set_setting(
+                "modo_leve",
+                match i {
+                    1 => "1",
+                    2 => "0",
+                    _ => "auto",
+                },
+            );
+            rebuild();
+        },
+    );
     // issue #541: o vidro some na Economia de Energia do Windows; o vidro real do Liquid Glass pode continuar
-    let mut eco = toggle("Manter o vidro na Economia de Energia", is1("vidro_economia", "0"), flag_set("vidro_economia"), "Com o Liquid Glass, o vidro continua transparente na bateria e com a Economia de Energia do Windows ligada, em vez da cor sólida. Gasta um pouco mais de bateria.");
+    let mut eco = toggle(
+        "Manter o vidro na Economia de Energia",
+        is1("vidro_economia", "0"),
+        flag_set("vidro_economia"),
+        "Com o Liquid Glass, o vidro continua transparente na bateria e com a Economia de Energia do Windows ligada, em vez da cor sólida. Gasta um pouco mais de bateria.",
+    );
     eco.enabled = liquid && !reduce;
-    p.groups.push(g(vec![leve, note("Menos vidro e animações a 60 quadros por segundo, para PCs com vídeo integrado ou pouca memória. No Automático, liga na bateria e em PCs com até 8 GB de memória ou 4 núcleos."), eco], "Desempenho", ""));
+    p.groups.push(g(
+        vec![
+            leve,
+            note("Menos vidro e animações a 60 quadros por segundo, para PCs com vídeo integrado ou pouca memória. No Automático, liga na bateria e em PCs com até 8 GB de memória ou 4 núcleos."),
+            eco,
+        ],
+        "Desempenho",
+        "",
+    ));
     p
 }
 pub fn shell_msg_window() -> Option<HWND> {
@@ -265,6 +412,182 @@ fn texto_copiado() -> String {
 }
 static SIRI_BUSCANDO: AtomicUsize = AtomicUsize::new(0);
 static SIRI_ERRO: Global<String> = Global::new(String::new());
+static AGY_SETTINGS_BUSCANDO: AtomicBool = AtomicBool::new(false);
+static AGY_SETTINGS_TENTOU: AtomicBool = AtomicBool::new(false);
+static AGY_SETTINGS_ERRO: Global<String> = Global::new(String::new());
+
+struct AgySettingsJob(HANDLE);
+impl Drop for AgySettingsJob {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+struct AgySettingsWorkspace(std::path::PathBuf);
+impl Drop for AgySettingsWorkspace {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn siri_busca_antigravity() {
+    if AGY_SETTINGS_BUSCANDO.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let Some(agy) = std::env::var_os("PATH").and_then(|path| std::env::split_paths(&path).find_map(|dir| ["agy.exe", "agy"].iter().map(|n| dir.join(n)).find(|p| p.is_file()))).or_else(|| std::env::var_os("LOCALAPPDATA").map(|p| std::path::PathBuf::from(p).join("agy").join("bin").join("agy.exe")).filter(|p| p.is_file())) else {
+        AGY_SETTINGS_BUSCANDO.store(false, Ordering::SeqCst);
+        return;
+    };
+    let Ok(current) = std::env::current_exe() else {
+        AGY_SETTINGS_BUSCANDO.store(false, Ordering::SeqCst);
+        return;
+    };
+    let Some(host) = current.parent().map(|p| p.join("WacOSAgentHost.exe")).filter(|p| p.is_file()) else {
+        AGY_SETTINGS_BUSCANDO.store(false, Ordering::SeqCst);
+        return;
+    };
+    let workspace = std::env::temp_dir().join("WacOS-Siri").join("workspaces").join(format!(
+        "agy-settings-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+    ));
+    use comum::windows::core::PCWSTR;
+    use std::io::BufRead;
+    let request = serde_json::json!({
+        "kind":"refresh", "agy":agy, "cwd":workspace, "prompt":null,
+        "model":setting("siri_agy_modelo", ""), "thinking":setting("siri_agy_thinking", ""),
+        "mode":setting("siri_agy_mode", "default"), "session_id":null,
+        "agent_mode":false, "refresh":true, "mcp_exe":"", "approval_file":"", "ready_file":"",
+        "permission_title":"", "permission_label":"", "permission_question":""
+    });
+    let current_model = setting("siri_agy_modelo", "");
+    let current_thinking = setting("siri_agy_thinking", "");
+    std::thread::spawn(move || {
+        let result = (|| -> std::result::Result<(Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String)>, Vec<(String, String)>), String> {
+            use std::os::windows::io::AsRawHandle;
+            use std::os::windows::process::CommandExt;
+            std::fs::create_dir_all(&workspace).map_err(|e| e.to_string())?;
+            let _workspace = AgySettingsWorkspace(workspace.clone());
+            let mut child = std::process::Command::new(host).creation_flags(0x0800_0000).current_dir(&workspace).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().map_err(|e| e.to_string())?;
+            unsafe {
+                use comum::windows::Win32::System::JobObjects::*;
+                let job = CreateJobObjectW(None, PCWSTR::null()).map_err(|e| e.to_string())?;
+                let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+                limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                if SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    &limits as *const _ as *const core::ffi::c_void,
+                    std::mem::size_of_val(&limits) as u32,
+                )
+                .is_err()
+                    || AssignProcessToJobObject(job, HANDLE(child.as_raw_handle())).is_err()
+                {
+                    let _ = CloseHandle(job);
+                    let _ = child.kill();
+                    return Err("Could not supervise the ACP refresh process.".into());
+                }
+                let _job = AgySettingsJob(job);
+                let mut input = child.stdin.take().ok_or("ACP host stdin unavailable")?;
+                serde_json::to_writer(&mut input, &request).map_err(|e| e.to_string())?;
+                use std::io::Write;
+                input.write_all(b"\n").and_then(|_| input.flush()).map_err(|e| e.to_string())?;
+                drop(input);
+                let output = child.stdout.take().ok_or("ACP host stdout unavailable")?;
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    for line in std::io::BufReader::new(output).lines().flatten() {
+                        if tx.send(line).is_err() {
+                            break;
+                        }
+                    }
+                });
+                let started = std::time::Instant::now();
+                let (mut models, mut thinking, mut modes) = (Vec::new(), Vec::new(), Vec::new());
+                let mut selected_model = String::new();
+                let mut selected_thinking = String::new();
+                loop {
+                    if started.elapsed() > std::time::Duration::from_secs(30) {
+                        let _ = child.kill();
+                        return Err("ACP option refresh timed out.".into());
+                    }
+                    match rx.recv_timeout(std::time::Duration::from_millis(100)) {
+                        Ok(line) => {
+                            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&line) {
+                                match event.get("kind").and_then(serde_json::Value::as_str).unwrap_or("") {
+                                    "options" => {
+                                        let read = |key: &str| event.get(key).and_then(serde_json::Value::as_array).into_iter().flatten().filter_map(|x| Some((x.get(0)?.as_str()?.to_owned(), x.get(1)?.as_str()?.to_owned()))).filter(|(id, name)| !(id.eq_ignore_ascii_case("orchestrator") || name.eq_ignore_ascii_case("orchestrator"))).collect::<Vec<_>>();
+                                        models = read("models");
+                                        thinking = read("thinking");
+                                        modes = read("modes");
+                                    }
+                                    "selected" => match event.get("key").and_then(serde_json::Value::as_str) {
+                                        Some("model") => selected_model = event.get("value").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                                        Some("thinking") => selected_thinking = event.get("value").and_then(serde_json::Value::as_str).unwrap_or("").to_owned(),
+                                        _ => {}
+                                    },
+                                    "done" => break,
+                                    "error" | "mcp_error" => return Err(event.get("message").and_then(serde_json::Value::as_str).unwrap_or("ACP option refresh failed").to_owned()),
+                                    _ => {}
+                                }
+                            }
+                        }
+                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                            if matches!(child.try_wait(), Ok(Some(_))) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let _ = child.kill();
+                let _ = child.wait();
+                Ok((models, thinking, modes, vec![(selected_model, selected_thinking)]))
+            }
+        })();
+        na_interface(Box::new(move || {
+            match result {
+                Ok((models, thinking, modes, selected)) => {
+                    AGY_SETTINGS_ERRO.get().clear();
+                    if !models.is_empty() {
+                        set_setting("siri_agy_modelos", &models.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("|"));
+                        set_setting("siri_agy_model_names", &models.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("|"));
+                        let chosen = if models.iter().any(|x| x.0 == selected[0].0) {
+                            selected[0].0.clone()
+                        } else if models.iter().any(|x| x.0 == current_model) {
+                            current_model
+                        } else {
+                            models[0].0.clone()
+                        };
+                        set_setting("siri_agy_modelo", &chosen);
+                    }
+                    if !thinking.is_empty() {
+                        set_setting("siri_agy_thinking_levels", &thinking.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("|"));
+                        set_setting("siri_agy_thinking_names", &thinking.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("|"));
+                        let chosen = if thinking.iter().any(|x| x.0 == selected[0].1) {
+                            selected[0].1.clone()
+                        } else if thinking.iter().any(|x| x.0.eq_ignore_ascii_case(&current_thinking)) {
+                            current_thinking
+                        } else {
+                            thinking[0].0.clone()
+                        };
+                        set_setting("siri_agy_thinking", &chosen);
+                    }
+                    if !modes.is_empty() {
+                        set_setting("siri_agy_modes", &modes.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join("|"));
+                        set_setting("siri_agy_mode_names", &modes.iter().map(|x| x.1.as_str()).collect::<Vec<_>>().join("|"));
+                    }
+                }
+                Err(error) => *AGY_SETTINGS_ERRO.get() = error,
+            }
+            AGY_SETTINGS_BUSCANDO.store(false, Ordering::SeqCst);
+            rebuild();
+        }));
+    });
+}
+
 fn siri_busca_modelos(prov: usize) {
     if SIRI_BUSCANDO.swap(prov, Ordering::SeqCst) != 0 {
         return;
@@ -292,30 +615,51 @@ fn siri_busca_modelos(prov: usize) {
 }
 pub fn inteligencia() -> Page {
     let mut p = Page::default();
-    p.groups.push(plain(hero(0xE720, C_PURPLE, "Siri", "Pergunte pelo Spotlight: digite a pergunta e escolha \"Perguntar à Siri\". A Siri usa um serviço de IA com a sua própria chave, um modelo no próprio PC ou um app de IA que já está instalado.")));
+    p.groups.push(plain(hero(
+        0xE720,
+        C_PURPLE,
+        "Siri",
+        "Pergunte pelo Spotlight: digite a pergunta e escolha \"Perguntar à Siri\". A Siri usa um serviço de IA com a sua própria chave, um modelo no próprio PC ou um app de IA que já está instalado.",
+    )));
     let provs = &siri::PROVEDORES;
     let prov = setting("siri_provedor", "0").trim().parse::<usize>().unwrap_or(0).min(provs.len() - 1);
     let nomes: Vec<String> = provs.iter().map(|pv| pv.nome.to_string()).collect();
-    let rp = popup_v("Serviço", nomes, move || prov as i32, |i| {
-        set_setting("siri_provedor", &i.to_string());
-        let v = &siri::PROVEDORES;
-        if i <= 0 || i as usize >= v.len() {
+    let rp = popup_v(
+        "Serviço",
+        nomes,
+        move || prov as i32,
+        |i| {
+            set_setting("siri_provedor", &i.to_string());
+            let v = &siri::PROVEDORES;
+            if i <= 0 || i as usize >= v.len() {
+                rebuild();
+                return;
+            }
+            let i = i as usize;
+            if v[i].fmt == siri::Formato::Acp {
+                AGY_SETTINGS_TENTOU.store(true, Ordering::SeqCst);
+                siri_busca_antigravity();
+            }
+            // o modelo: o primeiro da última lista que o serviço deu, ou a sugestão
+            let lista = setting(&format!("siri_modelos_{i}"), "");
+            let primeiro = lista.split('|').next().unwrap_or("").to_string();
+            if v[i].fmt != siri::Formato::Acp {
+                set_setting(
+                    "siri_modelo",
+                    &if !primeiro.is_empty() {
+                        primeiro
+                    } else {
+                        v[i].modelos.first().map(|s| s.to_string()).unwrap_or_default()
+                    },
+                );
+            }
+            // sem chave a pedir (local) ou com a chave já colada: busca a lista atual
+            if !v[i].caminho_modelos.is_empty() && (!v[i].precisa_chave || !siri::le_chave(i).is_empty()) {
+                siri_busca_modelos(i);
+            }
             rebuild();
-            return;
-        }
-        let i = i as usize;
-        // o modelo: o primeiro da última lista que o serviço deu, ou a sugestão
-        let lista = setting(&format!("siri_modelos_{i}"), "");
-        let primeiro = lista.split('|').next().unwrap_or("").to_string();
-        if v[i].fmt != siri::Formato::Acp {
-            set_setting("siri_modelo", &if !primeiro.is_empty() { primeiro } else { v[i].modelos.first().map(|s| s.to_string()).unwrap_or_default() });
-        }
-        // sem chave a pedir (local) ou com a chave já colada: busca a lista atual
-        if !v[i].caminho_modelos.is_empty() && (!v[i].precisa_chave || !siri::le_chave(i).is_empty()) {
-            siri_busca_modelos(i);
-        }
-        rebuild();
-    });
+        },
+    );
     let mut rows = vec![rp];
     let mut nota = String::new();
     if prov > 0 {
@@ -325,34 +669,68 @@ pub fn inteligencia() -> Page {
             let modelos = setting("siri_agy_modelos", "").split('|').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
             let nomes = setting("siri_agy_model_names", "").split('|').map(str::to_string).collect::<Vec<_>>();
             if modelos.is_empty() {
+                if !AGY_SETTINGS_TENTOU.swap(true, Ordering::SeqCst) {
+                    siri_busca_antigravity();
+                }
                 rows.push(note(&tr("Buscando os modelos…")));
             } else {
                 let nomes = modelos.iter().enumerate().map(|(i, m)| nomes.get(i).filter(|n| !n.is_empty()).cloned().unwrap_or_else(|| m.clone())).collect::<Vec<_>>();
                 let atual = setting("siri_agy_modelo", "");
                 let sel = modelos.iter().position(|m| *m == atual).unwrap_or(0) as i32;
-                rows.push(popup_v("Modelo", nomes, move || sel, move |i| {
-                    if let Some(m) = modelos.get(i as usize) { set_setting("siri_agy_modelo", m); }
-                    rebuild();
-                }));
+                rows.push(popup_v(
+                    "Modelo",
+                    nomes,
+                    move || sel,
+                    move |i| {
+                        if let Some(m) = modelos.get(i as usize) {
+                            set_setting("siri_agy_modelo", m);
+                        }
+                        rebuild();
+                        siri_busca_antigravity();
+                    },
+                ));
+            }
+            rows.push(button("Lista de modelos", "Atualizar", siri_busca_antigravity, ""));
+            if !AGY_SETTINGS_ERRO.get().is_empty() {
+                rows.push(note(&format!(
+                    "{} {}",
+                    tr("Não foi possível carregar as opções do Antigravity:"),
+                    AGY_SETTINGS_ERRO.get()
+                )));
             }
             let levels = setting("siri_agy_thinking_levels", "").split('|').filter(|s| !s.is_empty()).map(str::to_string).collect::<Vec<_>>();
-            let names = levels.iter().map(|level| tr(match level.as_str() {
-                "low" => "Baixo", "medium" => "Médio", "high" => "Alto", "xhigh" => "Muito alto", _ => level,
-            })).collect::<Vec<_>>();
+            let saved_names = setting("siri_agy_thinking_names", "");
+            let saved_names = saved_names.split('|').collect::<Vec<_>>();
+            let names = levels.iter().enumerate().map(|(i, level)| saved_names.get(i).filter(|name| !name.is_empty()).map(|name| (*name).to_owned()).unwrap_or_else(|| level.clone())).collect::<Vec<_>>();
             if setting("siri_agy_thinking_migrated", "") != "1" {
-                if setting("siri_agy_thinking", "") == "medium" { set_setting("siri_agy_thinking", "low"); }
+                // Older builds stored a fixed default. Clear it once so ACP can choose its first,
+                // lowest advertised option for this account/model.
+                if setting("siri_agy_thinking", "") == "medium" {
+                    set_setting("siri_agy_thinking", "");
+                }
                 set_setting("siri_agy_thinking_migrated", "1");
             }
-            let current = setting("siri_agy_thinking", "low");
+            let current = setting("siri_agy_thinking", "");
             if !levels.is_empty() {
                 let thinking_index = levels.iter().position(|x| x.eq_ignore_ascii_case(&current)).unwrap_or(0) as i32;
-                rows.push(popup_v("Nível de pensamento", names, move || thinking_index, move |i| {
-                    if let Some(level) = levels.get(i as usize) { set_setting("siri_agy_thinking", level); }
-                    rebuild();
-                }));
+                rows.push(popup_v(
+                    "Nível de pensamento",
+                    names,
+                    move || thinking_index,
+                    move |i| {
+                        if let Some(level) = levels.get(i as usize) {
+                            set_setting("siri_agy_thinking", level);
+                        }
+                        rebuild();
+                    },
+                ));
             }
         } else if pv.fmt == siri::Formato::Cli {
-            nota = format!("{} {}", tr("Usa o app instalado neste PC, com a conta que já está entrada nele (sem chave aqui). As respostas demoram um pouco mais."), pv.site);
+            nota = format!(
+                "{} {}",
+                tr("Usa o app instalado neste PC, com a conta que já está entrada nele (sem chave aqui). As respostas demoram um pouco mais."),
+                pv.site
+            );
         } else {
             // a lista do serviço (a última que veio) ou as sugestões
             let lista = setting(&format!("siri_modelos_{prov}"), "");
@@ -364,7 +742,12 @@ pub fn inteligencia() -> Page {
             // menu não rola); o preferido vem antes, e "Colar nome" abaixo usa qualquer outro
             let cabem = unsafe {
                 let mut wa = RECT::default();
-                let _ = SystemParametersInfoW(SPI_GETWORKAREA, 0, Some(&mut wa as *mut RECT as *mut core::ffi::c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+                let _ = SystemParametersInfoW(
+                    SPI_GETWORKAREA,
+                    0,
+                    Some(&mut wa as *mut RECT as *mut core::ffi::c_void),
+                    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+                );
                 let alt = (wa.bottom - wa.top) as f32 / (comum::windows::Win32::UI::HiDpi::GetDpiForSystem().max(96) as f32 / 96.0);
                 ((alt * 0.45 / 22.0) as usize).clamp(8, 60)
             };
@@ -376,12 +759,17 @@ pub fn inteligencia() -> Page {
             if !ms.is_empty() {
                 let sel = ms.iter().position(|m| *m == atual).unwrap_or(0) as i32;
                 let ms2 = ms.clone();
-                rows.push(popup_v("Modelo", ms, move || sel, move |i| {
-                    if let Some(m) = ms2.get(i as usize) {
-                        set_setting("siri_modelo", m);
-                    }
-                    rebuild();
-                }));
+                rows.push(popup_v(
+                    "Modelo",
+                    ms,
+                    move || sel,
+                    move |i| {
+                        if let Some(m) = ms2.get(i as usize) {
+                            set_setting("siri_modelo", m);
+                        }
+                        rebuild();
+                    },
+                ));
             }
             let det = if SIRI_BUSCANDO.load(Ordering::SeqCst) != 0 {
                 tr("Buscando os modelos…")
@@ -393,33 +781,65 @@ pub fn inteligencia() -> Page {
             rows.push(button("Lista de modelos", "Atualizar", move || siri_busca_modelos(prov), &det));
             if pv.fmt == siri::Formato::Gemini {
                 // issue #42: respostas com a pesquisa do Google
-                rows.push(toggle("Pesquisar na web", not0("siri_web", "1"), flag_set("siri_web"), "Para notícias, clima e o que aconteceu hoje, o Gemini pesquisa no Google antes de responder."));
+                rows.push(toggle(
+                    "Pesquisar na web",
+                    not0("siri_web", "1"),
+                    flag_set("siri_web"),
+                    "Para notícias, clima e o que aconteceu hoje, o Gemini pesquisa no Google antes de responder.",
+                ));
             }
-            rows.push(button("Usar outro modelo", "Colar nome", || {
-                let t = texto_copiado();
-                if !t.is_empty() && t.chars().count() < 120 && !t.contains([' ', '\r', '\n', '\t', '"']) {
-                    set_setting("siri_modelo", &t);
-                }
-                rebuild();
-            }, "Copie o nome do modelo no site do serviço e cole aqui."));
-            if pv.precisa_chave {
-                let k = siri::le_chave(prov);
-                rows.push(button("Chave da API", "Colar chave", move || {
+            rows.push(button(
+                "Usar outro modelo",
+                "Colar nome",
+                || {
                     let t = texto_copiado();
-                    if !t.is_empty() && t.len() < 400 && !t.contains([' ', '\r', '\n', '\t']) && siri::grava_chave(prov, &t) {
-                        siri_busca_modelos(prov);
+                    if !t.is_empty() && t.chars().count() < 120 && !t.contains([' ', '\r', '\n', '\t', '"']) {
+                        set_setting("siri_modelo", &t);
                     }
                     rebuild();
-                }, &if k.is_empty() { tr("Nenhuma chave. Copie a chave e clique em Colar chave.") } else { siri::chave_mascarada(&k) }));
-                if !k.is_empty() {
-                    rows.push(button("Apagar a chave deste PC", "Apagar", move || {
-                        siri::grava_chave(prov, "");
+                },
+                "Copie o nome do modelo no site do serviço e cole aqui.",
+            ));
+            if pv.precisa_chave {
+                let k = siri::le_chave(prov);
+                rows.push(button(
+                    "Chave da API",
+                    "Colar chave",
+                    move || {
+                        let t = texto_copiado();
+                        if !t.is_empty() && t.len() < 400 && !t.contains([' ', '\r', '\n', '\t']) && siri::grava_chave(prov, &t) {
+                            siri_busca_modelos(prov);
+                        }
                         rebuild();
-                    }, ""));
+                    },
+                    &if k.is_empty() {
+                        tr("Nenhuma chave. Copie a chave e clique em Colar chave.")
+                    } else {
+                        siri::chave_mascarada(&k)
+                    },
+                ));
+                if !k.is_empty() {
+                    rows.push(button(
+                        "Apagar a chave deste PC",
+                        "Apagar",
+                        move || {
+                            siri::grava_chave(prov, "");
+                            rebuild();
+                        },
+                        "",
+                    ));
                 }
-                nota = format!("{} {}", tr("Pegue a chave no site do serviço e use \"Colar chave\". A chave fica cifrada nesta conta do Windows, e as perguntas vão direto do PC para o serviço."), pv.site);
+                nota = format!(
+                    "{} {}",
+                    tr("Pegue a chave no site do serviço e use \"Colar chave\". A chave fica cifrada nesta conta do Windows, e as perguntas vão direto do PC para o serviço."),
+                    pv.site
+                );
             } else {
-                nota = format!("{} {}", tr("Roda no próprio PC: as perguntas não saem dele. Abra o app antes de perguntar."), pv.site);
+                nota = format!(
+                    "{} {}",
+                    tr("Roda no próprio PC: as perguntas não saem dele. Abra o app antes de perguntar."),
+                    pv.site
+                );
             }
         }
     }
@@ -435,22 +855,51 @@ pub fn inteligencia() -> Page {
             ins
         }
         .replace(['\r', '\n'], " ");
-        p.groups.push(g(vec![button("Instruções personalizadas", "Editar…", || {
-            let f = siri::arquivo_instrucoes();
-            if !f.exists() {
-                let _ = std::fs::write(&f, format!("{}\n{}\n\n", tr("# Instruções personalizadas da Siri: escreva abaixo o que ela deve saber sobre você e como deve responder."), tr("# Linhas que começam com # são ignoradas. Salve o arquivo; vale já na próxima pergunta.")));
-            }
-            shell_open(&f.to_string_lossy(), None);
-        }, &det)], "", &tr("Vão junto com cada pergunta, em qualquer serviço (inclusive os modelos no PC).")));
+        p.groups.push(g(
+            vec![button(
+                "Instruções personalizadas",
+                "Editar…",
+                || {
+                    let f = siri::arquivo_instrucoes();
+                    if !f.exists() {
+                        let _ = std::fs::write(
+                            &f,
+                            format!(
+                                "{}\n{}\n\n",
+                                tr("# Instruções personalizadas da Siri: escreva abaixo o que ela deve saber sobre você e como deve responder."),
+                                tr("# Linhas que começam com # são ignoradas. Salve o arquivo; vale já na próxima pergunta.")
+                            ),
+                        );
+                    }
+                    shell_open(&f.to_string_lossy(), None);
+                },
+                &det,
+            )],
+            "",
+            &tr("Vão junto com cada pergunta, em qualquer serviço (inclusive os modelos no PC)."),
+        ));
     }
-    p.groups.push(plain(hero(0xE720, C_PURPLE, "Assistente e Fala", "No Windows, o assistente é o Copilot e o reconhecimento de fala fica nos ajustes de Fala.")));
-    p.groups.push(g0(vec![uri("Copilot", "ms-copilot:", 0xE99A, C_PURPLE), uri("Fala", "ms-settings:speech", 0xE720, C_GRAY)]));
+    p.groups.push(plain(hero(
+        0xE720,
+        C_PURPLE,
+        "Assistente e Fala",
+        "No Windows, o assistente é o Copilot e o reconhecimento de fala fica nos ajustes de Fala.",
+    )));
+    p.groups.push(g0(vec![
+        uri("Copilot", "ms-copilot:", 0xE99A, C_PURPLE),
+        uri("Fala", "ms-settings:speech", 0xE720, C_GRAY),
+    ]));
     p
 }
 
 // ================= Central de Controle (a nossa barra de menus)
 fn show_hide(label: &str, key: &'static str, def: &'static str, icon: u16, color: u32) -> Row {
-    let mut r = popup(label, &["Mostrar na Barra de Menus", "Não Mostrar na Barra de Menus"], move || if setting(key, def) == "1" { 0 } else { 1 }, move |i| set_setting(key, if i == 0 { "1" } else { "0" }));
+    let mut r = popup(
+        label,
+        &["Mostrar na Barra de Menus", "Não Mostrar na Barra de Menus"],
+        move || if setting(key, def) == "1" { 0 } else { 1 },
+        move |i| set_setting(key, if i == 0 { "1" } else { "0" }),
+    );
     r.icon = icon;
     r.icon_color = color;
     r
@@ -463,17 +912,34 @@ fn with_icon(mut r: Row, icon: u16, color: u32) -> Row {
 pub fn central_controle() -> Page {
     let mut p = Page::default();
     // som e Bluetooth: fora da barra por padrão, como no Mac; a Siri no canto da barra
-    p.groups.push(g(vec![
-        show_hide("Wi\u{2011}Fi", "barra_wifi", "1", 0xE701, C_BLUE),
-        show_hide("Bluetooth", "barra_bluetooth", "0", 0xE702, C_BLUE),
-        show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
-        show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
-        show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
-        // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
-        show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
-    ], "Módulos da Central de Controle", "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus."));
+    p.groups.push(g(
+        vec![
+            show_hide("Wi\u{2011}Fi", "barra_wifi", "1", 0xE701, C_BLUE),
+            show_hide("Bluetooth", "barra_bluetooth", "0", 0xE702, C_BLUE),
+            show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
+            show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
+            show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
+            // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
+            show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
+        ],
+        "Módulos da Central de Controle",
+        "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus.",
+    ));
     // pedido do Discord (alipp): um controle de brilho para cada tela no detalhe da Tela; desligado por padrão
-    p.groups.push(g(vec![with_icon(toggle("Brilho de cada tela", is1("cc_brilho_por_monitor", "0"), flag_set("cc_brilho_por_monitor"), "Com mais de uma tela, o módulo Tela da Central de Controle mostra um controle de brilho para cada uma (as que aceitam DDC/CI e a tela do notebook)."), 0xE706, C_BLUE)], "Tela", ""));
+    p.groups.push(g(
+        vec![with_icon(
+            toggle(
+                "Brilho de cada tela",
+                is1("cc_brilho_por_monitor", "0"),
+                flag_set("cc_brilho_por_monitor"),
+                "Com mais de uma tela, o módulo Tela da Central de Controle mostra um controle de brilho para cada uma (as que aceitam DDC/CI e a tela do notebook).",
+            ),
+            0xE706,
+            C_BLUE,
+        )],
+        "Tela",
+        "",
+    ));
     p.groups.extend(barra_menus().groups);
     p
 }
@@ -484,43 +950,143 @@ fn barra_menus() -> Page {
     // issue #179 (PR #187): a barra pode sair de vez (para usar outra, como a YASB). Como na Ilha Dinâmica, o resto
     // da página só aparece com ela ligada
     let on = setting("barra_desligada", "0") != "1";
-    let mut barra = vec![toggle("Barra de Menus", || setting("barra_desligada", "0") != "1", |v| {
-        set_setting("barra_desligada", if v { "0" } else { "1" });
-        rebuild();
-    }, "Desligada, a barra de menus não aparece e as janelas usam o topo da tela.")];
+    let mut barra = vec![toggle(
+        "Barra de Menus",
+        || setting("barra_desligada", "0") != "1",
+        |v| {
+            set_setting("barra_desligada", if v { "0" } else { "1" });
+            rebuild();
+        },
+        "Desligada, a barra de menus não aparece e as janelas usam o topo da tela.",
+    )];
     if !on {
         p.groups.push(g(barra, "Barra de Menus", ""));
         return p;
     }
-    let clock = with_icon(popup("Relógio", &["Dia, data e hora", "Só a hora"], || (setting("relogio_curto", "0") == "1") as i32, |i| set_setting("relogio_curto", if i == 1 { "1" } else { "0" })), 0xE787, C_GRAY);
+    let clock = with_icon(
+        popup(
+            "Relógio",
+            &["Dia, data e hora", "Só a hora"],
+            || (setting("relogio_curto", "0") == "1") as i32,
+            |i| set_setting("relogio_curto", if i == 1 { "1" } else { "0" }),
+        ),
+        0xE787,
+        C_GRAY,
+    );
     // issue #43: 24 horas ou 12 horas (AM/PM); Automático segue o formato de hora do Windows
-    let formato = with_icon(popup("Formato da hora", &["Automático", "24 horas", "12 horas (AM/PM)"], || match setting("relogio_formato", "auto").as_str() {
-        "24" => 1,
-        "12" => 2,
-        _ => 0,
-    }, |i| set_setting("relogio_formato", match i {
-        1 => "24",
-        2 => "12",
-        _ => "auto",
-    })), 0xE916, C_GRAY);
+    let formato = with_icon(
+        popup(
+            "Formato da hora",
+            &["Automático", "24 horas", "12 horas (AM/PM)"],
+            || match setting("relogio_formato", "auto").as_str() {
+                "24" => 1,
+                "12" => 2,
+                _ => 0,
+            },
+            |i| {
+                set_setting(
+                    "relogio_formato",
+                    match i {
+                        1 => "24",
+                        2 => "12",
+                        _ => "auto",
+                    },
+                )
+            },
+        ),
+        0xE916,
+        C_GRAY,
+    );
     // issues #247 e #264: Celsius ou Fahrenheit (widgets, app Tempo); Automático segue a região do Windows
-    let temp = with_icon(popup("Temperatura", &["Automático", "Celsius (°C)", "Fahrenheit (°F)"], || match setting("temperatura", "auto").as_str() {
-        "c" => 1,
-        "f" => 2,
-        _ => 0,
-    }, |i| set_setting("temperatura", match i {
-        1 => "c",
-        2 => "f",
-        _ => "auto",
-    })), 0xE9CA, C_GRAY);
-    let segundos = with_icon(toggle("Mostrar os segundos", is1("relogio_segundos", "0"), flag_set("relogio_segundos"), ""), 0xE916, C_GRAY);
-    let todos = with_icon(toggle("Mostrar a barra de menus em todos os monitores", not0("barra_todos_monitores", "1"), flag_set("barra_todos_monitores"), "Desligado, a barra de menus fica só no monitor principal e os outros usam a tela inteira."), 0xE7F4, C_GRAY);
-    let priv_ = with_icon(toggle("Mostrar o uso do microfone e da câmera", not0("barra_privacidade", "1"), flag_set("barra_privacidade"), "Uma bolinha laranja (microfone) ou verde (câmera) aparece ao lado da data enquanto um app usa um deles."), 0xE720, C_ORANGE);
-    let baixo = with_icon(toggle("Barra de menus embaixo, junto do Dock", is1("barra_embaixo", "0"), flag_set("barra_embaixo"), "Os menus ficam à esquerda do Dock e os ícones e o relógio à direita. Precisa do Dock embaixo, no monitor principal; não vale no tema Leopard."), 0xE90E, C_GRAY);
-    let ocultar = with_icon(toggle("Ocultar e mostrar a barra de menus automaticamente", is1("barra_ocultar", "0"), flag_set("barra_ocultar"), "As janelas usam a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer."), 0xE8A7, C_GRAY);
+    let temp = with_icon(
+        popup(
+            "Temperatura",
+            &["Automático", "Celsius (°C)", "Fahrenheit (°F)"],
+            || match setting("temperatura", "auto").as_str() {
+                "c" => 1,
+                "f" => 2,
+                _ => 0,
+            },
+            |i| {
+                set_setting(
+                    "temperatura",
+                    match i {
+                        1 => "c",
+                        2 => "f",
+                        _ => "auto",
+                    },
+                )
+            },
+        ),
+        0xE9CA,
+        C_GRAY,
+    );
+    let segundos = with_icon(
+        toggle("Mostrar os segundos", is1("relogio_segundos", "0"), flag_set("relogio_segundos"), ""),
+        0xE916,
+        C_GRAY,
+    );
+    let todos = with_icon(
+        toggle(
+            "Mostrar a barra de menus em todos os monitores",
+            not0("barra_todos_monitores", "1"),
+            flag_set("barra_todos_monitores"),
+            "Desligado, a barra de menus fica só no monitor principal e os outros usam a tela inteira.",
+        ),
+        0xE7F4,
+        C_GRAY,
+    );
+    let priv_ = with_icon(
+        toggle(
+            "Mostrar o uso do microfone e da câmera",
+            not0("barra_privacidade", "1"),
+            flag_set("barra_privacidade"),
+            "Uma bolinha laranja (microfone) ou verde (câmera) aparece ao lado da data enquanto um app usa um deles.",
+        ),
+        0xE720,
+        C_ORANGE,
+    );
+    let baixo = with_icon(
+        toggle(
+            "Barra de menus embaixo, junto do Dock",
+            is1("barra_embaixo", "0"),
+            flag_set("barra_embaixo"),
+            "Os menus ficam à esquerda do Dock e os ícones e o relógio à direita. Precisa do Dock embaixo, no monitor principal; não vale no tema Leopard.",
+        ),
+        0xE90E,
+        C_GRAY,
+    );
+    let ocultar = with_icon(
+        toggle(
+            "Ocultar e mostrar a barra de menus automaticamente",
+            is1("barra_ocultar", "0"),
+            flag_set("barra_ocultar"),
+            "As janelas usam a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.",
+        ),
+        0xE8A7,
+        C_GRAY,
+    );
     // Discord: modo imersivo, a barra some com uma janela maximizada na frente
-    let imersivo = with_icon(toggle("Ocultar a barra de menus com uma janela maximizada", is1("barra_ocultar_maximizada", "0"), flag_set("barra_ocultar_maximizada"), "Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer."), 0xE740, C_GRAY);
-    let tela_cheia = with_icon(toggle("Mostrar a barra de menus em tela cheia", is1("barra_tela_cheia", "1"), flag_set("barra_tela_cheia"), "Com um app em tela cheia, leve o ponteiro até o topo da tela para a barra aparecer. Nunca em jogos."), 0xE740, C_GRAY);
+    let imersivo = with_icon(
+        toggle(
+            "Ocultar a barra de menus com uma janela maximizada",
+            is1("barra_ocultar_maximizada", "0"),
+            flag_set("barra_ocultar_maximizada"),
+            "Modo imersivo: a janela maximizada usa a tela inteira. Leve o ponteiro até o topo da tela para a barra aparecer.",
+        ),
+        0xE740,
+        C_GRAY,
+    );
+    let tela_cheia = with_icon(
+        toggle(
+            "Mostrar a barra de menus em tela cheia",
+            is1("barra_tela_cheia", "1"),
+            flag_set("barra_tela_cheia"),
+            "Com um app em tela cheia, leve o ponteiro até o topo da tela para a barra aparecer. Nunca em jogos.",
+        ),
+        0xE740,
+        C_GRAY,
+    );
     // issue #68: a altura da barra (a do tema, menos 3 ou mais 6 pt)
     let altura = with_icon(
         popup(
@@ -536,111 +1102,326 @@ fn barra_menus() -> Page {
                     1
                 }
             },
-            |i| set_setting("barra_altura", if i == 0 { "menor" } else if i == 2 { "maior" } else { "padrao" }),
+            |i| {
+                set_setting(
+                    "barra_altura",
+                    if i == 0 {
+                        "menor"
+                    } else if i == 2 {
+                        "maior"
+                    } else {
+                        "padrao"
+                    },
+                )
+            },
         ),
         0xE8A7,
         C_GRAY,
     );
     // issue #150: o logo do Windows no lugar da maçã, no canto da barra
     let logo = with_icon(
-        popup("Logo da barra de menus", &["Maçã", "Windows"], || (setting("logo_barra", "apple") == "windows") as i32, |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" })),
+        popup(
+            "Logo da barra de menus",
+            &["Maçã", "Windows"],
+            || (setting("logo_barra", "apple") == "windows") as i32,
+            |i| set_setting("logo_barra", if i == 1 { "windows" } else { "apple" }),
+        ),
         0xE80F, // o E782 não existe na Segoe MDL2 Assets do Windows 10 (o ícone saía quebrado)
         C_GRAY,
     );
     // Discord (12951, 05/12/2026): a escuta do nome do assistente (o próprio WacOS) não acende a bolinha laranja
-    let priv_wacos = with_icon(toggle("Não mostrar a escuta do assistente", is1("privacidade_sem_wacos", "0"), flag_set("privacidade_sem_wacos"), "Enquanto o assistente da Ilha só espera ouvir o nome dele, a bolinha laranja não aparece. Ao ouvir um comando, ela acende, como no Mac."), 0xE720, C_ORANGE);
+    let priv_wacos = with_icon(
+        toggle(
+            "Não mostrar a escuta do assistente",
+            is1("privacidade_sem_wacos", "0"),
+            flag_set("privacidade_sem_wacos"),
+            "Enquanto o assistente da Ilha só espera ouvir o nome dele, a bolinha laranja não aparece. Ao ouvir um comando, ela acende, como no Mac.",
+        ),
+        0xE720,
+        C_ORANGE,
+    );
     // ícones da bandeja: guardados, na setinha » ou todos na barra
-    let tray = with_icon(popup("Ícones dos aplicativos", &["Guardados (botão direito na Central de Controle)", "Agrupados no menu »", "Sempre na barra de menus"], || {
-        if setting("barra_icones_todos", "0") == "1" {
-            2
-        } else if setting("barra_seta", "0") == "1" {
-            1
-        } else {
-            0
-        }
-    }, |i| {
-        set_setting("barra_icones_todos", if i == 2 { "1" } else { "0" });
-        set_setting("barra_seta", if i == 1 { "1" } else { "0" });
-    }), 0xE71D, C_GRAY);
-    let mut bar_glass = with_icon(toggle("Barra de menus de vidro (Liquid Glass)", is1("barra_vidro", "0"), flag_set("barra_vidro"), "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede."), 0xE790, C_BLUE);
+    let tray = with_icon(
+        popup(
+            "Ícones dos aplicativos",
+            &[
+                "Guardados (botão direito na Central de Controle)",
+                "Agrupados no menu »",
+                "Sempre na barra de menus",
+            ],
+            || {
+                if setting("barra_icones_todos", "0") == "1" {
+                    2
+                } else if setting("barra_seta", "0") == "1" {
+                    1
+                } else {
+                    0
+                }
+            },
+            |i| {
+                set_setting("barra_icones_todos", if i == 2 { "1" } else { "0" });
+                set_setting("barra_seta", if i == 1 { "1" } else { "0" });
+            },
+        ),
+        0xE71D,
+        C_GRAY,
+    );
+    let mut bar_glass = with_icon(
+        toggle(
+            "Barra de menus de vidro (Liquid Glass)",
+            is1("barra_vidro", "0"),
+            flag_set("barra_vidro"),
+            "O vidro do Dock atrás da barra de menus: as letras ficam legíveis em qualquer papel de parede.",
+        ),
+        0xE790,
+        C_BLUE,
+    );
     bar_glass.enabled = setting("liquid_glass", "0") == "1" && setting("reduzir_transparencia", "0") != "1" && setting("leopard", "0") != "1";
     // PR #358: os ícones mínimos embutidos (por app compatível) e o filtro cinza dos originais
-    let tray_style = with_icon(popup("Estilo dos ícones da barra de menus", &["Original", "Minimal"], || if setting("barra_icone_estilo", "minimal") == "original" { 0 } else { 1 }, |i| set_setting("barra_icone_estilo", if i == 0 { "original" } else { "minimal" })), 0xE790, C_GRAY);
-    let tray_gray = with_icon(toggle("Filtro em tons de cinza para ícones originais", || setting("barra_icone_cinza", "1") != "0", |v| set_setting("barra_icone_cinza", if v { "1" } else { "0" }), "Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis."), 0xE771, C_GRAY);
+    let tray_style = with_icon(
+        popup(
+            "Estilo dos ícones da barra de menus",
+            &["Original", "Minimal"],
+            || {
+                if setting("barra_icone_estilo", "minimal") == "original" {
+                    0
+                } else {
+                    1
+                }
+            },
+            |i| set_setting("barra_icone_estilo", if i == 0 { "original" } else { "minimal" }),
+        ),
+        0xE790,
+        C_GRAY,
+    );
+    let tray_gray = with_icon(
+        toggle(
+            "Filtro em tons de cinza para ícones originais",
+            || setting("barra_icone_cinza", "1") != "0",
+            |v| set_setting("barra_icone_cinza", if v { "1" } else { "0" }),
+            "Aplica um filtro monocromático aos ícones originais na barra de menus. O estilo Minimal usa ícones macOS integrados apenas para aplicativos compatíveis.",
+        ),
+        0xE771,
+        C_GRAY,
+    );
     // texto e ícones da barra: automático (segue o papel de parede), sempre branco ou sempre preto
-    let bar_color = with_icon(popup("Cor do texto da barra de menus", &["Automático", "Branco", "Preto"], || match setting("barra_cor", "auto").as_str() {
-        "branco" => 1,
-        "preto" => 2,
-        _ => 0,
-    }, |i| set_setting("barra_cor", match i {
-        1 => "branco",
-        2 => "preto",
-        _ => "auto",
-    })), 0xE790, C_GRAY);
+    let bar_color = with_icon(
+        popup(
+            "Cor do texto da barra de menus",
+            &["Automático", "Branco", "Preto"],
+            || match setting("barra_cor", "auto").as_str() {
+                "branco" => 1,
+                "preto" => 2,
+                _ => 0,
+            },
+            |i| {
+                set_setting(
+                    "barra_cor",
+                    match i {
+                        1 => "branco",
+                        2 => "preto",
+                        _ => "auto",
+                    },
+                )
+            },
+        ),
+        0xE790,
+        C_GRAY,
+    );
     // EN/AR (idioma) em vez de A/SA (país do layout)
-    let kb_label = with_icon(popup("Sigla do teclado na barra de menus", &["País (A, BR…)", "Idioma (EN, AR…)"], || (setting("barra_sigla_teclado", "pais") == "idioma") as i32, |i| set_setting("barra_sigla_teclado", if i == 1 { "idioma" } else { "pais" })), 0xE765, C_GRAY);
+    let kb_label = with_icon(
+        popup(
+            "Sigla do teclado na barra de menus",
+            &["País (A, BR…)", "Idioma (EN, AR…)"],
+            || (setting("barra_sigla_teclado", "pais") == "idioma") as i32,
+            |i| set_setting("barra_sigla_teclado", if i == 1 { "idioma" } else { "pais" }),
+        ),
+        0xE765,
+        C_GRAY,
+    );
     // issue #44: uso do sistema na barra (como o Stats e o iStat Menus no Mac)
     let uso = |rotulo: &str, chave: &'static str, icone: u16| with_icon(toggle(rotulo, is1(chave, "0"), flag_set(chave), ""), icone, C_GRAY);
     barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
     p.groups.push(g(barra, "Barra de Menus", ""));
     p.groups.push(g0(vec![clock, formato, segundos, temp]));
-    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
-    p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade."));
+    p.groups.push(g(
+        vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass],
+        "",
+        "Ícones que os aplicativos põem na área de notificação do Windows.",
+    ));
+    p.groups.push(g(
+        vec![
+            uso("CPU", "barra_cpu", 0xE950),
+            uso("GPU", "barra_gpu", 0xE7F4),
+            uso("Memória", "barra_memoria", 0xE964),
+            uso("Disco", "barra_disco", 0xEDA2),
+        ],
+        "Uso do Sistema",
+        "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade.",
+    ));
     // o tempo na barra de menus (pedido do Discord; desligado por padrão), com os dados do widget Tempo
-    p.groups.push(g(vec![with_icon(toggle("Tempo", is1("barra_clima", "0"), flag_set("barra_clima"), ""), 0xE753, C_BLUE), with_icon(toggle("Ícones coloridos no painel", not0("clima_painel_cor", "1"), flag_set("clima_painel_cor"), ""), 0xE790, C_GRAY)], "Tempo na Barra de Menus", "Mostra o tempo e a temperatura de agora na barra de menus, no local do app Tempo. Clique para abrir o Tempo."));
+    p.groups.push(g(
+        vec![
+            with_icon(toggle("Tempo", is1("barra_clima", "0"), flag_set("barra_clima"), ""), 0xE753, C_BLUE),
+            with_icon(
+                toggle("Ícones coloridos no painel", not0("clima_painel_cor", "1"), flag_set("clima_painel_cor"), ""),
+                0xE790,
+                C_GRAY,
+            ),
+        ],
+        "Tempo na Barra de Menus",
+        "Mostra o tempo e a temperatura de agora na barra de menus, no local do app Tempo. Clique para abrir o Tempo.",
+    ));
     p
 }
 
 // ================= Ilha Dinâmica (issue #8: página própria)
 pub fn ilha_dinamica() -> Page {
     let mut p = Page::default();
-    let mut ilha = vec![toggle("Ilha Dinâmica", is1("ilha", "0"), flag_set_rb("ilha"), "Mostra no topo da tela a música tocando, timers, notificações, downloads, o volume e uma estante de arquivos. Passe o ponteiro sobre ela para abrir.")];
+    let mut ilha = vec![toggle(
+        "Ilha Dinâmica",
+        is1("ilha", "0"),
+        flag_set_rb("ilha"),
+        "Mostra no topo da tela a música tocando, timers, notificações, downloads, o volume e uma estante de arquivos. Passe o ponteiro sobre ela para abrir.",
+    )];
     let on = setting("ilha", "0") == "1";
     if on {
         // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
-        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
-            "ilha" => 1,
-            "notificacao" => 2,
-            _ => 0,
-        }, |i| set_setting("ilha_estilo", match i {
-            1 => "ilha",
-            2 => "notificacao",
-            _ => "notch",
-        })));
+        ilha.push(popup(
+            "Estilo",
+            &["Notch", "Ilha", "Só quando houver algo"],
+            || match setting("ilha_estilo", "notch").as_str() {
+                "ilha" => 1,
+                "notificacao" => 2,
+                _ => 0,
+            },
+            |i| {
+                set_setting(
+                    "ilha_estilo",
+                    match i {
+                        1 => "ilha",
+                        2 => "notificacao",
+                        _ => "notch",
+                    },
+                )
+            },
+        ));
         // o tamanho da ilha aberta (normal, médio com painel compacto, ou grande)
-        ilha.push(popup("Tamanho ao abrir", &["Normal", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
-            "medio" => 1,
-            "grande" => 2,
-            _ => 0,
-        }, |i| {
-            set_setting("ilha_tamanho", match i { 1 => "medio", 2 => "grande", _ => "normal" })
-        }));
+        ilha.push(popup(
+            "Tamanho ao abrir",
+            &["Normal", "Médio (painel compacto)", "Grande (painel com barra lateral)"],
+            || match setting("ilha_tamanho", "normal").as_str() {
+                "medio" => 1,
+                "grande" => 2,
+                _ => 0,
+            },
+            |i| {
+                set_setting(
+                    "ilha_tamanho",
+                    match i {
+                        1 => "medio",
+                        2 => "grande",
+                        _ => "normal",
+                    },
+                )
+            },
+        ));
         ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "1"), flag_set_rb("ilha_passar"), ""));
         // Discord (Grizzly, 04/12/2026): a ilha ficava escondida atrás da barra do monitor; desce a ilha (0 = no topo)
-        ilha.push(slider("Distância do topo", 0.0, 120.0, || num("ilha_desvio_y", "0"), |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)), "No topo", "Mais abaixo"));
+        ilha.push(slider(
+            "Distância do topo",
+            0.0,
+            120.0,
+            || num("ilha_desvio_y", "0"),
+            |v| set_setting("ilha_desvio_y", &format!("{}", v.round() as i32)),
+            "No topo",
+            "Mais abaixo",
+        ));
         // Discord (3mk, 05/12/2026): o tamanho da ilha (100 % = o de sempre), um fio claro em volta e em qual monitor
-        ilha.push(slider("Tamanho da ilha", 70.0, 150.0, || num("ilha_escala", "100"), |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)), "Menor", "Maior"));
-        ilha.push(toggle("Contorno claro", is1("ilha_contorno", "0"), flag_set_rb("ilha_contorno"), "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros."));
-        ilha.push(popup("Monitor", &["Principal", "Todos (segue o ponteiro)"], || if setting("ilha_monitor", "principal") == "todos" { 1 } else { 0 }, |i| {
-            set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" })
-        }));
+        ilha.push(slider(
+            "Tamanho da ilha",
+            70.0,
+            150.0,
+            || num("ilha_escala", "100"),
+            |v| set_setting("ilha_escala", &format!("{}", (v / 5.0).round() as i32 * 5)),
+            "Menor",
+            "Maior",
+        ));
+        ilha.push(toggle(
+            "Contorno claro",
+            is1("ilha_contorno", "0"),
+            flag_set_rb("ilha_contorno"),
+            "Um fio branco fino em volta da ilha, para ela não sumir em papéis de parede escuros.",
+        ));
+        ilha.push(popup(
+            "Monitor",
+            &["Principal", "Todos (segue o ponteiro)"],
+            || {
+                if setting("ilha_monitor", "principal") == "todos" {
+                    1
+                } else {
+                    0
+                }
+            },
+            |i| set_setting("ilha_monitor", if i == 1 { "todos" } else { "principal" }),
+        ));
         // Discord (Hades, 04/12/2026): no estilo "Só quando houver algo" com a barra de menus oculta, aparece com a barra
         if setting("ilha_estilo", "notch") == "notificacao" {
-            ilha.push(toggle("Mostrar com a barra de menus oculta", is1("ilha_no_topo", "0"), flag_set_rb("ilha_no_topo"), "Com a barra de menus oculta (em Central de Controle), leve o ponteiro ao topo da tela: a ilha aparece junto com a barra, e some quando ela some."));
+            ilha.push(toggle(
+                "Mostrar com a barra de menus oculta",
+                is1("ilha_no_topo", "0"),
+                flag_set_rb("ilha_no_topo"),
+                "Com a barra de menus oculta (em Central de Controle), leve o ponteiro ao topo da tela: a ilha aparece junto com a barra, e some quando ela some.",
+            ));
         }
         // issue #468: o fundo de vidro (já existia no WacOS em C++)
-        ilha.push(toggle("Fundo de vidro", is1("ilha_vidro", "0"), flag_set_rb("ilha_vidro"), "O fundo da ilha fica translúcido, com o desfoque do que está atrás, em vez de preto."));
-        ilha.push(toggle("Mostrar notificações na ilha", is1("ilha_notificacoes", "1"), flag_set_rb("ilha_notificacoes"), ""));
-        ilha.push(toggle("Sons da Ilha", is1("ilha_sons", "1"), flag_set_rb("ilha_sons"), "Um tique ao girar as rodas do timer, um som quando o assistente responde e nas notificações da ilha."));
+        ilha.push(toggle(
+            "Fundo de vidro",
+            is1("ilha_vidro", "0"),
+            flag_set_rb("ilha_vidro"),
+            "O fundo da ilha fica translúcido, com o desfoque do que está atrás, em vez de preto.",
+        ));
+        ilha.push(toggle(
+            "Mostrar notificações na ilha",
+            is1("ilha_notificacoes", "1"),
+            flag_set_rb("ilha_notificacoes"),
+            "",
+        ));
+        ilha.push(toggle(
+            "Sons da Ilha",
+            is1("ilha_sons", "1"),
+            flag_set_rb("ilha_sons"),
+            "Um tique ao girar as rodas do timer, um som quando o assistente responde e nas notificações da ilha.",
+        ));
         ilha.push(toggle("Mostrar o volume na ilha", is1("ilha_volume", "1"), flag_set_rb("ilha_volume"), ""));
         // a capa pela internet (01/12/2026: o Spotify às vezes não manda a capa para o Windows)
-        ilha.push(toggle("Buscar a capa na internet", is1("ilha_capa_busca", "1"), flag_set_rb("ilha_capa_busca"), "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes."));
-        ilha.push(toggle("Avisar “Copiado” ao copiar", is1("ilha_copiado", "1"), flag_set_rb("ilha_copiado"), "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));
-        ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
+        ilha.push(toggle(
+            "Buscar a capa na internet",
+            is1("ilha_capa_busca", "1"),
+            flag_set_rb("ilha_capa_busca"),
+            "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.",
+        ));
+        ilha.push(toggle(
+            "Avisar “Copiado” ao copiar",
+            is1("ilha_copiado", "1"),
+            flag_set_rb("ilha_copiado"),
+            "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos.",
+        ));
+        ilha.push(toggle(
+            "Mascote na ilha",
+            is1("ilha_mascote", "0"),
+            flag_set_rb("ilha_mascote"),
+            "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta.",
+        ));
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
     if !on || setting("ilha_estilo", "notch") == "notificacao" {
-        ilha.push(toggle("Mostrar ao arrastar arquivos", is1("ilha_arrastar", "1"), flag_set_rb("ilha_arrastar"), "Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra."));
+        ilha.push(toggle(
+            "Mostrar ao arrastar arquivos",
+            is1("ilha_arrastar", "1"),
+            flag_set_rb("ilha_arrastar"),
+            "Arraste um arquivo até o topo da tela e a ilha aparece aberta na Estante, mesmo quando ela não fica à mostra.",
+        ));
     }
     p.groups.push(g(ilha, "Ilha Dinâmica", ""));
     // a aparência do mascote (também em Personalizar, no painel da ilha): as mudanças aparecem na hora no topo da tela
@@ -648,18 +1429,87 @@ pub fn ilha_dinamica() -> Page {
         const TIPOS: [&str; 10] = ["feijao", "jarvis", "gato", "cachorro", "coelho", "panda", "raposa", "crocodilo", "peixe", "sapo"];
         const CORES: [&str; 9] = ["destaque", "azul", "verde", "rosa", "laranja", "roxo", "amarelo", "branco", "grafite"];
         const OLHOS: [&str; 5] = ["redondos", "ovais", "pixel", "grandes", "tracinho"];
-        const ACESS: [&str; 13] = ["broto", "nenhum", "festa", "coroa", "fones", "laco", "gorro", "bone", "oculos", "aureola", "chifrinhos", "flor", "natal"];
+        const ACESS: [&str; 13] = [
+            "broto",
+            "nenhum",
+            "festa",
+            "coroa",
+            "fones",
+            "laco",
+            "gorro",
+            "bone",
+            "oculos",
+            "aureola",
+            "chifrinhos",
+            "flor",
+            "natal",
+        ];
         fn escolha(chave: &'static str, v: &'static [&'static str], titulo: &str, nomes: &[&str]) -> Row {
-            popup(titulo, nomes, move || {
-                let x = setting(chave, v[0]);
-                v.iter().position(|y| *y == x).unwrap_or(0) as i32
-            }, move |i| set_setting(chave, v[(i.max(0) as usize).min(v.len() - 1)]))
+            popup(
+                titulo,
+                nomes,
+                move || {
+                    let x = setting(chave, v[0]);
+                    v.iter().position(|y| *y == x).unwrap_or(0) as i32
+                },
+                move |i| set_setting(chave, v[(i.max(0) as usize).min(v.len() - 1)]),
+            )
         }
         let m = vec![
-            escolha("ilha_mascote_tipo", &TIPOS, "Personagem", &["Feijãozinho", "Robô (Jarvis)", "Gato", "Cachorro", "Coelho", "Panda", "Raposa", "Crocodilo", "Peixe", "Sapo"]),
-            escolha("ilha_mascote_cor", &CORES, "Cor", &["Natural (ou a de destaque)", "Azul", "Verde", "Rosa", "Laranja", "Roxo", "Amarelo", "Branco", "Grafite"]),
+            escolha(
+                "ilha_mascote_tipo",
+                &TIPOS,
+                "Personagem",
+                &[
+                    "Feijãozinho",
+                    "Robô (Jarvis)",
+                    "Gato",
+                    "Cachorro",
+                    "Coelho",
+                    "Panda",
+                    "Raposa",
+                    "Crocodilo",
+                    "Peixe",
+                    "Sapo",
+                ],
+            ),
+            escolha(
+                "ilha_mascote_cor",
+                &CORES,
+                "Cor",
+                &[
+                    "Natural (ou a de destaque)",
+                    "Azul",
+                    "Verde",
+                    "Rosa",
+                    "Laranja",
+                    "Roxo",
+                    "Amarelo",
+                    "Branco",
+                    "Grafite",
+                ],
+            ),
             escolha("ilha_mascote_olhos", &OLHOS, "Olhos", &["Redondos", "Ovais", "Pixel", "Grandões", "Tracinho"]),
-            escolha("ilha_mascote_acessorio", &ACESS, "Acessório", &["Broto", "Nenhum", "Chapéu de festa", "Coroa", "Fones", "Laço", "Gorro", "Boné", "Óculos", "Auréola", "Chifrinhos", "Florzinha", "Gorro de Natal"]),
+            escolha(
+                "ilha_mascote_acessorio",
+                &ACESS,
+                "Acessório",
+                &[
+                    "Broto",
+                    "Nenhum",
+                    "Chapéu de festa",
+                    "Coroa",
+                    "Fones",
+                    "Laço",
+                    "Gorro",
+                    "Boné",
+                    "Óculos",
+                    "Auréola",
+                    "Chifrinhos",
+                    "Florzinha",
+                    "Gorro de Natal",
+                ],
+            ),
             note("Com a ilha no tamanho Grande, o painel tem a seção Personalizar: o mascote grande com as expressões (rindo, carinho, surpreso, bravo, dormindo...) e as mesmas escolhas."),
         ];
         p.groups.push(g(m, "Mascote", ""));
@@ -667,19 +1517,37 @@ pub fn ilha_dinamica() -> Page {
     // a IA da Ilha (shell/src/ilha.rs, pedido de 01/12/2026): Win+J, ouve, responde em voz alta e faz ações simples.
     // Funciona mesmo com a ilha desligada (aparece só enquanto conversa). O serviço de IA é o da Siri.
     {
-        let mut ia = vec![toggle("Assistente de voz", is1("ilha_ia", "0"), flag_set_rb("ilha_ia"), "Aperte Win+J e fale: a ilha ouve, responde em voz alta e pode abrir apps e sites, pesquisar no Google e controlar a música, o volume e o timer. Usa o serviço de IA escolhido em Apple Intelligence e Siri.")];
+        let mut ia = vec![toggle(
+            "Assistente de voz",
+            is1("ilha_ia", "0"),
+            flag_set_rb("ilha_ia"),
+            "Aperte Win+J e fale: a ilha ouve, responde em voz alta e pode abrir apps e sites, pesquisar no Google e controlar a música, o volume e o timer. Usa o serviço de IA escolhido em Apple Intelligence e Siri.",
+        )];
         if setting("ilha_ia", "0") == "1" {
             ia.push(toggle("Ler a resposta em voz alta", is1("ilha_ia_voz", "1"), flag_set_rb("ilha_ia_voz"), ""));
             if setting("ilha_ia_voz", "1") == "1" {
                 // o motor da voz: a do Windows (no PC) ou uma realista na nuvem com a chave já colada para a Siri
                 const MOTORES: [&str; 7] = ["windows", "gemini", "openai", "piper", "azure", "fish", "eleven"];
-                ia.push(popup("Voz", &["Windows (no PC, grátis)", "Gemini (realista)", "OpenAI (realista)", "Local natural (Piper, no PC, grátis)", "Azure (Microsoft, realista)", "Fish Audio (realista)", "ElevenLabs (realista)"], || {
-                    let v = setting("ilha_ia_motor", "windows");
-                    MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
-                }, |i| {
-                    set_setting("ilha_ia_motor", MOTORES[(i.max(0) as usize).min(MOTORES.len() - 1)]);
-                    rebuild();
-                }));
+                ia.push(popup(
+                    "Voz",
+                    &[
+                        "Windows (no PC, grátis)",
+                        "Gemini (realista)",
+                        "OpenAI (realista)",
+                        "Local natural (Piper, no PC, grátis)",
+                        "Azure (Microsoft, realista)",
+                        "Fish Audio (realista)",
+                        "ElevenLabs (realista)",
+                    ],
+                    || {
+                        let v = setting("ilha_ia_motor", "windows");
+                        MOTORES.iter().position(|x| *x == v).unwrap_or(0) as i32
+                    },
+                    |i| {
+                        set_setting("ilha_ia_motor", MOTORES[(i.max(0) as usize).min(MOTORES.len() - 1)]);
+                        rebuild();
+                    },
+                ));
                 let motor = setting("ilha_ia_motor", "windows");
                 if motor == "azure" {
                     // 01/12/2026: as vozes neurais da Microsoft pela API oficial (Azure Speech); o plano F0 é grátis
@@ -693,25 +1561,53 @@ pub fn ilha_dinamica() -> Page {
                         ("es-ES-ElviraNeural", "Elvira (espanhol)"),
                         ("fr-FR-DeniseNeural", "Denise (francês)"),
                     ];
-                    ia.push(popup_v("Voz do Azure", VOZES_AZ.iter().map(|v| tr(v.1)).collect(), || {
-                        let n = setting("ilha_ia_voz_azure", VOZES_AZ[0].0);
-                        VOZES_AZ.iter().position(|v| v.0 == n).unwrap_or(0) as i32
-                    }, |i| set_setting("ilha_ia_voz_azure", VOZES_AZ[(i.max(0) as usize).min(VOZES_AZ.len() - 1)].0)));
-                    const REGIOES: [&str; 10] = ["eastus", "eastus2", "westus2", "centralus", "southcentralus", "brazilsouth", "westeurope", "northeurope", "uksouth", "southeastasia"];
-                    ia.push(popup("Região do recurso", &REGIOES, || {
-                        let r = setting("ilha_ia_azure_regiao", "eastus");
-                        REGIOES.iter().position(|x| *x == r).unwrap_or(0) as i32
-                    }, |i| set_setting("ilha_ia_azure_regiao", REGIOES[(i.max(0) as usize).min(REGIOES.len() - 1)])));
+                    ia.push(popup_v(
+                        "Voz do Azure",
+                        VOZES_AZ.iter().map(|v| tr(v.1)).collect(),
+                        || {
+                            let n = setting("ilha_ia_voz_azure", VOZES_AZ[0].0);
+                            VOZES_AZ.iter().position(|v| v.0 == n).unwrap_or(0) as i32
+                        },
+                        |i| set_setting("ilha_ia_voz_azure", VOZES_AZ[(i.max(0) as usize).min(VOZES_AZ.len() - 1)].0),
+                    ));
+                    const REGIOES: [&str; 10] = [
+                        "eastus",
+                        "eastus2",
+                        "westus2",
+                        "centralus",
+                        "southcentralus",
+                        "brazilsouth",
+                        "westeurope",
+                        "northeurope",
+                        "uksouth",
+                        "southeastasia",
+                    ];
+                    ia.push(popup(
+                        "Região do recurso",
+                        &REGIOES,
+                        || {
+                            let r = setting("ilha_ia_azure_regiao", "eastus");
+                            REGIOES.iter().position(|x| *x == r).unwrap_or(0) as i32
+                        },
+                        |i| set_setting("ilha_ia_azure_regiao", REGIOES[(i.max(0) as usize).min(REGIOES.len() - 1)]),
+                    ));
                     let k = comum::siri::le_chave(100);
                     let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                    ia.push(button("Chave do Azure", "Colar chave", || {
-                        let t = texto_copiado();
-                        if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
-                            comum::siri::grava_chave(100, &t);
-                        }
-                        rebuild();
-                    }, &rot));
-                    ia.push(note("Crie grátis um recurso \"Fala\" (Speech) no portal.azure.com, no plano F0 (500 mil caracteres por mês sem custo). Copie a CHAVE 1 e escolha aqui a mesma região do recurso; depois aperte Colar chave. A chave fica cifrada neste PC."));
+                    ia.push(button(
+                        "Chave do Azure",
+                        "Colar chave",
+                        || {
+                            let t = texto_copiado();
+                            if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
+                                comum::siri::grava_chave(100, &t);
+                            }
+                            rebuild();
+                        },
+                        &rot,
+                    ));
+                    ia.push(note(
+                        "Crie grátis um recurso \"Fala\" (Speech) no portal.azure.com, no plano F0 (500 mil caracteres por mês sem custo). Copie a CHAVE 1 e escolha aqui a mesma região do recurso; depois aperte Colar chave. A chave fica cifrada neste PC.",
+                    ));
                 } else if motor == "fish" || motor == "eleven" {
                     voz_api_ajustes(&mut ia, motor == "fish");
                 } else if motor == "piper" {
@@ -719,14 +1615,21 @@ pub fn ilha_dinamica() -> Page {
                     // inteiro, com amostra, download conferido e remoção. Aqui fica só a voz em uso e o caminho
                     let id = setting("ilha_ia_voz_piper", VOZES_LOCAIS[0].0);
                     ia.push(note(&format!("{} {}", tr("Voz em uso:"), id)));
-                    ia.push(note("Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo."));
+                    ia.push(note(
+                        "Para ouvir, baixar e trocar entre as mais de 190 vozes do Piper, abra o painel da Ilha Dinâmica e vá em Vozes. Elas rodam no seu PC, sem internet e sem custo.",
+                    ));
                 } else if motor == "gemini" || motor == "openai" {
                     let gem = motor == "gemini";
                     // as vozes prontas de cada serviço (a primeira é a padrão)
                     let vozes: Vec<String> = if gem {
                         ["Kore", "Aoede", "Leda", "Zephyr", "Sulafat", "Puck", "Charon", "Fenrir", "Orus", "Enceladus"].iter().map(|s| s.to_string()).collect()
                     } else {
-                        ["marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable"].iter().map(|s| s.to_string()).collect()
+                        [
+                            "marin", "cedar", "coral", "sage", "shimmer", "alloy", "ash", "ballad", "echo", "verse", "nova", "onyx", "fable",
+                        ]
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect()
                     };
                     let chave_aj: &'static str = if gem { "ilha_ia_voz_gemini" } else { "ilha_ia_voz_openai" };
                     let (v1, v2) = (vozes.clone(), vozes.clone());
@@ -759,66 +1662,118 @@ pub fn ilha_dinamica() -> Page {
                             let n = setting("ilha_ia_voz_nome", "");
                             v1.iter().position(|v| nome_de(v) == n).map(|i| i as i32 + 1).unwrap_or(0)
                         },
-                        move |i| set_setting("ilha_ia_voz_nome", &if i <= 0 || i as usize > v2.len() { String::new() } else { nome_de(&v2[i as usize - 1]) }),
+                        move |i| {
+                            set_setting(
+                                "ilha_ia_voz_nome",
+                                &if i <= 0 || i as usize > v2.len() { String::new() } else { nome_de(&v2[i as usize - 1]) },
+                            )
+                        },
                     ));
                 }
             }
             // o nome é livre (pedido de 01/12/2026): é o que aparece na ilha, o que ela escuta e como a IA se apresenta
             let nome_ia = setting("ilha_ia_nome", "Hey Siri");
             let n2 = nome_ia.clone();
-            ia.push(button("Nome do assistente", "Mudar", move || {
-                crate::ask_text(
-                    &tr("Nome do assistente"),
-                    &tr("Como você quer chamar a sua IA (ex.: Hey Siri, Jarvis, Sexta-feira). Com \"Chamar pelo nome\" ligado, é o que ela escuta."),
-                    "Salvar",
-                    false,
-                    Rc::new(|t: String| {
-                        let n = t.trim();
-                        set_setting("ilha_ia_nome", if (2..=40).contains(&n.chars().count()) { n } else { "Hey Siri" });
-                        rebuild();
-                    }),
-                    &n2,
-                );
-            }, &nome_ia));
+            ia.push(button(
+                "Nome do assistente",
+                "Mudar",
+                move || {
+                    crate::ask_text(
+                        &tr("Nome do assistente"),
+                        &tr("Como você quer chamar a sua IA (ex.: Hey Siri, Jarvis, Sexta-feira). Com \"Chamar pelo nome\" ligado, é o que ela escuta."),
+                        "Salvar",
+                        false,
+                        Rc::new(|t: String| {
+                            let n = t.trim();
+                            set_setting("ilha_ia_nome", if (2..=40).contains(&n.chars().count()) { n } else { "Hey Siri" });
+                            rebuild();
+                        }),
+                        &n2,
+                    );
+                },
+                &nome_ia,
+            ));
             // como entender o que a pessoa fala (01/12/2026: o reconhecimento do Windows voltava vazio no PC do usuário;
             // 02/12/2026, build-63: a OpenAI sem crédito. Agora o padrão é grátis: o Whisper no PC e o Groq de reserva)
             const OUVIR: [&str; 6] = ["auto", "whisper", "groq", "openai", "gemini", "windows"];
-            ia.push(popup("Entender a fala", &["Automático (Whisper no PC, depois Groq)", "Whisper (no PC, grátis)", "Groq (nuvem, grátis)", "OpenAI", "Gemini", "Reconhecimento do Windows"], || {
-                let v = setting("ilha_ia_ouvir", "auto");
-                OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
-            }, |i| {
-                set_setting("ilha_ia_ouvir", OUVIR[(i.max(0) as usize).min(OUVIR.len() - 1)]);
-                rebuild();
-            }));
+            ia.push(popup(
+                "Entender a fala",
+                &[
+                    "Automático (Whisper no PC, depois Groq)",
+                    "Whisper (no PC, grátis)",
+                    "Groq (nuvem, grátis)",
+                    "OpenAI",
+                    "Gemini",
+                    "Reconhecimento do Windows",
+                ],
+                || {
+                    let v = setting("ilha_ia_ouvir", "auto");
+                    OUVIR.iter().position(|x| *x == v).unwrap_or(0) as i32
+                },
+                |i| {
+                    set_setting("ilha_ia_ouvir", OUVIR[(i.max(0) as usize).min(OUVIR.len() - 1)]);
+                    rebuild();
+                },
+            ));
             let ouvir = setting("ilha_ia_ouvir", "auto");
             if ouvir != "windows" {
                 // o Whisper no PC: o modelo, o download e o estado
                 use comum::whisper as wh;
                 let padrao = wh::modelo_padrao();
-                ia.push(popup_v("Modelo do Whisper", wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(), move || {
-                    let v = setting("ilha_whisper_modelo", padrao);
-                    wh::MODELOS.iter().position(|m| m.id == v).unwrap_or(0) as i32
-                }, |i| {
-                    set_setting("ilha_whisper_modelo", wh::MODELOS[(i.max(0) as usize).min(wh::MODELOS.len() - 1)].id);
-                    rebuild();
-                }));
+                ia.push(popup_v(
+                    "Modelo do Whisper",
+                    wh::MODELOS.iter().map(|m| format!("{} · {:.1} GB", tr(m.nome), m.bytes as f64 / 1e9)).collect(),
+                    move || {
+                        let v = setting("ilha_whisper_modelo", padrao);
+                        wh::MODELOS.iter().position(|m| m.id == v).unwrap_or(0) as i32
+                    },
+                    |i| {
+                        set_setting("ilha_whisper_modelo", wh::MODELOS[(i.max(0) as usize).min(wh::MODELOS.len() - 1)].id);
+                        rebuild();
+                    },
+                ));
                 let mid = setting("ilha_whisper_modelo", padrao);
                 let fase = wh::FASE.load(std::sync::atomic::Ordering::SeqCst);
                 if fase == 1 || fase == 2 {
-                    let (f, t) = (wh::FEITO.load(std::sync::atomic::Ordering::Relaxed), wh::TOTAL.load(std::sync::atomic::Ordering::Relaxed).max(1));
+                    let (f, t) = (
+                        wh::FEITO.load(std::sync::atomic::Ordering::Relaxed),
+                        wh::TOTAL.load(std::sync::atomic::Ordering::Relaxed).max(1),
+                    );
                     let pct = (f as f64 * 100.0 / t as f64).round();
-                    let txt = if fase == 2 { tr("Conferindo o arquivo baixado…") } else { format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o Whisper…"), f as f64 / 1e6, t as f64 / 1e6) };
-                    ia.push(button(&txt, "Cancelar", || {
-                        wh::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }, &tr("Cancelar")));
+                    let txt = if fase == 2 {
+                        tr("Conferindo o arquivo baixado…")
+                    } else {
+                        format!("{} {pct}% ({:.0} / {:.0} MB)", tr("Baixando o Whisper…"), f as f64 / 1e6, t as f64 / 1e6)
+                    };
+                    ia.push(button(
+                        &txt,
+                        "Cancelar",
+                        || {
+                            wh::CANCELA.store(true, std::sync::atomic::Ordering::SeqCst);
+                        },
+                        &tr("Cancelar"),
+                    ));
                 } else if wh::pronto(&mid) {
-                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") { tr("na placa de vídeo (CUDA)") } else { tr("no processador") };
-                    ia.push(note(&format!("{} {gpu}. {}", tr("O Whisper está instalado e roda"), tr("Uma frase volta em cerca de 1 segundo, sem internet e sem custo."))));
+                    let gpu = if wh::motores().iter().any(|m| m.0 == "cuda") {
+                        tr("na placa de vídeo (CUDA)")
+                    } else {
+                        tr("no processador")
+                    };
+                    ia.push(note(&format!(
+                        "{} {gpu}. {}",
+                        tr("O Whisper está instalado e roda"),
+                        tr("Uma frase volta em cerca de 1 segundo, sem internet e sem custo.")
+                    )));
                     let mid2 = mid.clone();
-                    ia.push(button("Modelo baixado", "Remover", move || {
-                        wh::remove_modelo(&mid2);
-                        rebuild();
-                    }, &tr("Remover")));
+                    ia.push(button(
+                        "Modelo baixado",
+                        "Remover",
+                        move || {
+                            wh::remove_modelo(&mid2);
+                            rebuild();
+                        },
+                        &tr("Remover"),
+                    ));
                 } else {
                     if fase == 3 {
                         ia.push(note(&format!("{} {}", tr("O download parou:"), tr(&wh::ERRO.lock().unwrap().clone()))));
@@ -826,17 +1781,22 @@ pub fn ilha_dinamica() -> Page {
                     let falta = wh::falta_baixar(&mid);
                     let rot = format!("{} ({:.0} MB)", tr("Baixar"), falta as f64 / 1e6);
                     let mid2 = mid.clone();
-                    ia.push(button("Whisper não instalado", "Baixar", move || {
-                        wh::baixa(&mid2, rebuild);
-                        // a página mostra o progresso enquanto baixa
-                        std::thread::spawn(|| {
-                            while matches!(wh::FASE.load(std::sync::atomic::Ordering::SeqCst), 1 | 2) {
-                                std::thread::sleep(std::time::Duration::from_millis(700));
-                                rebuild();
-                            }
-                        });
-                        rebuild();
-                    }, &rot));
+                    ia.push(button(
+                        "Whisper não instalado",
+                        "Baixar",
+                        move || {
+                            wh::baixa(&mid2, rebuild);
+                            // a página mostra o progresso enquanto baixa
+                            std::thread::spawn(|| {
+                                while matches!(wh::FASE.load(std::sync::atomic::Ordering::SeqCst), 1 | 2) {
+                                    std::thread::sleep(std::time::Duration::from_millis(700));
+                                    rebuild();
+                                }
+                            });
+                            rebuild();
+                        },
+                        &rot,
+                    ));
                     ia.push(note(if wh::tem_nvidia() {
                         "Baixa o whisper.cpp oficial (motor da placa de vídeo NVIDIA e o de reserva no processador, do GitHub do projeto) e o modelo (do Hugging Face). Tudo é conferido pelo SHA-256 publicado antes de valer."
                     } else {
@@ -846,33 +1806,76 @@ pub fn ilha_dinamica() -> Page {
                 // o Groq: a reserva na nuvem (grátis com conta)
                 let k = comum::siri::le_chave(101);
                 let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-                ia.push(button("Chave do Groq", "Colar chave", || {
-                    let t = texto_copiado();
-                    if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
-                        comum::siri::grava_chave(101, t.trim());
-                    }
-                    rebuild();
-                }, &rot));
-                ia.push(note("O Groq transcreve com o Whisper na nuvem, de graça com uma conta em console.groq.com (API Keys). Copie a chave e aperte Colar chave; ela fica cifrada neste PC. Se o escolhido falhar (sem crédito, limite ou sem internet), a Ilha passa para o próximo grátis e avisa."));
+                ia.push(button(
+                    "Chave do Groq",
+                    "Colar chave",
+                    || {
+                        let t = texto_copiado();
+                        if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
+                            comum::siri::grava_chave(101, t.trim());
+                        }
+                        rebuild();
+                    },
+                    &rot,
+                ));
+                ia.push(note(
+                    "O Groq transcreve com o Whisper na nuvem, de graça com uma conta em console.groq.com (API Keys). Copie a chave e aperte Colar chave; ela fica cifrada neste PC. Se o escolhido falhar (sem crédito, limite ou sem internet), a Ilha passa para o próximo grátis e avisa.",
+                ));
             }
-            ia.push(toggle("Conversa contínua", is1("ilha_ia_continuo", "0"), flag_set_rb("ilha_ia_continuo"), "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha."));
-            ia.push(toggle("Interromper falando", is1("ilha_ia_interromper", "1"), flag_set_rb("ilha_ia_interromper"), "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa."));
-            ia.push(toggle("Modo agente", is1("ilha_ia_agente", "0"), flag_set_rb("ilha_ia_agente"), "Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa ACP em modo seguro e pede confirmação antes de executar cada ferramenta. Ligue só se confiar no que pede: ela age com a sua conta do Windows."));
+            ia.push(toggle(
+                "Conversa contínua",
+                is1("ilha_ia_continuo", "0"),
+                flag_set_rb("ilha_ia_continuo"),
+                "Depois de responder, a Ilha volta a ouvir sozinha: dá para conversar sem chamar de novo. Ela para quando você fica em silêncio, diz \"pode parar\", \"tchau\" ou \"é só isso\", ou fecha a Ilha.",
+            ));
+            ia.push(toggle(
+                "Interromper falando",
+                is1("ilha_ia_interromper", "1"),
+                flag_set_rb("ilha_ia_interromper"),
+                "Enquanto a Ilha fala, fale por cima e ela se cala na hora e ouve o que você disse. Com caixa de som alta, um fone de ouvido evita que a própria voz dela interrompa.",
+            ));
+            ia.push(toggle(
+                "Modo agente",
+                is1("ilha_ia_agente", "0"),
+                flag_set_rb("ilha_ia_agente"),
+                "Com Codex, Claude Code ou Antigravity escolhidos, a IA pode usar as ferramentas do agente neste PC. O Antigravity usa ACP em modo seguro e pede confirmação antes de executar cada ferramenta. Ligue só se confiar no que pede: ela age com a sua conta do Windows.",
+            ));
             if setting("ilha_ia_agente", "0") == "1" {
-                ia.push(toggle("Modo agente com serviços por chave", is1("ilha_ia_agente_api", "0"), flag_set_rb("ilha_ia_agente_api"), "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede."));
+                ia.push(toggle(
+                    "Modo agente com serviços por chave",
+                    is1("ilha_ia_agente_api", "0"),
+                    flag_set_rb("ilha_ia_agente_api"),
+                    "Com Groq, OpenAI, OpenRouter, Mistral, DeepSeek, xAI ou LM Studio escolhidos (não o Gemini), a IA também pode rodar comandos do PowerShell neste PC. Comandos que apagam, sobrescrevem, desinstalam ou mudam o sistema só rodam depois de você confirmar na conversa. Modelos menores erram mais: ligue só se confiar no que pede.",
+                ));
             }
-            ia.push(toggle("Chamar pelo nome", is1("ilha_ia_palavra", "0"), flag_set_rb("ilha_ia_palavra"), "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC."));
+            ia.push(toggle(
+                "Chamar pelo nome",
+                is1("ilha_ia_palavra", "0"),
+                flag_set_rb("ilha_ia_palavra"),
+                "Diga o nome do assistente e o pedido, juntos (\"Jarvis, como está o tempo?\") ou separados. O microfone fica ligado o tempo todo (a bolinha laranja acende); com o Whisper baixado, é ele que reconhece o nome, no próprio PC.",
+            ));
             if setting("ilha", "0") != "1" {
                 // com a ilha ligada, a opção fica no grupo dela
-                ia.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
+                ia.push(toggle(
+                    "Mascote na ilha",
+                    is1("ilha_mascote", "0"),
+                    flag_set_rb("ilha_mascote"),
+                    "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta.",
+                ));
             }
-            ia.push(note("Na ilha aberta, a aba Assistente mostra a conversa, as tarefas, os lembretes, os hábitos e o que a IA guardou na memória (com as rotinas). Peça pela voz: “anota comprar pão”, “me lembra às 15h de ligar pro João”, “marca o hábito de ler”, “lembra que eu sou vegetariano”, “quando eu disser bom dia, toca minha playlist”. Clique no círculo para marcar; botão direito apaga."));
-            ia.push(note("O que você fala é transcrito pelo reconhecimento de fala do Windows e enviado ao serviço de IA escolhido em Apple Intelligence e Siri (Gemini e Groq têm uso grátis; Ollama fica só no PC). A conversa não é guardada."));
+            ia.push(note(
+                "Na ilha aberta, a aba Assistente mostra a conversa, as tarefas, os lembretes, os hábitos e o que a IA guardou na memória (com as rotinas). Peça pela voz: “anota comprar pão”, “me lembra às 15h de ligar pro João”, “marca o hábito de ler”, “lembra que eu sou vegetariano”, “quando eu disser bom dia, toca minha playlist”. Clique no círculo para marcar; botão direito apaga.",
+            ));
+            ia.push(note(
+                "O que você fala é transcrito pelo reconhecimento de fala do Windows e enviado ao serviço de IA escolhido em Apple Intelligence e Siri (Gemini e Groq têm uso grátis; Ollama fica só no PC). A conversa não é guardada.",
+            ));
         }
         p.groups.push(g(ia, "Assistente de voz", ""));
     }
     if on {
-        p.groups.push(g0(vec![note("Na ilha também ficam a bolinha laranja (microfone) ou verde (câmera) em uso, o timer (aba Timer: pausar, parar, ±1 minuto) e o histórico do que você copiou (aba Transferência).")]));
+        p.groups.push(g0(vec![note(
+            "Na ilha também ficam a bolinha laranja (microfone) ou verde (câmera) em uso, o timer (aba Timer: pausar, parar, ±1 minuto) e o histórico do que você copiou (aba Transferência).",
+        )]));
     }
     p
 }
@@ -931,7 +1934,9 @@ fn roda_escondido(exe: &str, args: &[&str]) -> bool {
     std::process::Command::new(format!("{sys}\\System32\\{exe}")).args(args).creation_flags(0x0800_0000).status().map(|s| s.success()).unwrap_or(false)
 }
 fn baixa_voz_local(id: &str) {
-    let Some(vz) = VOZES_LOCAIS.iter().find(|x| x.0 == id) else { return };
+    let Some(vz) = VOZES_LOCAIS.iter().find(|x| x.0 == id) else {
+        return;
+    };
     if BAIXANDO.swap(1, std::sync::atomic::Ordering::SeqCst) == 1 {
         return;
     }
@@ -944,8 +1949,17 @@ fn baixa_voz_local(id: &str) {
             // o zip traz a pasta piper\ (piper.exe, espeak-ng-data)
             let zip = d.join("piper.zip");
             let z = zip.to_string_lossy().to_string();
-            ok = roda_escondido("curl.exe", &["-L", "-f", "-s", "-o", &z, "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip"])
-                && roda_escondido("tar.exe", &["-xf", &z, "-C", &d.to_string_lossy()]);
+            ok = roda_escondido(
+                "curl.exe",
+                &[
+                    "-L",
+                    "-f",
+                    "-s",
+                    "-o",
+                    &z,
+                    "https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip",
+                ],
+            ) && roda_escondido("tar.exe", &["-xf", &z, "-C", &d.to_string_lossy()]);
             let _ = std::fs::remove_file(&zip);
         }
         for ext in [".onnx.json", ".onnx"] {
@@ -968,17 +1982,26 @@ fn baixa_voz_local(id: &str) {
 // ---- Fish Audio e ElevenLabs (02/12/2026): a chave colada (cifrada, 102 e 103), a voz (as da conta, buscadas ao colar
 // a chave, ou um ID colado) e, no ElevenLabs, o modelo. O Shell (voz_fish_eleven.rs) fala com elas
 fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
-    let (idx, ch_vozes, ch_voz) = if fish { (102usize, "ilha_ia_fish_vozes", "ilha_ia_voz_fish") } else { (103usize, "ilha_ia_eleven_vozes", "ilha_ia_voz_eleven") };
+    let (idx, ch_vozes, ch_voz) = if fish {
+        (102usize, "ilha_ia_fish_vozes", "ilha_ia_voz_fish")
+    } else {
+        (103usize, "ilha_ia_eleven_vozes", "ilha_ia_voz_eleven")
+    };
     let k = comum::siri::le_chave(idx);
     let rot = if k.is_empty() { tr("Nenhuma chave") } else { comum::siri::chave_mascarada(&k) };
-    ia.push(button(if fish { "Chave do Fish Audio" } else { "Chave do ElevenLabs" }, "Colar chave", move || {
-        let t = texto_copiado();
-        if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
-            comum::siri::grava_chave(idx, t.trim());
-            busca_vozes_api(fish);
-        }
-        rebuild();
-    }, &rot));
+    ia.push(button(
+        if fish { "Chave do Fish Audio" } else { "Chave do ElevenLabs" },
+        "Colar chave",
+        move || {
+            let t = texto_copiado();
+            if !t.is_empty() && t.len() < 200 && !t.contains(char::is_whitespace) {
+                comum::siri::grava_chave(idx, t.trim());
+                busca_vozes_api(fish);
+            }
+            rebuild();
+        },
+        &rot,
+    ));
     // (02/12/2026: antes buscava de novo a cada vez que a página era montada, e a busca refazia a página: com a lista
     // vazia virava um laço que deixava tudo lento) uma busca por abertura dos Ajustes; colar a chave busca de novo
     static BUSCOU: [std::sync::atomic::AtomicBool; 2] = [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
@@ -1006,26 +2029,45 @@ fn voz_api_ajustes(ia: &mut Vec<Row>, fish: bool) {
     if !nomes.is_empty() {
         let ids2 = ids.clone();
         let ids3 = ids.clone();
-        ia.push(popup_v(if fish { "Voz do Fish Audio" } else { "Voz do ElevenLabs" }, nomes, move || {
-            let a = setting(ch_voz, "");
-            ids2.iter().position(|x| *x == a).unwrap_or(0) as i32
-        }, move |i| set_setting(ch_voz, &ids3[(i.max(0) as usize).min(ids3.len() - 1)])));
+        ia.push(popup_v(
+            if fish { "Voz do Fish Audio" } else { "Voz do ElevenLabs" },
+            nomes,
+            move || {
+                let a = setting(ch_voz, "");
+                ids2.iter().position(|x| *x == a).unwrap_or(0) as i32
+            },
+            move |i| set_setting(ch_voz, &ids3[(i.max(0) as usize).min(ids3.len() - 1)]),
+        ));
     }
-    ia.push(button("Outra voz", "Colar ID da voz", move || {
-        // o ID sozinho ou o endereço da página da voz (o ID é o último pedaço alfanumérico longo)
-        let t = texto_copiado();
-        let id = t.trim().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| p.len() >= 16).last().unwrap_or("").to_string();
-        if !id.is_empty() {
-            set_setting(ch_voz, &id);
-        }
-        rebuild();
-    }, &tr("Colar ID da voz")));
+    ia.push(button(
+        "Outra voz",
+        "Colar ID da voz",
+        move || {
+            // o ID sozinho ou o endereço da página da voz (o ID é o último pedaço alfanumérico longo)
+            let t = texto_copiado();
+            let id = t.trim().split(|c: char| !c.is_ascii_alphanumeric()).filter(|p| p.len() >= 16).last().unwrap_or("").to_string();
+            if !id.is_empty() {
+                set_setting(ch_voz, &id);
+            }
+            rebuild();
+        },
+        &tr("Colar ID da voz"),
+    ));
     if !fish {
-        const MODELOS: [(&str, &str); 3] = [("eleven_flash_v2_5", "Flash v2.5 (mais rápido)"), ("eleven_multilingual_v2", "Multilingual v2 (mais natural)"), ("eleven_v3", "v3 (mais expressivo)")];
-        ia.push(popup_v("Modelo do ElevenLabs", MODELOS.iter().map(|m| tr(m.1)).collect(), || {
-            let v = setting("ilha_ia_eleven_modelo", MODELOS[0].0);
-            MODELOS.iter().position(|m| m.0 == v).unwrap_or(0) as i32
-        }, |i| set_setting("ilha_ia_eleven_modelo", MODELOS[(i.max(0) as usize).min(2)].0)));
+        const MODELOS: [(&str, &str); 3] = [
+            ("eleven_flash_v2_5", "Flash v2.5 (mais rápido)"),
+            ("eleven_multilingual_v2", "Multilingual v2 (mais natural)"),
+            ("eleven_v3", "v3 (mais expressivo)"),
+        ];
+        ia.push(popup_v(
+            "Modelo do ElevenLabs",
+            MODELOS.iter().map(|m| tr(m.1)).collect(),
+            || {
+                let v = setting("ilha_ia_eleven_modelo", MODELOS[0].0);
+                MODELOS.iter().position(|m| m.0 == v).unwrap_or(0) as i32
+            },
+            |i| set_setting("ilha_ia_eleven_modelo", MODELOS[(i.max(0) as usize).min(2)].0),
+        ));
     }
     ia.push(note(if fish {
         "Crie a chave em fish.audio/app/api-keys e aperte Colar chave (fica cifrada neste PC). Para usar uma voz da biblioteca, abra a voz em fish.audio, copie o endereço da página e aperte Colar ID da voz. A API do Fish Audio cobra por uso."
@@ -1048,7 +2090,11 @@ fn busca_vozes_api(fish: bool) {
         if std::fs::write(&cab, linha).is_err() {
             return;
         }
-        let url = if fish { "https://api.fish.audio/model?self=true&page_size=50" } else { "https://api.elevenlabs.io/v2/voices?page_size=100" };
+        let url = if fish {
+            "https://api.fish.audio/model?self=true&page_size=50"
+        } else {
+            "https://api.elevenlabs.io/v2/voices?page_size=100"
+        };
         let saida = {
             use std::os::windows::process::CommandExt;
             let sys = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());

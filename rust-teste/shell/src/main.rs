@@ -3,41 +3,43 @@
 #![allow(dead_code)]
 
 mod abrir;
-mod previa; // prévia das janelas no Dock (issue #467)
-mod ampliar;
-mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
-mod win_painel; // a tecla Windows com um painel do Shell em foco
-mod verde;
 mod ajudante;
 mod alertas;
-mod desligar; // o Desligar do Windows (Alt+F4 na área de trabalho) no alerta do Mac (desligar_mac=1)
-mod propriedades; // Propriedades do Windows -> Obter Informações do Finder (propriedades_mac=1)
-mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (cores_mac=1, fontes_mac=1)
-mod projetar; // Win+P -> projetar no menu do Mac (projetar_mac=1)
-mod winx; // Win+X -> o menu do Mac com os mesmos itens (winx_mac=1)
-mod executar; // a Executar (Win+R) do Windows no visual do Mac (executar_mac=1)
+mod ampliar;
+mod anim;
 mod apps;
+mod assistente;
 mod atalhos;
-mod bloqueio;
 mod atualizacao;
+mod backdrop;
+mod barraicones;
+mod barras;
+mod bloqueio;
+mod boot;
+mod brilho;
+mod cantos;
+mod cantos_tela; // cantos arredondados na tela (Discord), cantos_tela
+mod central;
+mod clima_barra; // o painel do Tempo na barra de menus (barra_clima=1)
+mod composicao;
 mod configuracoes; // o nosso Ajustes no lugar das Configurações do Windows (ajustes_no_lugar_windows)
 mod copiados; // histórico da área de transferência no Win+V (pedido do Discord), historico_copiar
 mod dashboard;
 mod desempenho; // medições de quadros, timers e CPU (diag_desempenho=1)
-mod dica;
+mod desligar; // o Desligar do Windows (Alt+F4 na área de trabalho) no alerta do Mac (desligar_mac=1)
 mod dialogs;
+mod dica;
 mod dock;
 mod encaixe;
 mod espacos;
+mod espectro; // o espectro da música para o visualizador da Ilha
+mod executar; // a Executar (Win+R) do Windows no visual do Mac (executar_mac=1)
 mod foto;
 mod fotojanela;
 mod genio;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
 mod ilha;
-mod espectro; // o espectro da música para o visualizador da Ilha
-mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
-mod assistente;
 mod indice;
 mod instalados;
 mod janelas;
@@ -45,55 +47,52 @@ mod jogo;
 mod jogos;
 mod launchpad;
 mod letra;
+mod leve;
+mod limites;
+mod liquid;
+mod memoria;
 mod menubar;
 mod menus;
 mod mesa;
 mod mesas;
-mod memoria;
 mod migrar;
 mod missioncontrol;
+mod neve; // a neve da barra de menus e do Dock (neve=1)
 mod notarapida;
 mod notificacoes;
+mod novidades; // "Novidades do WacOS" depois de atualizar
+mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (cores_mac=1, fontes_mac=1)
 mod palco;
 mod pastas;
 mod pilhas;
 mod ponteiro;
+mod previa; // prévia das janelas no Dock (issue #467)
 mod principal;
 mod progresso;
+mod projetar; // Win+P -> projetar no menu do Mac (projetar_mac=1)
+mod propriedades; // Propriedades do Windows -> Obter Informações do Finder (propriedades_mac=1)
 mod quicklook;
-mod tray;
-mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
-mod anim;
-mod backdrop;
-mod barraicones;
-mod barras;
-mod boot;
-mod brilho;
-mod cantos;
-mod cantos_tela; // cantos arredondados na tela (Discord), cantos_tela
-mod central;
-mod composicao;
-mod leve;
-mod neve; // a neve da barra de menus e do Dock (neve=1)
-mod limites;
-mod liquid;
 mod revelar;
 mod seletor;
 mod sentinela;
 mod shell;
-mod sobre;
-mod novidades; // "Novidades do WacOS" depois de atualizar
 mod siri;
-mod siri_desktop_mcp;
+mod sobre;
 mod som;
 mod sombras;
 mod spot_cursor;
+mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
 mod spotlight;
+mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod tempo;
+mod tray;
 mod ui;
+mod verde;
 mod vidro;
 mod voz;
 mod widgets;
+mod win_painel; // a tecla Windows com um painel do Shell em foco
+mod winx; // Win+X -> o menu do Mac com os mesmos itens (winx_mac=1)
 
 /// Pânico: com `panic = "abort"` o Shell some com 0xc0000409 e nada no log (#440). Antes de encerrar, grava a mensagem,
 /// o lugar e a pilha em bin\panico.log (direto no disco: o shell.log é gravado por outra thread e não daria tempo).
@@ -101,19 +100,36 @@ fn instala_panico() {
     std::panic::set_hook(Box::new(|info| {
         use std::io::Write;
         let st = unsafe { comum::windows::Win32::System::SystemInformation::GetLocalTime() };
-        let quando = format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+        let quando = format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond
+        );
         let thread = std::thread::current().name().unwrap_or("?").to_string();
         let pilha = std::backtrace::Backtrace::force_capture();
-        let versao = std::env::current_exe().ok().and_then(|e| std::fs::read_to_string(e.with_file_name("versao.txt")).ok()).unwrap_or_default();
+        let versao = std::env::current_exe()
+            .ok()
+            .and_then(|e| std::fs::read_to_string(e.with_file_name("versao.txt")).ok())
+            .unwrap_or_default();
         // a base do .exe: no PC de quem relatou não há .pdb, e a pilha sai só em endereços (endereço - base = deslocamento)
-        let base = unsafe { comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None).map(|m| m.0 as usize).unwrap_or(0) };
+        let base = unsafe {
+            comum::windows::Win32::System::LibraryLoader::GetModuleHandleW(None)
+                .map(|m| m.0 as usize)
+                .unwrap_or(0)
+        };
         let txt = format!("=== {quando} pânico na thread {thread}\n{info}\nversão: {}\nbase do WacOSShell.exe: {base:#x}\n{pilha}\n\n", versao.trim().replace('\n', " / "));
         if let Ok(exe) = std::env::current_exe() {
             let p = exe.with_file_name("panico.log");
-            if std::fs::metadata(&p).map(|m| m.len() > 1024 * 1024).unwrap_or(false) {
+            if std::fs::metadata(&p)
+                .map(|m| m.len() > 1024 * 1024)
+                .unwrap_or(false)
+            {
                 let _ = std::fs::remove_file(&p); // não cresce sem fim
             }
-            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&p)
+            {
                 let _ = f.write_all(txt.as_bytes());
                 let _ = f.flush();
             }
@@ -124,10 +140,6 @@ fn instala_panico() {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--desktop-mcp") {
-        siri_desktop_mcp::run();
-        return;
-    }
     instala_panico();
     if let Some(r) = ajudante::rodar(&args) {
         std::process::exit(r);
@@ -149,7 +161,10 @@ fn main() {
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-spotify=")) {
         std::process::exit(spotify::teste(out));
     }
-    if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--teste-configuracoes=")) {
+    if let Some(out) = args
+        .iter()
+        .find_map(|a| a.strip_prefix("--teste-configuracoes="))
+    {
         std::process::exit(configuracoes::teste(out)); // só lê a página do Configurações aberto (não fecha nada)
     }
     if let Some(out) = args.iter().find_map(|a| a.strip_prefix("--foto=")) {
