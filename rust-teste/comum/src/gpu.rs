@@ -67,6 +67,11 @@ pub fn compartilhar(d: ID3D11Device) -> ID3D11Device {
     *g = Some(Compartilhado(d.clone()));
     d
 }
+/// troca o dispositivo do processo por um novo (o registrado caiu: driver reiniciado, placa removida); quem pedir
+/// depois recebe o novo
+pub fn trocar(d: ID3D11Device) {
+    *COMPARTILHADO.lock().unwrap_or_else(|e| e.into_inner()) = Some(Compartilhado(d));
+}
 /// D3D11CreateDevice na placa da tela (ou no padrão, se não der), com suporte a BGRA; o do processo, se já houver
 pub fn criar_na_tela() -> Option<ID3D11Device> {
     if let Some(d) = compartilhado() {

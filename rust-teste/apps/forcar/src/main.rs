@@ -72,8 +72,9 @@ fn a() -> &'static mut St {
 fn tf(n: &str) -> &'static IDWriteTextFormat {
     &a().tf[n]
 }
+/// Tahoe e Golden Gate: o desenho novo
 fn gg() -> bool {
-    semaforo::aqua()
+    comum::tema::vidro()
 }
 fn row_h() -> f32 {
     if gg() {

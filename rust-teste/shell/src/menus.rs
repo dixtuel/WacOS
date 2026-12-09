@@ -39,6 +39,7 @@ const T_SUBCHECK: usize = 2;
 const T_SCROLL: usize = 3;
 const T_CHOOSECHECK: usize = 4;
 const T_SHOWNOW: usize = 5;
+const T_VIGIA: usize = 6;
 const WM_MENU_MOVE: u32 = WM_APP + 1;
 const WM_MENU_CLICK: u32 = WM_APP + 2;
 const WM_MENU_WHEEL: u32 = WM_APP + 3;
@@ -117,6 +118,7 @@ struct S {
     choose_pos: u32,
     choose_idx: i32,
     choose_try: i32,
+    last_native: HWND,
     last_mouse: u32,
     mv: HashMap<isize, MenuVidro>,
     mv_timer: usize,
@@ -135,6 +137,37 @@ static HOST: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::ne
 /// Ajustes > "Menus de vidro (Liquid Glass)": o vidro claro do Dock em vez do vidro "regular" bem tingido
 fn menu_glass_on() -> bool {
     backdrop::liquid() && shell::setting("menu_vidro", "0") == "1"
+}
+/// a luminancia (0-1) do que esta atras de um retangulo da tela, -1 se nao deu para ler (como mede_fundo do Spotlight)
+fn lum_atras(r: &RECT) -> f32 {
+    let (w, h) = (r.right - r.left, r.bottom - r.top);
+    if w <= 0 || h <= 0 {
+        return -1.0;
+    }
+    unsafe {
+        const BW: i32 = 24;
+        const BH: i32 = 16;
+        let sdc = GetDC(None);
+        let m = CreateCompatibleDC(sdc);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: BW, biHeight: -BH, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        let mut lum = -1.0;
+        if let Ok(b) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            if !bits.is_null() {
+                let o = SelectObject(m, b);
+                SetStretchBltMode(m, HALFTONE);
+                let _ = StretchBlt(m, 0, 0, BW, BH, sdc, r.left, r.top, w, h, SRCCOPY);
+                let _ = GdiFlush();
+                let px = std::slice::from_raw_parts(bits as *const u8, (BW * BH * 4) as usize);
+                lum = (px.chunks_exact(4).map(|p| (0.0722 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.2126 * p[2] as f64) / 255.0).sum::<f64>() / (BW * BH) as f64) as f32;
+                SelectObject(m, o);
+            }
+            let _ = DeleteObject(b);
+        }
+        let _ = DeleteDC(m);
+        ReleaseDC(None, sdc);
+        lum
+    }
 }
 fn clear_menu_tint(dark: bool) -> Cor {
     if dark {
@@ -411,8 +444,7 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
             if it.radio {
                 rt.FillEllipse(&ell(pt(12.0, cy), 3.0, 3.0), &br);
             } else {
-                rt.DrawLine(pt(8.0, cy), pt(11.0, cy + 3.5), &br, 1.6, None);
-                rt.DrawLine(pt(11.0, cy + 3.5), pt(16.5, cy - 4.0), &br, 1.6, None);
+                draw_polyline(rt, &br, &[pt(8.0, cy), pt(11.0, cy + 3.5), pt(16.5, cy - 4.0)], 1.6, false, None);
             }
         }
         if it.icon != 0 && !it.checked && cjk::icon_glyph_ok(ui::dw(), it.icon) {
@@ -431,8 +463,7 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
             // ›
             let x = l.w - TEXTR - 4.0;
             br.SetColor(&if it.disabled { dim } else if hot { white } else { text });
-            rt.DrawLine(pt(x - 3.0, cy - 4.0), pt(x + 1.0, cy), &br, 1.5, None);
-            rt.DrawLine(pt(x + 1.0, cy), pt(x - 3.0, cy + 4.0), &br, 1.5, None);
+            draw_polyline(rt, &br, &[pt(x - 3.0, cy - 4.0), pt(x + 1.0, cy), pt(x - 3.0, cy + 4.0)], 1.5, false, None);
         }
     }
     rt.SetTransform(&base);
@@ -440,13 +471,11 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
     br.SetColor(&text); // setinhas de rolagem, como no Mac
     let cx = l.w / 2.0;
     if up {
-        rt.DrawLine(pt(cx - 4.0, ARROW / 2.0 + 2.0), pt(cx, ARROW / 2.0 - 2.0), &br, 1.5, None);
-        rt.DrawLine(pt(cx, ARROW / 2.0 - 2.0), pt(cx + 4.0, ARROW / 2.0 + 2.0), &br, 1.5, None);
+        draw_polyline(rt, &br, &[pt(cx - 4.0, ARROW / 2.0 + 2.0), pt(cx, ARROW / 2.0 - 2.0), pt(cx + 4.0, ARROW / 2.0 + 2.0)], 1.5, false, None);
     }
     if down {
         let yy = l.view - ARROW / 2.0;
-        rt.DrawLine(pt(cx - 4.0, yy - 2.0), pt(cx, yy + 2.0), &br, 1.5, None);
-        rt.DrawLine(pt(cx, yy + 2.0), pt(cx + 4.0, yy - 2.0), &br, 1.5, None);
+        draw_polyline(rt, &br, &[pt(cx - 4.0, yy - 2.0), pt(cx, yy + 2.0), pt(cx + 4.0, yy - 2.0)], 1.5, false, None);
     }
     if l.glass {
         // contorno fino no canto arredondado (no lugar da borda do Windows)
@@ -640,6 +669,22 @@ fn key(vk: VIRTUAL_KEY) {
     let mk = |f: KEYBD_EVENT_FLAGS| INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: f, time: 0, dwExtraInfo: KEY_MARK } } };
     unsafe {
         SendInput(&[mk(KEYBD_EVENT_FLAGS(0)), mk(KEYEVENTF_KEYUP)], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+/// força o menu nativo a cancelar: o laço dele segura o mouse do sistema inteiro (a captura é da janela do menu), e
+/// um programa que não saiu do laço (a tecla e o clique interno ignorados) deixa o mouse morto até outro menu abrir
+fn cancela_nativo(native: HWND) {
+    unsafe {
+        if !IsWindow(native).as_bool() {
+            return;
+        }
+        let mut c = [0u16; 16];
+        let n = GetClassNameW(native, &mut c);
+        if String::from_utf16_lossy(&c[..n.max(0) as usize]) != "#32768" {
+            return;
+        }
+        native_key(native, VK_ESCAPE);
+        let _ = PostMessageW(native, WM_CANCELMODE, WPARAM(0), LPARAM(0));
     }
 }
 /// destaca o item no menu nativo também (o teclado continua coerente); níveis abaixo deste fecham antes
@@ -866,6 +911,7 @@ fn show_native(h: HWND) {
 }
 fn open_level(native: HWND, menu: HMENU, nr: RECT) {
     let st = s();
+    st.last_native = native;
     st.next_id += 1;
     let mut l = Box::new(Level { id: st.next_id, native, menu, wnd: HWND::default(), back: HWND::default(), s: ui::GpuSurface::default(), glass: false, clipped: false, items: Vec::new(), hover: -1, w: 0.0, h: 0.0, text_l: TEXTL, view: 0.0, scroll: 0.0, scale: 1.0 });
     read_items(&mut l);
@@ -945,7 +991,9 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
             // bem fosco e com tinta firme: o texto não pode disputar com o que está atrás
             let pcs = [backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: menu_r() * l.scale, ..Default::default() }];
             if menu_glass_on() {
-                backdrop::set_pieces(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(dark), 4.0);
+                // a tinta pelo que esta atras: vidro claro sobre fundo escuro sai estourado (Discord: "bloom" no menu de contexto)
+                let lum = lum_atras(&RECT { left: x, top: y, right: x + wpx, bottom: y + hpx });
+                backdrop::set_pieces(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(if lum < 0.0 { dark } else { lum < 0.5 }), 4.0);
             } else {
                 backdrop::set_pieces(l.back, wpx as f32, hpx as f32, &pcs, if dark { col(0.13, 0.13, 0.14, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) }, 18.0);
             }
@@ -1011,6 +1059,7 @@ unsafe extern "system" fn on_create(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32,
 fn start_hooks() {
     let st = s();
     unsafe {
+        let _ = KillTimer(st.host, T_VIGIA);
         let t = HOOK_TID.load(Ordering::SeqCst);
         if t != 0 {
             let _ = PostThreadMessageW(t, WM_HOOK_ON, WPARAM(0), LPARAM(0));
@@ -1038,6 +1087,10 @@ fn stop_hooks() {
         }
         for t in [T_SUBMENU, T_SUBCHECK, T_CHOOSECHECK, T_SCROLL] {
             let _ = KillTimer(st.host, t);
+        }
+        // o nosso fechou mas o nativo pode ter ficado preso no laço (com o mouse do sistema): o vigia confere
+        if !st.last_native.0.is_null() {
+            SetTimer(st.host, T_VIGIA, 1500, None);
         }
     }
 }
@@ -1164,7 +1217,8 @@ unsafe extern "system" fn host_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     let _ = PostMessageW(nat, MN_BTNUP, pos, LPARAM(0));
                     SetTimer(h, T_CHOOSECHECK, 250, None);
                 } else {
-                    log!("menu: o programa não aceitou a escolha");
+                    log!("menu: o programa não aceitou a escolha; cancelando o menu nativo");
+                    cancela_nativo(nat);
                 }
             }
             T_SUBCHECK => {
@@ -1202,6 +1256,16 @@ unsafe extern "system" fn host_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     }
                 }
                 st.sub_wanted = -1;
+            }
+            T_VIGIA => {
+                let _ = KillTimer(h, T_VIGIA);
+                let nat = st.last_native;
+                st.last_native = HWND::default();
+                // o nosso já fechou e o nativo continua janela de menu: ficou preso no laço, segurando o mouse
+                if st.levels.is_empty() && !nat.0.is_null() && IsWindow(nat).as_bool() {
+                    log!("menu: o nativo ficou aberto depois do nosso fechar; cancelando");
+                    cancela_nativo(nat);
+                }
             }
             _ => {}
         },
@@ -1332,7 +1396,8 @@ pub fn vidro_msg(m: u32, w_: WPARAM, l: LPARAM) -> Option<LRESULT> {
         }
         let nc: u32 = 1;
         let _ = DwmSetWindowAttribute(v.back, DWMWINDOWATTRIBUTE(33), &nc as *const _ as *const _, 4); // sem o canto do DWM
-        backdrop::set_pieces(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(v.dark), 4.0);
+        let lum = lum_atras(&r);
+        backdrop::set_pieces(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(if lum < 0.0 { v.dark } else { lum < 0.5 }), 4.0);
         let _ = SetWindowPos(v.back, menu, r.left, r.top, v.w, v.h, SWP_NOACTIVATE | SWP_SHOWWINDOW); // logo atrás do menu
         st.mv.insert(k, v);
         if st.mv_timer == 0 {

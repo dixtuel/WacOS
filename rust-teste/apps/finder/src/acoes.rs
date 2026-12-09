@@ -414,6 +414,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     const M_ARCHIVE: i32 = 25;
     const M_EXPAND_TO: i32 = 26;
     const M_COMPRESS_AS: i32 = 27;
+    const M_LAUNCHPAD: i32 = 28;
     const M_NEWFILE0: i32 = 300; // Novo Arquivo › tipos (issue #454)
     const M_ALWAYS0: i32 = 150; // Abrir Com › Sempre Abrir Com › app (issue #478)
     const M_DEFOPEN: i32 = 170; // Abrir Com › Sempre Abrir Com › o padrão do Windows
@@ -460,6 +461,7 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
             pers.sub.push(Item::new(tr("Voltar ao Padrão"), M_PRESET).disabled(cur.is_none()));
             items.push(pers);
             items.push(i_(tr("Adicionar ao Dock"), M_DOCK, 0xE718)); // issue #469
+            items.push(i_(tr("Adicionar ao Launchpad"), M_LAUNCHPAD, 0xE80A));
         } else {
             // Abrir Com ›: os apps recomendados para o tipo do primeiro arquivo
             let mut with = i_(tr("Abrir Com"), 0, 0xE7AC);
@@ -501,6 +503,9 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
             }
             with.sub.push(Item::new(tr("Outro…"), M_OTHER));
             items.push(with);
+            if paths.iter().all(|p| comum::novoarq::is_launchpad_item(p)) {
+                items.push(i_(tr("Adicionar ao Launchpad"), M_LAUNCHPAD, 0xE80A));
+            }
         }
         items.push(Item::sep());
         items.push(i_(tr("Mover para o Lixo"), M_TRASH, 0xE74D));
@@ -717,6 +722,10 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
         M_DOCK => {
             let n = comum::novoarq::fixar_no_dock(paths);
             flash(&if n > 0 { tr("Adicionado ao Dock") } else { tr("Já está no Dock") });
+        }
+        M_LAUNCHPAD => {
+            let n = comum::novoarq::fixar_no_launchpad(paths);
+            flash(&if n > 0 { tr("Adicionado ao Launchpad") } else { tr("Já está no Launchpad") });
         }
         _ if id >= M_NEWFILE0 && ((id - M_NEWFILE0) as usize) < novos.len() => {
             match comum::novoarq::criar(folder, &novos[(id - M_NEWFILE0) as usize]) {

@@ -335,6 +335,7 @@ pub fn mesa_dock() -> Page {
                 spi_arranging(false);
             }
         }, ""),
+        flag1("Manter os cantos arredondados ao maximizar", comum::ampliacao::CANTOS_AO_MAXIMIZAR, "0"),
         // issue #4: como no Mac, o Finder fica no Alt+Tab mesmo sem janela
         flag("Mostrar o Finder no Alt+Tab mesmo sem janelas", "seletor_finder", "1", ""),
         uri("Navegador padrão", "ms-settings:defaultapps", 0, 0),
@@ -360,6 +361,39 @@ pub fn mesa_dock() -> Page {
 
 // ================= Telas
 static ALL_RES: Global<bool> = Global::new(false);
+/// PR #457: a tela escolhida (sys::Display::device); vazio = a principal
+static TELA: Global<String> = Global::new(String::new());
+/// as telas do cabeçalho lado a lado, na ordem da mesa (da esquerda para a direita), como no macOS: cada uma com a
+/// proporção dela, todas da mesma altura, encolhendo juntas se não couberem. Devolve os retângulos na ordem de ds
+fn telas_caixas(ds: &[sys::Display], rr: RectF) -> Vec<RectF> {
+    const GAP: f32 = 28.0;
+    const MAXW: f32 = 220.0;
+    let mut h = 78.0f32;
+    let mut w: Vec<f32> = ds
+        .iter()
+        .map(|d| {
+            let (dw, dh) = ((d.rc.right - d.rc.left) as f32, (d.rc.bottom - d.rc.top) as f32);
+            MAXW.min(h * if dh > 0.0 { dw / dh } else { 1.6 })
+        })
+        .collect();
+    let mut total = GAP * (ds.len() as f32 - 1.0) + w.iter().sum::<f32>();
+    let avail = (rr.right - rr.left) - 40.0;
+    if total > avail && total > 0.0 {
+        let k = avail / total;
+        h *= k;
+        w.iter_mut().for_each(|x| *x *= k);
+        total = GAP * (ds.len() as f32 - 1.0) + w.iter().sum::<f32>();
+    }
+    let mut ord: Vec<usize> = (0..ds.len()).collect();
+    ord.sort_by_key(|&i| ds[i].rc.left); // estável
+    let mut r = vec![rf(0.0, 0.0, 0.0, 0.0); ds.len()];
+    let (mut x, top) = ((rr.left + rr.right) / 2.0 - total / 2.0, rr.top + 14.0 + (78.0 - h));
+    for i in ord {
+        r[i] = rf(x, top, x + w[i], top + h);
+        x += w[i] + GAP;
+    }
+    r
+}
 pub unsafe fn draw_cover(c: &Ctx, b: &ID2D1Bitmap, area: RectF, rad: f32) {
     let s2 = b.GetSize();
     let k = ((area.right - area.left) / s2.width).max((area.bottom - area.top) / s2.height);
@@ -380,49 +414,68 @@ pub unsafe fn draw_cover(c: &Ctx, b: &ID2D1Bitmap, area: RectF, rad: f32) {
 }
 pub fn telas() -> Page {
     let mut p = Page::default();
-    let mut name = "Tela".to_string();
-    unsafe {
-        let mut dd = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-        let mut k = 0;
-        while EnumDisplayDevicesW(PCWSTR::null(), k, &mut dd, 0).as_bool() {
-            k += 1;
-            if dd.StateFlags & DISPLAY_DEVICE_PRIMARY_DEVICE != 0 {
-                let mut mon = DISPLAY_DEVICEW { cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32, ..Default::default() };
-                if EnumDisplayDevicesW(PCWSTR(dd.DeviceName.as_ptr()), 0, &mut mon, 0).as_bool() && mon.DeviceString[0] != 0 {
-                    name = from_w(&mon.DeviceString);
-                }
-                break;
-            }
+    // PR #457: antes só a tela principal aparecia (EnumDisplayDevices + PRIMARY_DEVICE) e resolução e taxa eram sempre as dela
+    let mut ds = sys::displays();
+    let sel = ds.iter().rposition(|d| d.device == *TELA.get()).unwrap_or(0);
+    if ds.is_empty() {
+        ds.push(sys::Display { device: String::new(), name: String::new(), rc: RECT { left: 0, top: 0, right: 1920, bottom: 1080 }, primary: true });
+    }
+    *TELA.get() = ds[sel].device.clone();
+    let dev = ds[sel].device.clone(); // copiado para os fechamentos
+    let devp = Some(dev.as_str());
+    let sel_primary = ds[sel].primary;
+    for d in ds.iter_mut() {
+        if d.name.is_empty() {
+            d.name = "Tela".into(); // text() traduz
         }
     }
-    let mode = sys::current_resolution();
+    let mode = sys::current_resolution(devp);
     let wall = sys::wallpaper();
-    // monitor com a imagem de fundo na tela e o pé, como no macOS 26; nome embaixo
-    let head = custom(150.0, move |c, rr| unsafe {
-        let cx = (rr.left + rr.right) / 2.0;
-        let ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 1.6 };
-        let h = 78.0;
-        let w_ = 220f32.min(h * ar);
-        let scr = rf(cx - w_ / 2.0, rr.top + 14.0, cx + w_ / 2.0, rr.top + 14.0 + h);
-        fill_rr(c, scr, 5.0, col(0.08, 0.08, 0.09, 1.0));
-        let inn = inflate(scr, -3.0);
-        if let Some(b) = bitmap_from_file(&wall, 480) {
-            draw_cover(c, &b, inn, 0.0);
-        } else {
-            c.br.SetColor(&c.accent);
-            c.rt.FillRectangle(&inn, &c.br);
+    // monitor com a imagem de fundo na tela e o pé, como no macOS 26; nome embaixo; com mais de uma tela, a escolhida
+    // tem o contorno na cor de destaque e um clique escolhe outra
+    let many = ds.len() > 1;
+    let ds2 = ds.clone();
+    let mut head = custom(150.0, move |c, rr| unsafe {
+        let boxes = telas_caixas(&ds, rr);
+        for (i, d) in ds.iter().enumerate() {
+            let scr = boxes[i];
+            let cx = (scr.left + scr.right) / 2.0;
+            fill_rr(c, scr, 5.0, col(0.08, 0.08, 0.09, 1.0));
+            let inn = inflate(scr, -3.0);
+            if let Some(b) = bitmap_from_file(&wall, 480) {
+                draw_cover(c, &b, inn, 0.0);
+            } else {
+                c.br.SetColor(&c.accent);
+                c.rt.FillRectangle(&inn, &c.br);
+            }
+            if many && i == sel {
+                stroke_rr(c, inflate(scr, 3.0), 7.0, c.accent, 2.5);
+            }
+            fill_rr(c, rf(cx - 22.0, scr.bottom, cx + 22.0, scr.bottom + 6.0), 1.5, col(0.55, 0.55, 0.57, 1.0)); // pé
+            let nr = if many { rf(scr.left - 12.0, scr.bottom + 14.0, scr.right + 12.0, scr.bottom + 34.0) } else { rf(rr.left, scr.bottom + 14.0, rr.right, scr.bottom + 34.0) };
+            text(c, &d.name, nr, &c.center, if !many || i == sel { c.text } else { c.text2 });
         }
-        fill_rr(c, rf(cx - 22.0, scr.bottom, cx + 22.0, scr.bottom + 6.0), 1.5, col(0.55, 0.55, 0.57, 1.0)); // pé
-        text(c, &name, rf(rr.left, scr.bottom + 14.0, rr.right, scr.bottom + 34.0), &c.center, c.text);
         c.br.SetColor(&if c.dark { col(1.0, 1.0, 1.0, 0.1) } else { col(0.0, 0.0, 0.0, 0.08) });
         c.rt.FillRectangle(&rf(rr.left - 20.0, rr.bottom - 1.0, rr.right + 20.0, rr.bottom), &c.br);
     });
+    if many {
+        head = on_click_at(head, move |pt, rr| {
+            let boxes = telas_caixas(&ds2, rr);
+            // a tela ou o nome embaixo dela
+            if let Some(i) = boxes.iter().position(|b| pt.x >= b.left - 12.0 && pt.x <= b.right + 12.0 && pt.y >= b.top - 4.0 && pt.y <= b.bottom + 34.0) {
+                if *TELA.get() != ds2[i].device {
+                    *TELA.get() = ds2[i].device.clone();
+                    rebuild();
+                }
+            }
+        });
+    }
     p.groups.push(plain(head));
     // resoluções numa lista dentro da caixa (a atual destacada); "Mostrar todas" abre as de outras proporções
     let all = *ALL_RES.get();
     let cur_ar = if mode.h > 0 { mode.w as f32 / mode.h as f32 } else { 0.0 };
     let mut shown: Vec<sys::Mode> = Vec::new();
-    for m in sys::resolutions() {
+    for m in sys::resolutions(devp) {
         if shown.contains(&m) {
             continue;
         }
@@ -441,6 +494,7 @@ pub fn telas() -> Page {
     let mut rg = g0(vec![]);
     if !shown.is_empty() {
         let (s1, s2) = (shown.clone(), shown.clone());
+        let dev = dev.clone();
         let list = custom(8.0 + shown.len() as f32 * 34.0, move |c, rr| unsafe {
             for (k, m) in s1.iter().enumerate() {
                 let r = rf(rr.left + 8.0, rr.top + 4.0 + k as f32 * 34.0, rr.right - 8.0, rr.top + 4.0 + (k + 1) as f32 * 34.0);
@@ -457,7 +511,7 @@ pub fn telas() -> Page {
         rg.rows.push(on_click_at(list, move |p, rr| {
             let k = ((p.y - rr.top - 4.0) / 34.0) as i32;
             if k >= 0 && (k as usize) < s2.len() {
-                sys::set_resolution(s2[k as usize]);
+                sys::set_resolution(s2[k as usize], Some(&dev));
                 rebuild();
             }
         }));
@@ -467,7 +521,8 @@ pub fn telas() -> Page {
         rebuild();
     }, ""));
     p.groups.push(rg);
-    if sys::brightness() >= 0.0 {
+    // o brilho (DDC/CI) só fala com a tela principal
+    if sel_primary && sys::brightness() >= 0.0 {
         // brilho_mac (pedido do Discord, desligado por padrão): o aviso de brilho do Mac nas teclas de brilho, como o de
         // volume; com a Ilha mostrando o volume, o brilho continua indo para ela
         p.groups.push(g0(vec![
@@ -475,17 +530,17 @@ pub fn telas() -> Page {
             toggle("Mostrar o aviso de brilho do Mac", || setting("brilho_mac", "0") == "1", |on| set_setting("brilho_mac", if on { "1" } else { "0" }), "Aparece ao mudar o brilho pelas teclas, como o aviso de volume. Com a Ilha Dinâmica mostrando o volume, o brilho aparece nela."),
         ]));
     }
-    let rates = sys::refresh_rates();
+    let rates = sys::refresh_rates(devp);
     if rates.len() > 1 {
-        let cr = sys::refresh_rate();
+        let cr = sys::refresh_rate(devp);
         let ci = rates.iter().position(|r| *r == cr).unwrap_or(0) as i32;
         let ol: Vec<String> = rates.iter().map(|r| format!("{r} Hertz")).collect();
         p.groups.push(g0(vec![popup_v("Taxa de atualização", ol, move || ci, move |k| {
-            sys::set_refresh_rate(rates[k as usize]);
+            sys::set_refresh_rate(rates[k as usize], Some(&dev));
         })]));
     }
-    // escala, rotação, HDR e Night Shift (antes só no Configurações do Windows): w_tela.rs
-    p.groups.extend(crate::w_tela::linhas());
+    // escala, rotação, HDR e Night Shift (antes só no Configurações do Windows): w_tela.rs, da tela escolhida no cabeçalho
+    p.groups.extend(crate::w_tela::linhas_da_tela(&TELA.get().clone()));
     p
 }
 
@@ -742,30 +797,29 @@ pub fn fundo() -> Page {
         *SECS.get() = Some((build_secs(), now));
     }
     let secs = SECS.get().as_ref().unwrap().0.clone();
-    const TW: f32 = 104.0;
-    const TH: f32 = 64.0;
-    const LABEL: f32 = 20.0;
-    const GAP: f32 = 12.0;
-    const HEAD: f32 = 30.0;
+    use crate::wallpaper_grid::{Grid, GAP, HEAD, LABEL};
     for s in secs {
         let per_row = 4usize;
         let open = OPEN_SECS.get().contains(&s.title);
         let count = if open { s.items.len() } else { s.items.len().min(per_row) };
         let (items, title, cur2) = (s.items.clone(), s.title.clone(), cur.clone());
-        let grid = custom(HEAD + count.div_ceil(per_row) as f32 * (TH + LABEL + GAP) + 10.0, move |c, rr| unsafe {
+        let mut grid = custom(0.0, move |c, rr| unsafe {
             text(c, &title, rf(rr.left + 2.0, rr.top, rr.right - 160.0, rr.top + 24.0), &c.bold, c.text);
             if items.len() > 4 {
                 let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_TRAILING);
                 text(c, &if open { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) }, rf(rr.right - 200.0, rr.top, rr.right, rr.top + 24.0), &c.body, c.text2);
                 let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
             }
+            let (_, sh) = crate::client_dip();
             let top = rr.top + HEAD;
-            let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
-            let tw = (rr.right - rr.left - (per - 1) as f32 * GAP) / per as f32;
-            let th = tw * TH / TW;
+            let layout = Grid::new(rr.right - rr.left);
+            let (per, tw, th) = (layout.columns, layout.width, layout.height);
             for (i, it) in items.iter().take(count).enumerate() {
                 let x = rr.left + (i % per) as f32 * (tw + GAP);
                 let y = top + (i / per) as f32 * (th + LABEL + GAP);
+                if y + th + LABEL < -20.0 || y > sh + 20.0 {
+                    continue;
+                }
                 let t = rf(x, y, x + tw, y + th);
                 fill_rr(c, t, 6.0, if c.dark { col(1.0, 1.0, 1.0, 0.06) } else { col(0.0, 0.0, 0.0, 0.05) });
                 if it.path == "*adicionar*" {
@@ -788,6 +842,7 @@ pub fn fundo() -> Page {
                 text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
             }
         });
+        grid.height_for_width = Some(Rc::new(move |width| Grid::new(width).total_height(count)));
         let (items, title) = (s.items.clone(), s.title.clone());
         let grid = on_click_at(grid, move |p, rr| {
             if p.y < rr.top + HEAD {
@@ -800,19 +855,8 @@ pub fn fundo() -> Page {
                 }
                 return;
             }
-            let top = rr.top + HEAD;
-            let per = (((rr.right - rr.left + GAP) / (TW + GAP)) as usize).max(1);
-            let tw = (rr.right - rr.left - (per - 1) as f32 * GAP) / per as f32;
-            let th = tw * TH / TW;
-            let colx = ((p.x - rr.left) / (tw + GAP)).floor() as i32;
-            let row = ((p.y - top) / (th + LABEL + GAP)).floor() as i32;
-            if colx < 0 || colx as usize >= per || row < 0 {
-                return;
-            }
-            let i = row as usize * per + colx as usize;
-            if i >= count {
-                return;
-            }
+            let layout = Grid::new(rr.right - rr.left);
+            let Some(i) = layout.item_at(p.x - rr.left, p.y - rr.top, count) else { return };
             if items[i].path == "*adicionar*" {
                 add_photo();
                 return;
@@ -1038,6 +1082,7 @@ pub fn teclado() -> Page {
     p.groups.push(g(vec![
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
         flag("Alt+Tab: seletor de apps do Mac", "seletor_mac", "1", ""),
+        flag("Alt+Tab: seletor do Mac também em jogos", "seletor_jogo", "1", "Desligado, com um jogo na frente o Alt+Tab usa o seletor do Windows."),
         // GitLab #12: Alt+` passa pelas janelas do app da frente, como o Cmd+` do Mac
         flag("Alt+`: alternar entre as janelas do app", "alternar_janelas_app", "1", "Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora."),
         popup("Win+H", &["Ocultar o app", "Digitação por voz do Windows"], || (setting("atalho_win_h", "ocultar") == "voz") as i32, |i| set_setting("atalho_win_h", if i == 1 { "voz" } else { "ocultar" })),
@@ -1306,9 +1351,18 @@ pub fn experimental() -> Page {
     );
     p.groups.push(g(vec![shell_win, sem_win], "Sistema", ""));
     // neve: flocos na barra de menus e um monte na borda do Dock que o ponteiro empurra; para com jogo ou tela cheia
-    let mut neve = flag1("Neve na barra de menus e no Dock", "neve", "0");
-    neve.detail = "Flocos caem pela barra de menus e um monte de neve fica na borda do Dock: passe o ponteiro para empurrá-lo. Para sozinho com um jogo ou um app em tela cheia.".into();
-    p.groups.push(g(vec![neve], "Efeitos", ""));
+    let neve = popup("Efeito de neve", &["Desligada", "Na barra de menus e no Dock", "Só na barra de menus", "Só no Dock"], || match setting("neve", "0").as_str() {
+        "1" => 1,
+        "barra" => 2,
+        "dock" => 3,
+        _ => 0,
+    }, |i| set_setting("neve", match i {
+        1 => "1",
+        2 => "barra",
+        3 => "dock",
+        _ => "0",
+    }));
+    p.groups.push(g(vec![neve], "Efeitos", "Flocos caem pela barra de menus e um monte de neve fica na borda do Dock: passe o ponteiro para empurrá-lo. Para sozinho com um jogo ou um app em tela cheia."));
     // build-63: a tela de bloqueio e de login do Mac (AuthUX), EXPERIMENTAL e desligada por padrão. Só aparece com a pasta
     // tools\authux do pacote; ligar roda o instalar.ps1 dela como administrador (com as proteções do AuthUX), desligar o
     // desinstalar.ps1, que devolve a tela do Windows

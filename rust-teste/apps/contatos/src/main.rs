@@ -801,7 +801,7 @@ fn main() {
     t.init_small = f(14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, C, false, None);
     t.search = f(15.0, DWRITE_FONT_WEIGHT_NORMAL, L, false, None);
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("ContatosJanela", &tr("Contatos"), proc_, if aq { 848 } else { 860 }, if aq { 640 } else { 600 }) else { std::process::exit(1) };
     show(h, SW_SHOWNORMAL);
     std::process::exit(run());

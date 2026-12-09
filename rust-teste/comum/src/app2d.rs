@@ -57,6 +57,8 @@ pub struct Estado {
     field_brush: HBRUSH,
     tint: Option<Option<(f32, f32, f32)>>,
     icon_family: Option<String>,
+    ao_tema: Option<fn()>,
+    bar_sempre: bool,
 }
 
 static S: Global<Estado> = Global::new(Estado {
@@ -80,6 +82,8 @@ static S: Global<Estado> = Global::new(Estado {
     field_brush: HBRUSH(std::ptr::null_mut()),
     tint: None,
     icon_family: None,
+    ao_tema: None,
+    bar_sempre: false,
 });
 
 #[inline]
@@ -132,6 +136,11 @@ pub fn init() -> bool {
         s().dw = DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED).ok();
         if s().d2d.is_none() || s().dw.is_none() {
             return false;
+        }
+        // teste: --estilo=sequoia|tahoe|golden|leopard fixa o tema do WacOS sem mexer no ajustes.txt (com --foto)
+        if let Some(e) = arg_valor("--estilo") {
+            let (liquid, aqua) = (e == "tahoe" || e == "golden", e == "golden");
+            crate::semaforo::forcar(crate::semaforo::Estado { liquid, aqua, leopard: e == "leopard", ..Default::default() });
         }
         update_family();
         true
@@ -273,6 +282,18 @@ pub fn line(a: Ponto, b: Ponto, c: Cor, larg: f32) {
         rt().DrawLine(a, b, br(), larg, None);
     }
 }
+pub fn polyline(pts: &[Ponto], c: Cor, larg: f32, closed: bool) {
+    unsafe {
+        br().SetColor(&c);
+        crate::draw_polyline(rt(), br(), pts, larg, closed, None);
+    }
+}
+pub fn strokes(segs: &[(Ponto, Ponto)], c: Cor, larg: f32) {
+    unsafe {
+        br().SetColor(&c);
+        crate::draw_strokes(rt(), br(), segs, larg, None);
+    }
+}
 pub fn stroke_rect(r: RectF, c: Cor, rad: f32, larg: f32) {
     unsafe {
         br().SetColor(&c);
@@ -290,6 +311,13 @@ pub fn bar() -> f32 {
 }
 pub fn set_bar_wanted(v: f32) {
     s().bar_wanted = v;
+}
+/// a barra unificada em todos os temas (o app do macOS já era assim no Sequoia: Clima); senão só no Tahoe e Golden Gate
+pub fn set_bar_sempre() {
+    s().bar_sempre = true;
+}
+fn quer_barra() -> bool {
+    (crate::tema::vidro() || (s().bar_sempre && !semaforo::leopard())) && s().bar_wanted > 0.0
 }
 pub fn bar_button(r: RectF) {
     s().bar_buttons.push(r);
@@ -335,10 +363,17 @@ pub extern "system" fn unified_sub(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usi
     }
 }
 
-/// botão redondo de vidro da barra do macOS 27
+/// botão redondo de vidro da barra do macOS 27 (no Sequoia, só o fundo leve com o ponteiro em cima, como no macOS 15)
 pub fn glass_button(r: RectF, dark: bool, hot: bool) {
     unsafe {
         let rad = (r.bottom - r.top) / 2.0;
+        if !crate::tema::vidro() {
+            if hot {
+                br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.06) });
+                rt().FillRoundedRectangle(&rr(r, 6.0, 6.0), br());
+            }
+            return;
+        }
         for k in (1..=3).rev() {
             let k = k as f32;
             br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.10 } else { 0.035 }));
@@ -357,6 +392,12 @@ pub fn glass_button(r: RectF, dark: bool, hot: bool) {
 }
 pub fn glass_field(r: RectF, dark: bool) {
     unsafe {
+        if !crate::tema::vidro() {
+            // Sequoia: o campo de busca chapado de cantos de 6 pt, sem sombra
+            br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.05) });
+            rt().FillRoundedRectangle(&rr(r, 6.0, 6.0), br());
+            return;
+        }
         let rad = (r.bottom - r.top) / 2.0;
         br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.12 } else { 0.03 }));
         rt().FillRoundedRectangle(&rr(rf(r.left, r.top + 1.0, r.right, r.bottom + 1.5), rad, rad), br());
@@ -395,11 +436,7 @@ pub fn icon_sidebar(c: Ponto, cor: Cor) {
     }
 }
 pub fn icon_plus(c: Ponto, cor: Cor, s_: f32) {
-    unsafe {
-        br().SetColor(&cor);
-        rt().DrawLine(pt(c.x - s_, c.y), pt(c.x + s_, c.y), br(), 1.6, None);
-        rt().DrawLine(pt(c.x, c.y - s_), pt(c.x, c.y + s_), br(), 1.6, None);
-    }
+    strokes(&[(pt(c.x - s_, c.y), pt(c.x + s_, c.y)), (pt(c.x, c.y - s_), pt(c.x, c.y + s_))], cor, 1.6);
 }
 pub fn icon_search(c: Ponto, cor: Cor, s_: f32) {
     unsafe {
@@ -727,14 +764,12 @@ pub fn read_lines(path: &std::path::Path) -> Vec<String> {
     }
 }
 pub fn write_lines(path: &std::path::Path, lines: &[String]) -> bool {
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
     let mut s_ = String::from('\u{feff}');
     for l in lines {
         s_.push_str(l);
         s_.push('\n');
     }
-    std::fs::write(&tmp, s_).is_ok() && std::fs::rename(&tmp, path).is_ok()
+    crate::ajustes::gravar_texto_atomico_sem_trava(path, s_.as_bytes()).is_ok()
 }
 pub fn esc(s_: &str) -> String {
     let mut o = String::with_capacity(s_.len());
@@ -970,7 +1005,7 @@ pub fn create_main(cls: &str, titulo: &str, proc_: Proc, w_: i32, h: i32) -> Opt
         s().wnd = hw;
         let d = BOOL::from(dark());
         let _ = DwmSetWindowAttribute(hw, DWMWINDOWATTRIBUTE(20), &d as *const _ as *const c_void, 4);
-        if mac && semaforo::aqua() && s().bar_wanted > 0.0 {
+        if mac && quer_barra() {
             s().bar = s().bar_wanted;
             let p = wz("WacOSBarraUnificada");
             let _ = SetPropW(hw, pc(&p), HANDLE(s().bar.round() as isize as *mut c_void));
@@ -978,7 +1013,7 @@ pub fn create_main(cls: &str, titulo: &str, proc_: Proc, w_: i32, h: i32) -> Opt
             let _ = SetWindowPos(hw, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         }
         // --foto: a janela fica escondida e sem a DLL; com o Golden Gate, a barra unificada vale igual (como a foto do C++)
-        if modo_foto() && semaforo::aqua() && s().bar_wanted > 0.0 {
+        if modo_foto() && quer_barra() {
             s().bar = s().bar_wanted;
         }
         // no modo foto o tamanho é o de fábrica (não lê nem grava janela-*.txt)
@@ -1093,11 +1128,31 @@ pub fn run() -> i32 {
         }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            // tema trocado nos Ajustes (comum::tema::avisar): fonte e cores do tema novo sem reabrir o app
+            if crate::tema::mudou(m.message) {
+                trocou_tema();
+                continue;
+            }
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
     }
     0
+}
+/// o app quer refazer algo quando o tema muda (fontes guardadas, medidas): chamado antes de redesenhar
+pub fn ao_trocar_tema(f: fn()) {
+    s().ao_tema = Some(f);
+}
+fn trocou_tema() {
+    update_family();
+    if let Some(f) = s().ao_tema {
+        f();
+    }
+    if !wnd().0.is_null() {
+        unsafe {
+            let _ = InvalidateRect(wnd(), None, FALSE);
+        }
+    }
 }
 
 /// Carrega um PNG como bitmap do Direct2D no rt atual

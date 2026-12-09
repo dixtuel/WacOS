@@ -145,13 +145,16 @@ impl IGraphicsEffectD2D1Interop_Impl for Fx_Impl {
         Ok(1)
     }
 }
-fn blur_fx(src: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+fn blur_fx_sigma(src: IGraphicsEffectSource, sigma: f32) -> Result<IGraphicsEffect> {
     let props = vec![
-        (D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, PropertyValue::CreateSingle(FROST)?),
+        (D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, PropertyValue::CreateSingle(sigma)?),
         (D2D1_GAUSSIANBLUR_PROP_OPTIMIZATION.0 as u32, PropertyValue::CreateUInt32(D2D1_GAUSSIANBLUR_OPTIMIZATION_BALANCED.0 as u32)?),
         (D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, PropertyValue::CreateUInt32(D2D1_BORDER_MODE_HARD.0 as u32)?),
     ];
     Ok(Fx { name: std::cell::RefCell::new(HSTRING::from("fosco")), id: CLSID_D2D1GaussianBlur, src, props }.into())
+}
+fn blur_fx(src: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
+    blur_fx_sigma(src, FROST)
 }
 fn sat_fx(src: IGraphicsEffectSource) -> Result<IGraphicsEffect> {
     let props = vec![(D2D1_SATURATION_PROP_SATURATION.0 as u32, PropertyValue::CreateSingle(VIBRANCE)?)];
@@ -984,6 +987,22 @@ pub fn compositor() -> Option<Compositor> {
 /// um pincel novo com o fosco do Shell (desfoque + vibrância sobre o que está atrás)
 pub fn frost() -> Option<CompositionBrush> {
     make_frost().ok()
+}
+/// desfoque gaussiano suave sobre o fundo (véu da Central de Controle e da Central de Notificações)
+pub fn soft_blur(sigma: f32) -> Option<CompositionBrush> {
+    if current().reduce || SEM_TRANSP.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    let comp = compositor()?;
+    let r = (|| -> Result<CompositionBrush> {
+        let src: IGraphicsEffectSource = CompositionEffectSourceParameter::Create(&HSTRING::from("fundo"))?.cast()?;
+        let fx = blur_fx_sigma(src, sigma.max(1.0))?;
+        let fac = comp.CreateEffectFactory(&fx)?;
+        let b = fac.CreateBrush()?;
+        b.SetSourceParameter(&HSTRING::from("fundo"), &comp.CreateHostBackdropBrush()?)?;
+        b.cast()
+    })();
+    r.or_else(|_| comp.CreateHostBackdropBrush()?.cast()).ok()
 }
 
 include!("backdrop_rg.rs");

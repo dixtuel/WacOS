@@ -15,6 +15,7 @@ mod modelo;
 mod paginas;
 mod paginas2;
 mod paginas3;
+mod wallpaper_grid;
 mod mouse;
 mod sistema;
 mod storage;
@@ -78,40 +79,123 @@ const WM_APP_REBUILD: u32 = WM_APP + 1;
 const WM_APP_BITMAP: u32 = WM_APP + 2;
 const WM_APP_NA_INTERFACE: u32 = WM_APP + 3;
 const T_REFRESH: usize = 1;
-const T_ANIM: usize = 2;
-/// issue #369: rolagem no ritmo da tela, como no C++ (LigaRelogio). O SetTimer de 15 ms chega a ~64 Hz, fora do
-/// compasso da tela (60, 120, 144 Hz), e a rolagem do lado direito dava trancos. Uma thread espera cada quadro do
-/// compositor (DwmFlush) e pede um passo; ela para quando a rolagem chega ao destino.
-const WM_QUADRO: u32 = WM_APP + 77;
-static RELOGIO: AtomicBool = AtomicBool::new(false);
-static QUADRO_PENDENTE: AtomicBool = AtomicBool::new(false);
-// o último passo da animação de rolagem (T_ANIM), para medir o tempo real entre quadros
-thread_local!(static ANIM_ULT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) });
-fn liga_relogio(h: HWND) {
-    if RELOGIO.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let hv = h.0 as isize;
-    std::thread::spawn(move || {
-        let h = HWND(hv as *mut c_void);
-        while RELOGIO.load(Ordering::SeqCst) {
-            unsafe {
-                let _ = DwmFlush();
-                if !RELOGIO.load(Ordering::SeqCst) || !IsWindow(h).as_bool() {
-                    break;
-                }
-                if !QUADRO_PENDENTE.swap(true, Ordering::SeqCst) {
-                    let _ = PostMessageW(h, WM_QUADRO, WPARAM(0), LPARAM(0));
-                }
-            }
-        }
-        RELOGIO.store(false, Ordering::SeqCst);
-    });
-}
 const T_CARET: usize = 3;
 const T_FRENTE: usize = 4;
 const T_BARRA: usize = 5;
 const T_SLIDE: usize = 0x534C;
+
+/// Mola criticamente amortecida para rolagem suave (conteúdo e barra lateral), independente da taxa de atualização
+/// da tela e sem salto inicial ou overshoot. Preserva a velocidade entre toques consecutivos ou inversões de direção.
+#[derive(Clone, Copy, Default)]
+struct ScrollSpring {
+    pos: f32,
+    vel: f32,
+    target: f32,
+    last_t: Option<std::time::Instant>,
+}
+impl ScrollSpring {
+    fn snap(&mut self, y: f32) {
+        let y = if y.is_finite() { y } else { 0.0 };
+        self.pos = y;
+        self.target = y;
+        self.vel = 0.0;
+        self.last_t = None;
+    }
+    fn clamp_to(&mut self, max: f32) {
+        let max = max.max(0.0);
+        self.target = self.target.clamp(0.0, max);
+        self.pos = self.pos.clamp(0.0, max);
+        if self.pos == self.target {
+            self.vel = 0.0;
+            self.last_t = None;
+        }
+    }
+    fn is_animating(&self) -> bool {
+        self.pos != self.target || self.vel != 0.0
+    }
+    fn set_target(&mut self, target: f32, max: f32, scale: f32, animate: bool) {
+        let max = max.max(0.0);
+        let mut t = target.clamp(0.0, max);
+        if animate {
+            let s = scale.max(1.0);
+            let snapped = (t * s).round() / s;
+            if snapped >= 0.0 && snapped <= max {
+                t = snapped;
+            }
+        }
+        if !animate || setting("reduzir_movimento", "0") == "1" {
+            self.snap(t);
+            return;
+        }
+        self.target = t;
+        if self.pos == self.target && self.vel == 0.0 {
+            self.last_t = None;
+        } else if self.last_t.is_none() {
+            self.last_t = Some(std::time::Instant::now());
+        }
+    }
+    fn scroll_direct(&mut self, delta: f32, max: f32) {
+        let max = max.max(0.0);
+        let p = (self.pos + delta).clamp(0.0, max);
+        self.snap(p);
+    }
+    fn step(&mut self, now: std::time::Instant, max: f32, scale: f32) -> bool {
+        let max = max.max(0.0);
+        self.target = self.target.clamp(0.0, max);
+        if !self.pos.is_finite() || !self.vel.is_finite() || !self.target.is_finite() {
+            self.snap(self.target.clamp(0.0, max));
+            return false;
+        }
+        if setting("reduzir_movimento", "0") == "1" {
+            self.snap(self.target);
+            return false;
+        }
+        if self.pos == self.target && self.vel == 0.0 {
+            self.last_t = None;
+            return false;
+        }
+        let dt = match self.last_t {
+            Some(prev) => now.duration_since(prev).as_secs_f32().clamp(0.0, 0.05),
+            None => 0.0,
+        };
+        self.last_t = Some(now);
+        self.step_dt(dt, max, scale)
+    }
+    fn step_dt(&mut self, dt: f32, max: f32, scale: f32) -> bool {
+        let max = max.max(0.0);
+        self.target = self.target.clamp(0.0, max);
+        if !self.pos.is_finite() || !self.vel.is_finite() || !self.target.is_finite() || !dt.is_finite() || dt < 0.0 {
+            self.snap(self.target.clamp(0.0, max));
+            return false;
+        }
+        const OMEGA: f32 = 26.0;
+        if dt > 0.0 {
+            let dist = self.pos - self.target;
+            let c = self.vel + OMEGA * dist;
+            let decay = (-OMEGA * dt).exp();
+            let next = (dist + c * dt) * decay;
+            self.vel = (c - OMEGA * (dist + c * dt)) * decay;
+            self.pos = self.target + next;
+        }
+        if self.pos <= 0.0 && self.target <= 0.0 {
+            self.snap(0.0);
+            return false;
+        }
+        if self.pos >= max && self.target >= max {
+            self.snap(max);
+            return false;
+        }
+        self.pos = self.pos.clamp(0.0, max);
+        let s = scale.max(1.0);
+        let px_err = (self.pos - self.target).abs() * s;
+        let px_vel = self.vel.abs() * s;
+        if !self.pos.is_finite() || !self.vel.is_finite() || (px_err < 0.05 && px_vel < 0.5) {
+            self.snap(self.target);
+            return false;
+        }
+        true
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 enum H {
@@ -218,11 +302,10 @@ struct App {
     f: Fonts,
     hist: Vec<Entry>,
     hist_at: i32,
-    page: Page,
-    scroll: f32,
-    scroll_target: f32,
+    page: Rc<Page>,
+    scroll_s: ScrollSpring,
     content_h: f32,
-    side_scroll: f32,
+    side_s: ScrollSpring,
     side_h: f32,
     search: TextField,
     search_focus: bool,
@@ -231,14 +314,13 @@ struct App {
     hits: Vec<Hit>,
     drag: (i32, i32, RectF),
     slider_preview: Option<f32>,
-    toggle_anim: HashMap<String, (u32, bool)>,
+    toggle_anim: HashMap<String, (std::time::Instant, bool)>,
     side_visible: Vec<usize>,
     barra_ate: u32,
     barra_hover: bool,
     barra_pega: f32,
     tile_bare: bool,
     foto: Option<(f32, f32)>,
-    last_anim: u32,
 }
 static A: Global<Option<App>> = Global::new(None);
 fn a() -> &'static mut App {
@@ -316,7 +398,19 @@ pub fn set_setting(k: &str, v: &str) {
     }
     load_settings(); // o Shell também grava aqui: parte do arquivo atual
     SETTINGS.get().insert(k.into(), v.into());
-    let _ = ajustes::gravar(std::path::Path::new(SETTINGS_PATH.get().as_str()), SETTINGS.get()); // atômico
+    let caminho = std::path::Path::new(SETTINGS_PATH.get().as_str());
+    match ajustes::atualizar(caminho, |m| {
+        m.insert(k.into(), v.into());
+    }) {
+        Ok(()) => {
+            load_settings();
+        }
+        Err(e) => {
+            // sem caixa de mensagem (a gravação vem de um clique, na thread da interface): só o registro
+            let w = wz(&format!("WacOS Ajustes: não foi possível gravar ajustes.txt ({e})\n"));
+            unsafe { comum::windows::Win32::System::Diagnostics::Debug::OutputDebugStringW(pc(&w)) };
+        }
+    }
     // avisa o Shell; a mudança vai junto (este app pode estar num contêiner que desvia o %APPDATA%)
     if let Some(sh) = paginas2::shell_msg_window() {
         let kv = wz(&format!("{k}={v}"));
@@ -360,7 +454,7 @@ pub fn tahoe_on() -> bool {
 fn leo_theme() -> bool {
     !tahoe_on() && setting("leopard", "0") == "1"
 }
-fn golden() -> bool {
+pub(crate) fn golden() -> bool {
     a().tahoe && setting("golden_gate", "0") == "1"
 }
 fn leo() -> bool {
@@ -440,10 +534,10 @@ pub fn push(title: &str, b: Builder) {
     a().hist.truncate(at + 1);
     a().hist.push(e);
     a().hist_at += 1;
-    a().page = b();
-    a().page.title = title.into();
-    a().scroll = 0.0;
-    a().scroll_target = 0.0;
+    let mut p = b();
+    p.title = title.into();
+    a().page = Rc::new(p);
+    a().scroll_s.snap(0.0);
     invalidate();
 }
 pub fn select_side_id(id: &str) {
@@ -483,25 +577,54 @@ pub fn text_raw(c: &Ctx, s: &str, r: RectF, tf: &IDWriteTextFormat, cor: Cor) {
         c.rt.DrawText(&w(s), tf, &r, &c.br, D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL);
     }
 }
+static TEXT_W_CACHE: Global<Option<HashMap<(usize, usize, String), f32>>> = Global::new(None);
+static TEXT_H_CACHE: Global<Option<HashMap<(usize, usize, u32, String), f32>>> = Global::new(None);
 pub fn text_width(s: &str, tf: &IDWriteTextFormat) -> f32 {
     text_width_literal(&tr(s), tf)
 }
 fn text_width_literal(s: &str, tf: &IDWriteTextFormat) -> f32 {
-    unsafe {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let key = (tf.as_raw() as usize, idioma::current() as usize, s.to_string());
+    let cache = TEXT_W_CACHE.get().get_or_insert_with(HashMap::new);
+    if let Some(&v) = cache.get(&key) {
+        return v;
+    }
+    let v = unsafe {
         let Ok(l) = dw().CreateTextLayout(&w(s), tf, 4000.0, 100.0) else { return 0.0 };
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
         m.widthIncludingTrailingWhitespace
+    };
+    if cache.len() >= 4096 {
+        cache.clear();
     }
+    cache.insert(key, v);
+    v
 }
 fn text_height(s: &str, tf: &IDWriteTextFormat, width: f32) -> f32 {
-    unsafe {
-        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, width.max(10.0), 4000.0) else { return 0.0 };
+    if s.is_empty() {
+        return 0.0;
+    }
+    let w_clamped = width.max(10.0);
+    let key = (tf.as_raw() as usize, idioma::current() as usize, w_clamped.to_bits(), s.to_string());
+    let cache = TEXT_H_CACHE.get().get_or_insert_with(HashMap::new);
+    if let Some(&v) = cache.get(&key) {
+        return v;
+    }
+    let v = unsafe {
+        let Ok(l) = dw().CreateTextLayout(&w(&tr(s)), tf, w_clamped, 4000.0) else { return 0.0 };
         let _ = l.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let mut m = DWRITE_TEXT_METRICS::default();
         let _ = l.GetMetrics(&mut m);
         m.height
+    };
+    if cache.len() >= 4096 {
+        cache.clear();
     }
+    cache.insert(key, v);
+    v
 }
 pub fn fmt_center() -> IDWriteTextFormat {
     a().f.center.clone()
@@ -909,6 +1032,12 @@ fn round_stroke() -> Option<ID2D1StrokeStyle> {
 fn line(c: &Ctx, x1: f32, y1: f32, x2: f32, y2: f32, w_: f32) {
     unsafe { c.rt.DrawLine(pt(x1, y1), pt(x2, y2), &c.br, w_, round_stroke().as_ref()) }
 }
+fn polyline(c: &Ctx, pts: &[Ponto], w_: f32) {
+    unsafe { draw_polyline(&c.rt, &c.br, pts, w_, false, round_stroke().as_ref()) }
+}
+fn strokes(c: &Ctx, segs: &[(Ponto, Ponto)], w_: f32) {
+    unsafe { draw_strokes(&c.rt, &c.br, segs, w_, round_stroke().as_ref()) }
+}
 /// degradê vertical com cantos (rad) — usado pelos controles Aqua
 fn leo_fill(c: &Ctx, r: RectF, rad: f32, st: &[(f32, Cor)]) {
     unsafe {
@@ -958,9 +1087,12 @@ fn invalidate() {
 fn inr(r: &RectF, p: Ponto) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
 }
-/// a rolagem desenhada em pixel inteiro da tela (issue #8: o texto tremia em frações de pixel)
+/// Posição atual da rolagem em DIPs (subpixel durante o movimento para deslizar liso; o destino já cai no pixel)
 fn rolo_px() -> f32 {
-    (a().scroll * a().scale).round() / a().scale
+    a().scroll_s.pos
+}
+fn side_rolo_px() -> f32 {
+    a().side_s.pos
 }
 
 // ================= Navegação
@@ -983,7 +1115,7 @@ fn show_page() {
     };
     let mut p = b();
     p.title = t;
-    a().page = p;
+    a().page = Rc::new(p);
 }
 fn select_side(i: usize) {
     if i >= sidebar_items().len() {
@@ -1007,8 +1139,7 @@ fn select_side(i: usize) {
     a().hist.push(Entry { side: i as i32, stack: Vec::new() });
     a().hist_at += 1;
     show_page();
-    a().scroll = 0.0;
-    a().scroll_target = 0.0;
+    a().scroll_s.snap(0.0);
     let id = sidebar_items()[i].id.clone();
     set_setting("ajustes_pagina", &id);
     invalidate();
@@ -1024,8 +1155,7 @@ fn go(delta: i32) {
     }
     a().hist_at = to;
     show_page();
-    a().scroll = 0.0;
-    a().scroll_target = 0.0;
+    a().scroll_s.snap(0.0);
     invalidate();
 }
 // Issue #292: a busca só olhava o nome do painel e umas palavras-chave; "gênio" não achava a opção do efeito. Agora
@@ -1089,6 +1219,12 @@ fn update_side_visible() {
 
 // ================= Layout do conteúdo
 fn row_height(r: &Row, w_: f32) -> f32 {
+    if let Some(height) = &r.height_for_width {
+        return height(w_);
+    }
+    if r.nota {
+        return (9.0 + text_height(&r.label, &a().f.small, w_ - 20.0) + 11.0).max(38.0);
+    }
     if r.kind == Kind::Custom || r.height > 0.0 {
         return r.height;
     }
@@ -1105,15 +1241,22 @@ fn row_height(r: &Row, w_: f32) -> f32 {
         h += 14.0; // espaço para a marca "Padrão" embaixo do trilho
     }
     if !r.detail.is_empty() {
-        let tw = w_ - 20.0 - if r.icon != 0 { 34.0 } else { 0.0 } - match r.kind {
-            Kind::Toggle => 50.0,
-            // o botão de verdade (o "Abrir no Windows…" é mais largo que os 120 de antes: a explicação estourava a caixa)
-            Kind::Button => (text_width(&r.button, &a().f.center) + 28.0).max(60.0) + 22.0,
-            _ => 0.0,
-        };
-        h = h.max(12.0 + 17.0 + text_height(&r.detail, &a().f.small, tw) + 9.0);
+        let (topo, reserva) = detail_box(r);
+        let tw = w_ - 20.0 - if r.icon != 0 { 32.0 } else { 0.0 } - reserva;
+        h = h.max(topo + text_height(&r.detail, &a().f.small, tw) + 12.0);
     }
     h
+}
+/// a explicação embaixo do rótulo: onde começa (pt do topo da linha) e quanto da direita fica para o controle. A mesma
+/// conta na altura e no desenho: antes a altura media numa largura e o desenho quebrava noutra (mais estreita, a do
+/// valor do menu), e o texto passava do fundo da linha. Com controle baixo (botão, chave) o texto fica ao lado dele;
+/// com menu, valor ou link, usa a largura toda, logo abaixo do controle
+fn detail_box(r: &Row) -> (f32, f32) {
+    match r.kind {
+        Kind::Toggle => (29.0, if a().tahoe { 50.0 } else { 40.0 }),
+        Kind::Button => (29.0, button_rect(&r.button, 0.0, 0.0).right - button_rect(&r.button, 0.0, 0.0).left + 10.0),
+        _ => (35.0, 0.0),
+    }
 }
 fn header_height(g: &Group, w_: f32) -> f32 {
     if g.title.is_empty() && g.subtitle.is_empty() {
@@ -1142,8 +1285,7 @@ fn draw_toggle(c: &Ctx, r: RectF, on: bool, t: f32, enabled: bool) {
             stroke_rr(c, inflate(b, -0.5), 2.5, if on { col(0.12, 0.27, 0.58, if enabled { 0.9 } else { 0.4 }) } else { col(0.0, 0.0, 0.0, if enabled { 0.42 } else { 0.2 }) }, 1.0);
             if on {
                 c.br.SetColor(&col(0.05, 0.08, 0.15, if enabled { 0.95 } else { 0.4 }));
-                line(c, x + 3.2, y + 7.2, x + 6.0, y + 10.5, 2.0);
-                line(c, x + 6.0, y + 10.5, x + 11.5, y + 2.8, 2.0);
+                polyline(c, &[pt(x + 3.2, y + 7.2), pt(x + 6.0, y + 10.5), pt(x + 11.5, y + 2.8)], 2.0);
             }
             return;
         }
@@ -1189,15 +1331,12 @@ fn draw_toggle(c: &Ctx, r: RectF, on: bool, t: f32, enabled: bool) {
 }
 fn draw_up_down(c: &Ctx, cx: f32, cy: f32, cl: Cor) {
     unsafe { c.br.SetColor(&cl) };
-    line(c, cx - 3.0, cy - 1.8, cx, cy - 4.6, 1.25);
-    line(c, cx, cy - 4.6, cx + 3.0, cy - 1.8, 1.25);
-    line(c, cx - 3.0, cy + 1.8, cx, cy + 4.6, 1.25);
-    line(c, cx, cy + 4.6, cx + 3.0, cy + 1.8, 1.25);
+    polyline(c, &[pt(cx - 3.0, cy - 1.8), pt(cx, cy - 4.6), pt(cx + 3.0, cy - 1.8)], 1.25);
+    polyline(c, &[pt(cx - 3.0, cy + 1.8), pt(cx, cy + 4.6), pt(cx + 3.0, cy + 1.8)], 1.25);
 }
 fn draw_chevron_right(c: &Ctx, cx: f32, cy: f32, cl: Cor) {
     unsafe { c.br.SetColor(&cl) };
-    line(c, cx - 2.0, cy - 4.5, cx + 2.5, cy, 1.5);
-    line(c, cx + 2.5, cy, cx - 2.0, cy + 4.5, 1.5);
+    polyline(c, &[pt(cx - 2.0, cy - 4.5), pt(cx + 2.5, cy), pt(cx - 2.0, cy + 4.5)], 1.5);
 }
 fn button_rect(label: &str, right: f32, cy: f32) -> RectF {
     // Tahoe: botão regular de 24 em cápsula (raio = altura / 2)
@@ -1455,7 +1594,7 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
                 let mut t = 1.0;
                 let key = row_key(gi, ri);
                 if let Some(&(t0, _)) = a().toggle_anim.get(&key) {
-                    let ms = GetTickCount().wrapping_sub(t0) as f32;
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
                     if a().tahoe {
                         // mola medida no switch do macOS 26: resposta 0,44 s, amortecimento 0,74
                         let s = ms / 1000.0;
@@ -1582,9 +1721,11 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
         } else {
             text(c, &r.label, rf(x, rr_.top + 10.0, right.max(x + 40.0), rr_.top + 28.0), &body, tx);
             let small = a().f.small.clone();
-            let h = text_height(&r.detail, &small, right - x);
+            let (topo, reserva) = detail_box(r);
+            let dr = rr_.right - 10.0 - reserva;
+            let h = text_height(&r.detail, &small, dr - x);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-            text(c, &r.detail, rf(x, rr_.top + 29.0, right, rr_.top + 29.0 + h + 2.0), &small, tx2);
+            text(c, &r.detail, rf(x, rr_.top + topo, dr, rr_.top + topo + h + 2.0), &small, tx2);
             let _ = small.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         }
     }
@@ -1631,15 +1772,9 @@ fn draw_lights(c: &Ctx) {
         unsafe { c.br.SetColor(&col(0.0, 0.0, 0.0, 0.55)) };
         let s = 2.6;
         match k {
-            0 => {
-                line(c, p.x - s, p.y - s, p.x + s, p.y + s, 1.2);
-                line(c, p.x - s, p.y + s, p.x + s, p.y - s, 1.2);
-            }
+            0 => strokes(c, &[(pt(p.x - s, p.y - s), pt(p.x + s, p.y + s)), (pt(p.x - s, p.y + s), pt(p.x + s, p.y - s))], 1.2),
             1 => line(c, p.x - 3.2, p.y, p.x + 3.2, p.y, 1.3),
-            _ => {
-                line(c, p.x - 3.2, p.y, p.x + 3.2, p.y, 1.3);
-                line(c, p.x, p.y - 3.2, p.x, p.y + 3.2, 1.3);
-            }
+            _ => strokes(c, &[(pt(p.x - 3.2, p.y), pt(p.x + 3.2, p.y)), (pt(p.x, p.y - 3.2), pt(p.x, p.y + 3.2))], 1.3),
         }
     }
 }
@@ -1719,7 +1854,8 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     unsafe {
         c.rt.PushAxisAlignedClip(&rf(0.0, if sdc.is_some() { panel.top } else { m.search_y + SEARCH_H + 6.0 }, m.side_w, hh - if tahoe && !golden() { 9.0 } else { 0.0 }), D2D1_ANTIALIAS_MODE_ALIASED);
     }
-    let mut y = m.account_y - a().side_scroll;
+    let side_scroll = side_rolo_px();
+    let mut y = m.account_y - side_scroll;
     let items = sidebar_items();
     // conta (no topo, como "Iniciar sessão com sua Conta Apple")
     if a().search.is_empty() {
@@ -1745,7 +1881,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
         a().hits.push(hit(H::Account, ar, -1, -1));
         y += ACCOUNT_H + 10.0;
     } else {
-        y = m.search_y + SEARCH_H + 14.0 - a().side_scroll;
+        y = m.search_y + SEARCH_H + 14.0 - side_scroll;
     }
     let cur = if a().hist_at >= 0 { a().hist[a().hist_at as usize].side } else { -1 };
     let mut last_group = -100;
@@ -1791,7 +1927,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
         a().hits.push(hit(H::Side, r, i as i32, -1));
         y += m.side_row;
     }
-    a().side_h = y + a().side_scroll + 12.0 - m.account_y;
+    a().side_h = y + side_scroll + 12.0 - m.account_y;
     unsafe {
         c.rt.PopAxisAlignedClip();
         if let (Some(_), Some(d)) = (&sdc, &main_dc) {
@@ -1953,8 +2089,7 @@ fn leo_row(c: &Ctx, r: &Row, rr_: RectF, x0: f32, col_x: f32, gi: usize, ri: usi
                 stroke_rr(c, inflate(b, -0.5), 2.5, if on { col(0.12, 0.27, 0.58, if r.enabled { 0.9 } else { 0.4 }) } else { col(0.0, 0.0, 0.0, if r.enabled { 0.45 } else { 0.2 }) }, 1.0);
                 if on {
                     c.br.SetColor(&col(0.05, 0.08, 0.15, if r.enabled { 0.95 } else { 0.4 }));
-                    line(c, col_x + 3.2, cy + 0.2, col_x + 6.0, cy + 3.5, 2.0);
-                    line(c, col_x + 6.0, cy + 3.5, col_x + 11.5, cy - 4.2, 2.0);
+                    polyline(c, &[pt(col_x + 3.2, cy + 0.2), pt(col_x + 6.0, cy + 3.5), pt(col_x + 11.5, cy - 4.2)], 2.0);
                 }
                 leo_text(c, &tr(&r.label), rf(col_x + 20.0, cy - 10.0, rr_.right, cy + 10.0), &lf, ink, false);
                 detail(col_x + 20.0);
@@ -2086,7 +2221,7 @@ fn leo_page(c: &Ctx, sw: f32, sh: f32, top: f32) {
     let wd = x1 - x0;
     let col_x = x0 + 170f32.max(wd * 0.38);
     let mut y = top + 18.0 - rolo_px();
-    let page = a().page.clone();
+    let page = Rc::clone(&a().page);
     let (lf_b, lf_s) = (a().f.lf_b.clone(), a().f.lf_s.clone());
     for (gi, g) in page.groups.iter().enumerate() {
         if g.rows.is_empty() && g.title.is_empty() {
@@ -2113,7 +2248,7 @@ fn leo_page(c: &Ctx, sw: f32, sh: f32, top: f32) {
             y += th + 8.0;
         }
         for (ri, r) in g.rows.iter().enumerate() {
-            let rh = leo_row_h(r, x1 - col_x);
+            let rh = r.height_for_width.as_ref().map_or_else(|| leo_row_h(r, x1 - col_x), |height| height(x1 - x0));
             let rr_ = rf(x0, y, x1, y + rh);
             if rr_.bottom > top - 60.0 && rr_.top < sh + 60.0 {
                 leo_row(c, r, rr_, x0, col_x, gi, ri);
@@ -2167,15 +2302,9 @@ fn render_leopard(rt: &ID2D1RenderTarget) {
         unsafe { br.SetColor(&col(0.0, 0.0, 0.0, 0.6)) };
         let s = 2.6;
         match k {
-            0 => {
-                line(&c, p.x - s, p.y - s, p.x + s, p.y + s, 1.2);
-                line(&c, p.x - s, p.y + s, p.x + s, p.y - s, 1.2);
-            }
+            0 => strokes(&c, &[(pt(p.x - s, p.y - s), pt(p.x + s, p.y + s)), (pt(p.x - s, p.y + s), pt(p.x + s, p.y - s))], 1.2),
             1 => line(&c, p.x - 3.2, p.y, p.x + 3.2, p.y, 1.3),
-            _ => {
-                line(&c, p.x - 3.2, p.y, p.x + 3.2, p.y, 1.3);
-                line(&c, p.x, p.y - 3.2, p.x, p.y + 3.2, 1.3);
-            }
+            _ => strokes(&c, &[(pt(p.x - 3.2, p.y), pt(p.x + 3.2, p.y)), (pt(p.x, p.y - 3.2), pt(p.x, p.y + 3.2))], 1.3),
         }
     }
     // ◀ ▶ segmentados (moldura de metal claro)
@@ -2248,18 +2377,21 @@ fn barra_geo(max_s: f32) -> (f32, f32, f32, f32) {
     let top = a().m.tool_h + 4.0;
     let h = client_dip().1 - 6.0 - top;
     let bh = (h * h / (h + max_s)).max(28.0);
-    let by = top + (h - bh) * (a().scroll / max_s).clamp(0.0, 1.0);
+    let by = top + (h - bh) * (a().scroll_s.pos / max_s).clamp(0.0, 1.0);
     (top, h, by, bh)
 }
 /// PR #456 (Enesuygurs): a página encolheu (ex.: "Mostrar todas as resoluções" desligado em Telas). O content_h só é
 /// medido ao desenhar, e a rolagem ficava além do fim, com o pé da janela vazio até rolar de novo: volta e redesenha
 fn prende_rolo() {
+    let ms = side_max_scroll();
+    if a().side_s.pos > ms + 0.5 || a().side_s.target > ms + 0.5 {
+        a().side_s.clamp_to(ms);
+    }
     let m = max_scroll();
-    if a().scroll <= m + 0.5 && a().scroll_target <= m + 0.5 {
+    if a().scroll_s.pos <= m + 0.5 && a().scroll_s.target <= m + 0.5 {
         return;
     }
-    a().scroll = a().scroll.min(m);
-    a().scroll_target = a().scroll_target.min(m);
+    a().scroll_s.clamp_to(m);
     // o content_h é medido no desenho: se ele oscilar entre dois valores, prender e redesenhar a cada quadro piscava a
     // janela (pedido de 02/12, "Ajustes piscando"). Um redesenho de correção a cada 250 ms no máximo
     static ULT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -2318,19 +2450,33 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             let panel = panel_rect(sh);
             if main_dc.is_some() {
                 comum::tahoe::set_panel(hw, panel, panel_r());
-                let f = rt.GetFactory().unwrap();
-                let hole = comum::squircle::squircle(&f, panel, panel_r()); // canto contínuo
-                if let (Ok(all), Some(hole), Ok(rest)) = (f.CreateRectangleGeometry(&rf(0.0, 0.0, sw, sh)), &hole, f.CreatePathGeometry()) {
-                    if let Ok(sk) = rest.Open() {
-                        if all.CombineWithGeometry(hole, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sk).is_ok() && sk.Close().is_ok() {
-                            br.SetColor(&pal.content);
-                            rt.FillGeometry(&rest, &br, None);
+                type TahoeGeoKey = (u32, u32, u32, u32, u32);
+                static TAHOE_GEO: Global<Option<(TahoeGeoKey, Option<ID2D1PathGeometry>, Option<ID2D1PathGeometry>)>> = Global::new(None);
+                let gkey: TahoeGeoKey = (sw.to_bits(), sh.to_bits(), panel.top.to_bits(), panel.bottom.to_bits(), panel.right.to_bits());
+                let cached = TAHOE_GEO.get();
+                if cached.as_ref().map(|c| c.0) != Some(gkey) {
+                    let f = rt.GetFactory().unwrap();
+                    let hole = comum::squircle::squircle(&f, panel, panel_r()); // canto contínuo
+                    let rest = match (f.CreateRectangleGeometry(&rf(0.0, 0.0, sw, sh)), &hole, f.CreatePathGeometry()) {
+                        (Ok(all), Some(hole), Ok(rest)) => {
+                            let ok = rest.Open().is_ok_and(|sk| {
+                                all.CombineWithGeometry(hole, D2D1_COMBINE_MODE_EXCLUDE, None, 0.25, &sk).is_ok() && sk.Close().is_ok()
+                            });
+                            if ok { Some(rest) } else { None }
                         }
-                    }
+                        _ => None,
+                    };
+                    *cached = Some((gkey, hole, rest));
                 }
-                br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.1) } else { col(1.0, 1.0, 1.0, 0.18) });
-                if let Some(hole) = &hole {
-                    rt.FillGeometry(hole, &br, None);
+                if let Some((_, hole, rest)) = cached.as_ref() {
+                    if let Some(rest) = rest {
+                        br.SetColor(&pal.content);
+                        rt.FillGeometry(rest, &br, None);
+                    }
+                    br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.1) } else { col(1.0, 1.0, 1.0, 0.18) });
+                    if let Some(hole) = hole {
+                        rt.FillGeometry(hole, &br, None);
+                    }
                 }
             } else {
                 rt.Clear(Some(&pal.content));
@@ -2369,7 +2515,7 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
         let clip_top = if cdc.is_some() { 0.0 } else { m.tool_h };
         rt_c.PushAxisAlignedClip(&rf(m.side_w + 0.5, clip_top, sw, sh), D2D1_ANTIALIAS_MODE_ALIASED);
         let mut y = (if golden() { 64.5 } else { m.tool_h + 6.0 }) - rolo_px();
-        let page = a().page.clone();
+        let page = Rc::clone(&a().page);
         let (bold_f, small_f) = (a().f.bold.clone(), a().f.small.clone());
         for (gi, g) in page.groups.iter().enumerate() {
             if golden() && !g.title.is_empty() && g.subtitle.is_empty() {
@@ -2441,7 +2587,7 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             br.SetColor(&pal.content);
             rt.FillRectangle(&rf(m.side_w + 0.5, 0.0, sw, m.tool_h), &br);
         }
-        if cdc.is_none() && a().scroll > 1.0 {
+        if cdc.is_none() && a().scroll_s.pos > 1.0 {
             br.SetColor(&if dark { col(0.0, 0.0, 0.0, 0.5) } else { col(0.0, 0.0, 0.0, 0.1) });
             rt.FillRectangle(&rf(m.side_w, m.tool_h - 1.0, sw, m.tool_h), &br);
         }
@@ -2464,8 +2610,7 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
         let chev = |cx: f32, left: bool, on: bool| {
             br.SetColor(&if on { pal.text2 } else { pal.text3 });
             let d = if left { 1.0 } else { -1.0 };
-            line(&c, cx + 2.5 * d, 25.0 - 6.0, cx - 2.5 * d, 25.0, 1.7);
-            line(&c, cx - 2.5 * d, 25.0, cx + 2.5 * d, 25.0 + 6.0, 1.7);
+            polyline(&c, &[pt(cx + 2.5 * d, 25.0 - 6.0), pt(cx - 2.5 * d, 25.0), pt(cx + 2.5 * d, 25.0 + 6.0)], 1.7);
         };
         chev(m.side_w + 28.0, true, can_back);
         chev(m.side_w + 64.0, false, can_fwd);
@@ -2508,11 +2653,6 @@ fn render_pagina(rt: &ID2D1RenderTarget) {
             } else {
                 comum::tahoe::sequoia_rim(rt, &br, sw, sh, win_r, dark);
             }
-        }
-    }
-    if !a().toggle_anim.is_empty() && !a().hwnd.0.is_null() {
-        unsafe {
-            SetTimer(a().hwnd, T_ANIM, 15, None);
         }
     }
 }
@@ -2696,15 +2836,13 @@ fn click(p: Ponto) {
         a().leo_all = true;
         a().search.set_text("", false);
         update_side_visible();
-        a().scroll = 0.0;
-        a().scroll_target = 0.0;
+        a().scroll_s.snap(0.0);
         invalidate();
         return;
     }
     if h.kind == H::Back && leo() && !a().leo_all && a().hist_at <= 0 {
         a().leo_all = true;
-        a().scroll = 0.0;
-        a().scroll_target = 0.0;
+        a().scroll_s.snap(0.0);
         invalidate();
         return;
     }
@@ -2744,7 +2882,7 @@ fn click(p: Ponto) {
             set(nv);
             if !leo() && setting("reduzir_movimento", "0") != "1" {
                 let key = row_key(h.a as usize, h.b as usize);
-                a().toggle_anim.insert(key, (unsafe { GetTickCount() }, nv));
+                a().toggle_anim.insert(key, (std::time::Instant::now(), nv));
             } else {
                 a().toggle_anim.clear();
             }
@@ -2794,19 +2932,66 @@ fn na_barra(p: Ponto) -> bool {
     !a().sheet.open && max_scroll() > 0.0 && p.x >= client_dip().0 - 14.0 && p.y > a().m.tool_h
 }
 fn rola_para(y: f32, suave: bool) {
-    a().scroll_target = y.clamp(0.0, max_scroll());
-    if !suave {
-        a().scroll = a().scroll_target;
-    }
+    a().scroll_s.set_target(y, max_scroll(), a().scale, suave);
     unsafe {
         a().barra_ate = GetTickCount() + 900;
         SetTimer(a().hwnd, T_BARRA, 950, None);
-        if suave {
-            SetTimer(a().hwnd, T_ANIM, 15, None);
-            liga_relogio(a().hwnd);
-        }
     }
     invalidate();
+}
+fn side_rola_para(y: f32, suave: bool) {
+    a().side_s.set_target(y, side_max_scroll(), a().scale, suave);
+    invalidate();
+}
+fn ensure_side_visible(side_idx: usize) {
+    if leo() || !a().search.is_empty() {
+        return;
+    }
+    let items = sidebar_items();
+    let m = a().m;
+    let mut y = m.account_y + ACCOUNT_H + 10.0;
+    let mut last_group = -100;
+    for &i in &a().side_visible {
+        let it = &items[i];
+        if last_group != -100 && it.group != last_group {
+            y += SIDE_GAP;
+        }
+        last_group = it.group;
+        if i == side_idx {
+            let clip = sidebar_clip(m, client_dip().1);
+            let cur = a().side_s.target;
+            let top = y - cur;
+            let bottom = top + m.side_row;
+            if top < clip.top + 4.0 {
+                side_rola_para(cur - (clip.top + 4.0 - top), true);
+            } else if bottom > clip.bottom - 4.0 {
+                side_rola_para(cur + (bottom - (clip.bottom - 4.0)), true);
+            }
+            return;
+        }
+        y += m.side_row;
+    }
+}
+fn step_anims() -> bool {
+    let now = std::time::Instant::now();
+    let sc = a().scale;
+    let mut more = a().scroll_s.step(now, max_scroll(), sc);
+    if more {
+        unsafe {
+            a().barra_ate = GetTickCount() + 900;
+            SetTimer(a().hwnd, T_BARRA, 950, None);
+        }
+    }
+    more |= a().side_s.step(now, side_max_scroll(), sc);
+    let duration = if a().tahoe { 0.45 } else { 0.15 };
+    a().toggle_anim.retain(|_, (start, _)| now.duration_since(*start).as_secs_f32() < duration);
+    more |= !a().toggle_anim.is_empty();
+    more
+}
+fn snap_anims() {
+    a().scroll_s.snap(a().scroll_s.target.clamp(0.0, max_scroll()));
+    a().side_s.snap(a().side_s.target.clamp(0.0, side_max_scroll()));
+    a().toggle_anim.clear();
 }
 fn side_max_scroll() -> f32 {
     (a().side_h - (client_dip().1 - a().m.account_y)).max(0.0)
@@ -3041,18 +3226,6 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
         }
         let s = a().scale;
         let pcli = || pt(get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
-        if m == WM_QUADRO {
-            QUADRO_PENDENTE.store(false, Ordering::SeqCst);
-            if !RELOGIO.load(Ordering::SeqCst) {
-                return LRESULT(0);
-            }
-            wnd_proc(h, WM_TIMER, WPARAM(T_ANIM), LPARAM(0)); // o mesmo passo do temporizador
-            if GetUpdateRect(h, None, false).as_bool() {
-                paint(); // desenha já, neste quadro
-                let _ = ValidateRect(h, None);
-            }
-            return LRESULT(0);
-        }
         match m {
             WM_NCCALCSIZE if w_.0 != 0 => {
                 if IsZoomed(h).as_bool() {
@@ -3089,8 +3262,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if let Some(r) = &a().hrt {
                     let _ = r.Resize(&D2D_SIZE_U { width: loword(l.0 as usize), height: hiword(l.0 as usize) });
                 }
-                a().scroll = a().scroll.min(max_scroll());
-                a().scroll_target = a().scroll;
+                a().scroll_s.clamp_to(max_scroll());
+                a().side_s.clamp_to(side_max_scroll());
                 invalidate();
                 return LRESULT(0);
             }
@@ -3127,8 +3300,17 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 BeginPaint(h, &mut ps);
-                let _ = EndPaint(h, &ps);
+                let more = if IsIconic(h).as_bool() {
+                    snap_anims();
+                    false
+                } else {
+                    step_anims()
+                };
                 paint();
+                let _ = EndPaint(h, &ps);
+                if more {
+                    invalidate();
+                }
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
@@ -3193,7 +3375,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         invalidate();
                     } else {
                         let tela = client_dip().1 - a().m.tool_h - 40.0;
-                        rola_para(a().scroll_target + if p.y < by { -tela } else { tela }, true); // o trilho: uma tela
+                        rola_para(a().scroll_s.target + if p.y < by { -tela } else { tela }, true); // o trilho: uma tela
                     }
                     return LRESULT(0);
                 }
@@ -3223,28 +3405,36 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_MOUSEWHEEL => {
                 let p_ = app2d::screen_to_client(h, l);
-                // a rolagem do Windows (3 linhas por dente, por padrão) a ~40 pt por linha; eram 48 pt por dente, quase nada
+                let raw_delta = app2d::wheel_delta(w_);
+                let delta_i = raw_delta.round() as i32;
+                let notched = delta_i.abs() >= 120 && delta_i % 120 == 0;
                 let linhas = {
                     let mut n = 3u32;
                     let _ = SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, Some(&mut n as *mut u32 as *mut c_void), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-                    if n == 0 || n > 20 { 3.0 } else { n as f32 }
-                };
-                let d = -app2d::wheel_delta(w_) / 120.0 * linhas * 40.0;
-                if (p_.x as f32 / s) < a().m.side_w {
-                    a().side_scroll = (a().side_scroll + d).clamp(0.0, side_max_scroll());
-                } else {
-                    if a().scroll == a().scroll_target {
-                        // parada: o relógio da animação recomeça daqui (o último quadro era de muito antes e o
-                        // primeiro passo pulava quase tudo de uma vez, e a rolagem parecia travar)
-                        ANIM_ULT.with(|u| u.set(None));
+                    if n == u32::MAX {
+                        ((client_dip().1 - a().m.tool_h - 40.0) / 40.0).max(1.0)
+                    } else if n == 0 || n > 20 {
+                        3.0
+                    } else {
+                        n as f32
                     }
-                    a().scroll_target = (a().scroll_target + d).clamp(0.0, max_scroll());
+                };
+                let d = -raw_delta / 120.0 * linhas * 40.0;
+                if (p_.x as f32 / s) < a().m.side_w {
+                    if notched {
+                        side_rola_para(a().side_s.target + d, true);
+                    } else {
+                        a().side_s.scroll_direct(d, side_max_scroll());
+                        invalidate();
+                    }
+                } else if notched {
+                    rola_para(a().scroll_s.target + d, true);
+                } else {
+                    a().scroll_s.scroll_direct(d, max_scroll());
                     a().barra_ate = GetTickCount() + 900;
                     SetTimer(h, T_BARRA, 950, None);
-                    SetTimer(h, T_ANIM, 15, None);
-                    liga_relogio(h);
+                    invalidate();
                 }
-                invalidate();
                 return LRESULT(0);
             }
             WM_TIMER => {
@@ -3268,7 +3458,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         if theme_changed {
                             invalidate();
                         }
-                        if !a().sheet.open && a().drag.0 < 0 && !ctxmenu::is_open() {
+                        let scrolling = a().scroll_s.is_animating() || a().side_s.is_animating();
+                        if !scrolling && !a().sheet.open && a().drag.0 < 0 && !ctxmenu::is_open() {
                             let d = read_dark();
                             let dark_changed = d != a().dark;
                             if dark_changed {
@@ -3284,30 +3475,6 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                                 invalidate();
                             }
                         }
-                    }
-                    T_ANIM => {
-                        // passo pelo tempo real
-                        // relógio fino (o GetTickCount anda de 15,6 em 15,6 ms: com um passo por quadro a 144 Hz, o
-                        // tempo vinha 0 ou 16 e a rolagem andava aos saltos)
-                        let agora = std::time::Instant::now();
-                        let dt = ANIM_ULT.with(|u| u.replace(Some(agora))).map(|t| agora.duration_since(t).as_secs_f64() * 1000.0).unwrap_or(15.0).clamp(1.0, 60.0);
-                        let diff = a().scroll_target - a().scroll;
-                        if diff.abs() < 0.5 {
-                            a().scroll = a().scroll_target;
-                        } else {
-                            a().scroll += diff * (1.0 - 0.55f64.powf(dt / 15.0)) as f32; // issue #176: 45% do que falta a cada 15 ms (era 30%)
-                        }
-                        if a().scroll == a().scroll_target {
-                            RELOGIO.store(false, Ordering::SeqCst); // chegou: a thread do ritmo para
-                        }
-                        // Expire switches even if their rows are offscreen or the window is minimized.
-                        let now = GetTickCount();
-                        let duration = if a().tahoe { 450 } else { 150 };
-                        a().toggle_anim.retain(|_, (start, _)| now.wrapping_sub(*start) < duration);
-                        if a().scroll == a().scroll_target && a().toggle_anim.is_empty() {
-                            let _ = KillTimer(h, T_ANIM);
-                        }
-                        invalidate();
                     }
                     T_CARET => {
                         if !a().search_focus && !a().sheet.open {
@@ -3383,7 +3550,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     } else if v == VK_END {
                         max_scroll()
                     } else {
-                        a().scroll_target + if v == VK_PRIOR || (v == VK_SPACE && shift) { -tela } else { tela }
+                        a().scroll_s.target + if v == VK_PRIOR || (v == VK_SPACE && shift) { -tela } else { tela }
                     };
                     rola_para(y, true);
                     return LRESULT(0);
@@ -3397,7 +3564,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                         Some(p) => p as i32 + if v == VK_DOWN { 1 } else { -1 },
                     };
                     if pos >= 0 && (pos as usize) < vis.len() {
-                        select_side(vis[pos as usize]);
+                        let target_side = vis[pos as usize];
+                        select_side(target_side);
+                        ensure_side_visible(target_side);
                     }
                 }
                 return LRESULT(0);
@@ -3483,6 +3652,12 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
+        // tema trocado nos Ajustes (comum::tema::avisar)
+            _ if comum::tema::mudou(m) => {
+                reload_theme();
+                invalidate();
+                return LRESULT(0);
+            }
             _ => {}
         }
         DefWindowProcW(h, m, w_, l)
@@ -3526,8 +3701,7 @@ fn foto(pasta: &str, so: Option<String>) {
         a().leo_all = false;
         a().hist = vec![Entry { side: *i, stack: Vec::new() }];
         a().hist_at = 0;
-        a().scroll = 0.0;
-        a().scroll_target = 0.0;
+        a().scroll_s.snap(0.0);
         show_page();
         if so.is_some() {
             w_mapa::abre_sub(id);
@@ -3538,15 +3712,14 @@ fn foto(pasta: &str, so: Option<String>) {
             // a página rolada até o fim (o que não coube na primeira foto)
             let ms = max_scroll();
             if ms > 0.0 {
-                a().scroll = ms;
-                a().scroll_target = ms;
+                a().scroll_s.snap(ms);
                 println!("{nome}-fim: {:?}", shot(&format!("{nome}-fim")));
             }
         }
     }
     if so.is_none() && leo() {
         a().leo_all = true;
-        a().scroll = 0.0;
+        a().scroll_s.snap(0.0);
         println!("00-mostrar-todos: {:?}", shot("00-mostrar-todos"));
     }
     if so.as_deref() == Some("armazenamento") {
@@ -3558,8 +3731,7 @@ fn foto(pasta: &str, so: Option<String>) {
             if rolar {
                 let end = max_scroll();
                 if end > 0.0 {
-                    a().scroll = end;
-                    a().scroll_target = end;
+                    a().scroll_s.snap(end);
                     println!("{name}-fim: {:?}", shot(&format!("{name}-fim")));
                 }
             }
@@ -3606,6 +3778,7 @@ fn instala_panico() {
 }
 fn main() {
     instala_panico();
+    comum::tahoe::texto_cinza(true); // a barra Tahoe do Ajustes com o mesmo texto do resto da janela (GitHub #146)
     let args: Vec<String> = std::env::args().collect();
     if let Some(out) = args.iter().find_map(|x| x.strip_prefix("--teste-ajustes=")) {
         unsafe {
@@ -3680,11 +3853,10 @@ fn main() {
         f: fonts,
         hist: Vec::new(),
         hist_at: -1,
-        page: Page::default(),
-        scroll: 0.0,
-        scroll_target: 0.0,
+        page: Rc::new(Page::default()),
+        scroll_s: ScrollSpring::default(),
         content_h: 0.0,
-        side_scroll: 0.0,
+        side_s: ScrollSpring::default(),
         side_h: 0.0,
         search: TextField::default(),
         search_focus: false,
@@ -3700,7 +3872,6 @@ fn main() {
         barra_pega: -1.0,
         tile_bare: false,
         foto: foto_dir.as_ref().map(|_| foto_size),
-        last_anim: 0,
     });
     a().dark = read_dark();
     if let Some(l) = SETTINGS.get().get("idioma").cloned() {
@@ -3782,7 +3953,7 @@ fn main() {
             storage::open();
         }
         app2d::s().wnd = h;
-        ampliacao::janela(h); // abrir e fechar animados (o Shell anima)
+        ampliacao::janela_com_cantos(h);
         a().scale = GetDpiForWindow(h) as f32 / 96.0;
         let mg = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 };
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
@@ -3798,5 +3969,60 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::ScrollSpring;
+
+    #[test]
+    fn spring_is_framerate_independent_and_never_overshoots() {
+        let mut s60 = ScrollSpring::default();
+        s60.target = 120.0;
+        let mut s240 = ScrollSpring::default();
+        s240.target = 120.0;
+
+        for _ in 0..10 {
+            s60.step_dt(1.0 / 60.0, 500.0, 1.0);
+            assert!(s60.pos <= 120.001, "overshoot at 60Hz: {}", s60.pos);
+        }
+        for _ in 0..40 {
+            s240.step_dt(1.0 / 240.0, 500.0, 1.0);
+            assert!(s240.pos <= 120.001, "overshoot at 240Hz: {}", s240.pos);
+        }
+        assert!((s60.pos - s240.pos).abs() < 0.05, "60Hz={} vs 240Hz={}", s60.pos, s240.pos);
+
+        for _ in 0..200 {
+            s240.step_dt(1.0 / 240.0, 500.0, 1.0);
+        }
+        assert!(!s240.is_animating());
+        assert_eq!(s240.pos, 120.0);
+    }
+
+    #[test]
+    fn spring_preserves_velocity_on_reversal_and_clamps() {
+        let mut s = ScrollSpring::default();
+        s.target = 240.0;
+        for _ in 0..5 {
+            s.step_dt(1.0 / 120.0, 500.0, 1.0);
+        }
+        assert!(s.vel > 0.0);
+        let prev = s.pos;
+        s.target = 0.0;
+        s.step_dt(1.0 / 120.0, 500.0, 1.0);
+        assert!(s.pos > 0.0 && s.pos >= prev * 0.5);
+
+        s.scroll_direct(900.0, 300.0);
+        assert_eq!(s.pos, 300.0);
+        assert_eq!(s.vel, 0.0);
+    }
+
+    #[test]
+    fn spring_guards_non_finite_state() {
+        let mut s = ScrollSpring { pos: f32::NAN, vel: 10.0, target: 80.0, last_t: None };
+        assert!(!s.step_dt(0.016, 200.0, 1.0));
+        assert_eq!(s.pos, 80.0);
+        assert_eq!(s.vel, 0.0);
     }
 }

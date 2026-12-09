@@ -42,9 +42,9 @@ pub fn per_folder_on() -> bool {
 fn set_per_folder(on: bool) {
     // o Finder grava direto no ajustes.txt (o mesmo arquivo dos Ajustes do Sistema)
     if let Some(c) = comum::ajustes::caminho_padrao() {
-        let mut m = comum::ajustes::ler(&c).unwrap_or_default();
-        m.insert("finder_vista_por_pasta".into(), if on { "1" } else { "0" }.into());
-        let _ = comum::ajustes::gravar(&c, &m);
+        let _ = comum::ajustes::atualizar(&c, |m| {
+            m.insert("finder_vista_por_pasta".into(), if on { "1" } else { "0" }.into());
+        });
     }
 }
 fn folder_views_file() -> std::path::PathBuf {

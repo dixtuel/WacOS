@@ -1208,6 +1208,9 @@ unsafe fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
     LRESULT(HTCLIENT as isize)
 }
 fn toggle_max(h: HWND) {
+    if ampliacao::alternar_cantos(h, false) {
+        return;
+    }
     unsafe {
         let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MAXIMIZE });
     }
@@ -1497,6 +1500,12 @@ unsafe extern "system" fn wnd_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRE
         }
         WM_TIMER => {
             on_timer(h, w.0);
+            return LRESULT(0);
+        }
+        // tema trocado nos Ajustes (comum::tema::avisar): o mesmo do temporizador que confere o tema, já
+        _ if comum::tema::mudou(m) => {
+            on_timer(h, T_TAHOE);
+            let _ = InvalidateRect(h, None, FALSE);
             return LRESULT(0);
         }
         quicklook::WM_APP_QLTEXT => {
@@ -2925,7 +2934,7 @@ fn main() {
         *SOMBRA.get() = Some(comum::tahoe::Shadow::create(h));
         s().hwnd = h;
         app2d::s().wnd = h;
-        ampliacao::janela(h); // abrir e fechar animados (o Shell anima)
+        ampliacao::janela_com_cantos(h);
         s().scale = GetDpiForWindow(h) as f32 / 96.0;
         let mg = MARGINS { cxLeftWidth: -1, cxRightWidth: -1, cyTopHeight: -1, cyBottomHeight: -1 }; // o "vidro" do DWM ocupa a janela inteira
         let _ = DwmExtendFrameIntoClientArea(h, &mg);

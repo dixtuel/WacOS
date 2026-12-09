@@ -658,11 +658,12 @@ fn paint_content(x0: f32, sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, re
 }
 
 fn check(box_: RectF) {
-    unsafe {
-        br().SetColor(&rgb(255, 255, 255, 1.0));
-        app2d::rt().DrawLine(pt(box_.left + 3.0, box_.top + 6.8), pt(box_.left + 5.5, box_.top + 9.3), br(), 1.6, None);
-        app2d::rt().DrawLine(pt(box_.left + 5.5, box_.top + 9.3), pt(box_.left + 10.0, box_.top + 3.8), br(), 1.6, None);
-    }
+    app2d::polyline(
+        &[pt(box_.left + 3.0, box_.top + 6.8), pt(box_.left + 5.5, box_.top + 9.3), pt(box_.left + 10.0, box_.top + 3.8)],
+        rgb(255, 255, 255, 1.0),
+        1.6,
+        false,
+    );
 }
 
 fn paint_golden() {
@@ -772,10 +773,8 @@ fn paint_golden() {
     text(&tr("Hoje"), tf("seg"), td, text_c);
     let cy = 81.0;
     let (px, nxx) = ((pv.left + pv.right) / 2.0, (nx.left + nx.right) / 2.0);
-    line(pt(px + 2.0, cy - 5.0), pt(px - 3.0, cy), text_c, 1.6);
-    line(pt(px - 3.0, cy), pt(px + 2.0, cy + 5.0), text_c, 1.6);
-    line(pt(nxx - 2.0, cy - 5.0), pt(nxx + 3.0, cy), text_c, 1.6);
-    line(pt(nxx + 3.0, cy), pt(nxx - 2.0, cy + 5.0), text_c, 1.6);
+    app2d::polyline(&[pt(px + 2.0, cy - 5.0), pt(px - 3.0, cy), pt(px + 2.0, cy + 5.0)], text_c, 1.6, false);
+    app2d::polyline(&[pt(nxx - 2.0, cy - 5.0), pt(nxx + 3.0, cy), pt(nxx - 2.0, cy + 5.0)], text_c, 1.6, false);
     hit(3, -1, 0, pv);
     hit(3, 0, 0, td);
     hit(3, 1, 0, nx);
@@ -1453,7 +1452,7 @@ fn main() {
     t.insert("minid", f(12.5, DWRITE_FONT_WEIGHT_MEDIUM, C, None));
     t.insert("miniw", f(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, C, None));
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     if aq {
         a().tb = 112.0;
         a().side_w = 218.5;

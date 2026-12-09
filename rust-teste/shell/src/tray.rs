@@ -11,6 +11,7 @@ use comum::windows::Win32::Graphics::Gdi::{DeleteObject, GetDC, GetDIBits, GetOb
 use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::*;
+use comum::windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP};
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -261,11 +262,29 @@ fn on_notify(msg: u32, n: &NotifyIconData32) -> bool {
         NIM_SETFOCUS => {}
         _ => return false,
     }
-    if let Some(f) = &s().changed {
-        f();
-    }
+    mudanca_adiada();
     crate::ilha::privacidade_mudou();
     true
+}
+/// a barra redesenha uma vez a cada 40 ms no máximo: um ícone que pisca ou um app que manda vários NIM_MODIFY seguidos
+/// redesenhava a barra inteira a cada mensagem, na mesma thread que trata os cliques
+fn mudanca_adiada() {
+    unsafe extern "system" fn agora(h: HWND, _: u32, id: usize, _: u32) {
+        let _ = KillTimer(h, id);
+        if let Some(f) = &s().changed {
+            f();
+        }
+    }
+    let t = s().tray;
+    if t.0.is_null() {
+        if let Some(f) = &s().changed {
+            f();
+        }
+        return;
+    }
+    unsafe {
+        SetTimer(t, 0x7A1, 40, Some(agora));
+    }
 }
 /// repassa à barra do Windows (escondida), com limite de tempo: um Explorador travado não segura o Shell
 fn forward(m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
@@ -466,10 +485,84 @@ pub fn keepalive() {
         }
     }
 }
-fn send_icon(c: &TrayIcon, ev: u32, p: POINT) {
-    let (w_, l) = if c.version >= 4 { (WPARAM(((p.x as u16 as u32) | (p.y as u16 as u32) << 16) as usize), makelparam(ev as i32, c.uid as i32)) } else { (WPARAM(c.uid as usize), LPARAM(ev as isize)) };
+fn send_icon(c: &TrayIcon, versao: u32, ev: u32, p: POINT) {
+    let (w_, l) = if versao >= 4 { (WPARAM(((p.x as u16 as u32) | (p.y as u16 as u32) << 16) as usize), makelparam(ev as i32, c.uid as i32)) } else { (WPARAM(c.uid as usize), LPARAM(ev as isize)) };
     unsafe {
         let _ = SendNotifyMessageW(c.hwnd, c.callback, w_, l);
+    }
+}
+/// a mensagem de retorno de um ícone na barra escondida do próprio Explorador. Os ícones do Windows (volume, rede,
+/// bateria) chegam aqui só pelo MODIFY, sem ela, e não respondem ao TaskbarCreated (o Explorador acha que é ele a barra);
+/// mas a barra dele, escondida, guarda a mensagem de cada botão (TRAYDATA no dwData do TBBUTTON)
+fn retorno_no_explorador(hwnd: HWND, uid: u32) -> u32 {
+    use comum::windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use comum::windows::Win32::System::Memory::*;
+    unsafe {
+        let mut barra = HWND::default();
+        loop {
+            barra = FindWindowExW(None, barra, w!("Shell_TrayWnd"), PCWSTR::null()).unwrap_or_default();
+            if barra.0.is_null() {
+                return 0;
+            }
+            let mut pid = 0;
+            GetWindowThreadProcessId(barra, Some(&mut pid));
+            if crate::apps::exe_of_pid(pid).to_lowercase().ends_with("\\explorer.exe") {
+                break;
+            }
+        }
+        let mut barras: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn junta(h: HWND, l: LPARAM) -> BOOL {
+            if shell::class_name(h) == "ToolbarWindow32" {
+                (*(l.0 as *mut Vec<HWND>)).push(h);
+            }
+            TRUE
+        }
+        let _ = EnumChildWindows(barra, Some(junta), LPARAM(&mut barras as *mut _ as isize));
+        if barras.is_empty() {
+            return 0; // a barra do Windows 11 não tem a ToolbarWindow32: fica o caminho de antes
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(barra, Some(&mut pid));
+        let Ok(proc_) = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_QUERY_INFORMATION, false, pid) else { return 0 };
+        let mem = VirtualAllocEx(proc_, None, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        let mut achado = 0u32;
+        if !mem.is_null() {
+            // roda na thread da barra (o clique): 300 ms no total, um Explorador lento não segura o clique
+            let prazo = std::time::Instant::now() + std::time::Duration::from_millis(300);
+            'fora: for tb in barras {
+                let mut n = 0usize;
+                if SendMessageTimeoutW(tb, 0x0418 /* TB_BUTTONCOUNT */, WPARAM(0), LPARAM(0), SMTO_ABORTIFHUNG, 200, Some(&mut n)).0 == 0 {
+                    continue;
+                }
+                for i in 0..n.min(256) {
+                    if std::time::Instant::now() >= prazo {
+                        break 'fora;
+                    }
+                    let mut r = 0usize;
+                    if SendMessageTimeoutW(tb, 0x0417 /* TB_GETBUTTON */, WPARAM(i), LPARAM(mem as isize), SMTO_ABORTIFHUNG, 100, Some(&mut r)).0 == 0 || r == 0 {
+                        continue;
+                    }
+                    let mut botao = [0u8; 32];
+                    if ReadProcessMemory(proc_, mem, botao.as_mut_ptr() as *mut c_void, 32, None).is_err() {
+                        continue;
+                    }
+                    let dados = usize::from_le_bytes(botao[16..24].try_into().unwrap());
+                    let mut td = [0u8; 16];
+                    if dados == 0 || ReadProcessMemory(proc_, dados as *const c_void, td.as_mut_ptr() as *mut c_void, 16, None).is_err() {
+                        continue;
+                    }
+                    let h = usize::from_le_bytes(td[0..8].try_into().unwrap());
+                    let u = u32::from_le_bytes(td[8..12].try_into().unwrap());
+                    if h == hwnd.0 as usize && u == uid {
+                        achado = u32::from_le_bytes(td[12..16].try_into().unwrap());
+                        break 'fora;
+                    }
+                }
+            }
+            let _ = VirtualFreeEx(proc_, mem, 0, MEM_RELEASE);
+        }
+        let _ = CloseHandle(proc_);
+        achado
     }
 }
 pub fn click(i: usize, button: u32, p: POINT) {
@@ -482,14 +575,41 @@ pub fn click(i: usize, button: u32, p: POINT) {
             }
             return;
         }
+        let mut c = c;
+        if c.callback == 0 {
+            // o ícone entrou sem a mensagem de retorno (pelo MODIFY, sem NIF_MESSAGE): o clique ia como WM_NULL e nada
+            // acontecia. Os do Windows (volume, rede) ela está na barra escondida do Explorador; os outros, o TaskbarCreated
+            // só para a janela dele faz o app mandar o NIM_ADD completo e o próximo clique vale
+            let r = retorno_no_explorador(c.hwnd, c.uid);
+            if r == 0 {
+                let _ = PostMessageW(c.hwnd, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+                log!("bandeja: {} sem a mensagem de retorno; pedido o ícone de novo", shell::class_name(c.hwnd));
+                return;
+            }
+            log!("bandeja: {} com a mensagem de retorno da barra do Explorador ({r:#x})", shell::class_name(c.hwnd));
+            c.callback = r;
+            if let Some(x) = s().icons.get_mut(i) {
+                x.callback = r;
+            }
+        }
         let mut pid = 0;
         GetWindowThreadProcessId(c.hwnd, Some(&mut pid));
+        // o AllowSetForegroundWindow só vale se este processo recebeu a última entrada: uma tecla sem uso (0xE8) garante
+        // isso, e o app consegue pôr o menu ou a janela dele na frente (antes às vezes abria atrás ou fechava na hora)
+        keybd_event(0xE8, 0, KEYBD_EVENT_FLAGS(0), 0);
+        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
         let _ = AllowSetForegroundWindow(pid);
-    }
-    let left = button == WM_LBUTTONUP;
-    send_icon(&c, if left { WM_LBUTTONDOWN } else { WM_RBUTTONDOWN }, p);
-    send_icon(&c, button, p);
-    if c.version >= 3 {
-        send_icon(&c, if left { NIN_SELECT } else { WM_CONTEXTMENU }, p);
+        let left = button == WM_LBUTTONUP;
+        // os ícones do próprio Windows (volume, rede, bateria) falam a versão 4 mesmo quando a mensagem dela não chegou
+        let versao = if c.version == 0 && crate::apps::exe_of_pid(pid).to_lowercase().ends_with("\\explorer.exe") { 4 } else { c.version };
+        if !left {
+            // como a barra do Windows: o dono do ícone na frente antes do menu dele, senão o menu some no primeiro clique fora
+            let _ = SetForegroundWindow(c.hwnd);
+        }
+        send_icon(&c, versao, if left { WM_LBUTTONDOWN } else { WM_RBUTTONDOWN }, p);
+        send_icon(&c, versao, button, p);
+        if versao >= 3 {
+            send_icon(&c, versao, if left { NIN_SELECT } else { WM_CONTEXTMENU }, p);
+        }
     }
 }

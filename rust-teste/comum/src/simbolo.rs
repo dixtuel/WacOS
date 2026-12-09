@@ -150,7 +150,8 @@ pub unsafe fn draw(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Br
     true
 }
 
-static CACHE_PARTES: Global<Option<HashMap<(usize, String, bool), Option<Sym>>>> = Global::new(None);
+/// (fábrica, nome, camada secundária?, quais figuras são secundárias): o ícone do volume muda as figuras apagadas
+static CACHE_PARTES: Global<Option<HashMap<(usize, String, bool, Vec<usize>), Option<Sym>>>> = Global::new(None);
 
 /// Como `draw`, mas em camadas, como a renderização "hierárquica" dos SF Symbols: as figuras de `secundarias` saem com
 /// `opacidade2` (o resto, cheio). Centraliza pelo símbolo inteiro, para não mudar de lugar em relação ao `draw`.
@@ -179,7 +180,7 @@ pub unsafe fn draw_camadas(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: 
     rt.SetTransform(&m);
     let op0 = b.GetOpacity();
     for sec in [false, true] {
-        let p = partes.entry((fab, nome.to_string(), sec)).or_insert_with(|| carregar_parte(&f, nome, secundarias, Some(sec)));
+        let p = partes.entry((fab, nome.to_string(), sec, secundarias.to_vec())).or_insert_with(|| carregar_parte(&f, nome, secundarias, Some(sec)));
         if let Some(p) = p {
             b.SetOpacity(op0 * if sec { opacidade2 } else { 1.0 });
             rt.FillGeometry(&p.geo, b, None);

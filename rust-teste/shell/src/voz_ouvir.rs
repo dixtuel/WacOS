@@ -107,6 +107,24 @@ struct WServ {
 static WSERV: Mutex<Option<WServ>> = Mutex::new(None);
 static WSERV_USO: AtomicU64 = AtomicU64::new(0);
 static WSERV_VIGIA: AtomicBool = AtomicBool::new(false);
+// 07/12/2026 (o usuário: "deixar esse whisper inativo depois de 10 minutos sem uso, por mais que seja legal acaba
+// consumindo muito"): a escuta do nome não conta como uso. Antes ela renovava o uso a cada minuto e cada barulho
+// transcrito também, e o Whisper (1 GB na placa de vídeo com o CUDA) nunca fechava. Agora, 10 min sem o assistente ser
+// usado de verdade (o nome ouvido, uma pergunta, um ditado), o servidor fecha e a escuta do nome passa para o
+// reconhecimento do Windows; o próximo uso abre o Whisper de novo.
+thread_local! {
+    static NA_ESCUTA: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// uso de verdade do Whisper (a thread da escuta do nome não conta)
+fn marca_uso() {
+    if !NA_ESCUTA.with(|e| e.get()) {
+        WSERV_USO.store(agora(), Ordering::SeqCst);
+    }
+}
+/// 10 min sem uso de verdade: a escuta do nome fica com o reconhecimento do Windows
+fn whisper_ocioso() -> bool {
+    agora().saturating_sub(WSERV_USO.load(Ordering::SeqCst)) > 10 * 60000
+}
 fn porta_livre() -> Option<u16> {
     std::net::TcpListener::bind("127.0.0.1:0").ok()?.local_addr().ok().map(|a| a.port())
 }
@@ -132,7 +150,7 @@ fn whisper_abre() -> std::result::Result<u16, String> {
     let mut g = WSERV.lock().unwrap();
     if let Some(w) = g.as_mut() {
         if w.modelo == modelo && matches!(w.ch.try_wait(), Ok(None)) {
-            WSERV_USO.store(agora(), Ordering::SeqCst);
+            marca_uso();
             return Ok(w.porta);
         }
         let _ = w.ch.kill();
@@ -177,7 +195,7 @@ fn whisper_abre() -> std::result::Result<u16, String> {
         if espera_porta(porta, &mut ch, 60000) {
             log!("voz: Whisper ({motor}, {modelo}) pronto em {} ms na porta {porta}", agora() - t0);
             *g = Some(WServ { ch, porta, modelo: modelo.clone(), motor });
-            WSERV_USO.store(agora(), Ordering::SeqCst);
+            marca_uso();
             whisper_vigia();
             return Ok(porta);
         }
@@ -248,7 +266,7 @@ fn whisper_texto(wav: &[u8], dica: &str) -> std::result::Result<String, String> 
     }
     let (bd, corpo) = multipart(&campos, wav);
     let (st, r) = http_local(porta, "/inference", &format!("Content-Type: multipart/form-data; boundary={bd}\r\n"), &corpo, 30000);
-    WSERV_USO.store(agora(), Ordering::SeqCst);
+    marca_uso();
     if st != 200 {
         // caiu no meio: na próxima abre de novo
         if let Some(mut w) = WSERV.lock().unwrap().take() {
@@ -344,6 +362,14 @@ fn transcreve_cadeia(pcm: &[u8], cad: &[Fonte]) -> std::result::Result<String, S
         }
     }
     Err(format!("{} {}", tr("O serviço não transcreveu o áudio:"), ultimo.chars().take(120).collect::<String>()))
+}
+/// modo jogo: fecha o servidor do Whisper (1 GB na placa de vídeo com o CUDA); abre de novo no próximo uso
+pub fn whisper_fecha_jogo() {
+    if let Some(mut w) = WSERV.lock().unwrap().take() {
+        let _ = w.ch.kill();
+        let _ = w.ch.wait();
+        log!("voz: Whisper fechado (modo jogo: a placa de vídeo fica com o jogo)");
+    }
 }
 /// fecha o servidor do Whisper (antes de apagar o modelo)
 pub fn whisper_fecha() {
@@ -459,6 +485,14 @@ fn acha_nome(texto: &str, nome: &str) -> Option<String> {
 }
 /// a escuta do nome pelo Whisper; devolve quanto esperar para tentar de novo (0 = parada)
 fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
+    // modo jogo: a escuta do nome pausa (o Whisper fica fora da placa de vídeo) e volta quando o jogo fechar
+    if crate::jogo::ativo() {
+        return 5000;
+    }
+    if whisper_ocioso() {
+        return 1000; // volta pelo reconhecimento do Windows (palavra_pelo_whisper)
+    }
+    NA_ESCUTA.with(|e| e.set(true));
     if whisper_abre().is_err() {
         return 30000;
     }
@@ -488,7 +522,14 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
         let mut pre: std::collections::VecDeque<Vec<u8>> = std::collections::VecDeque::new(); // 0,3 s antes da fala
         let mut fala: Vec<u8> = Vec::new();
         let (mut falando, mut seguidos, mut silencio) = (false, 0, 0);
+        let mut jogo = false;
+        let mut ocioso = false;
         while gen == PAL_GEN.load(Ordering::SeqCst) {
+            if crate::jogo::ativo() {
+                log!("voz: escuta do nome pausada (modo jogo)");
+                jogo = true;
+                break;
+            }
             std::sync::atomic::compiler_fence(Ordering::SeqCst);
             let flags = std::ptr::addr_of!((*hd.as_ptr().add(idx)).dwFlags).read_unaligned();
             if flags & WHDR_DONE == 0 {
@@ -500,10 +541,14 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             hd[idx].dwFlags &= !WHDR_DONE;
             waveInAddBuffer(wi, &mut hd[idx], tam);
             idx = (idx + 1) % N;
-            // enquanto espera o nome, o Whisper fica aberto (a primeira chamada não espera o modelo carregar)
-            if agora() - toque > 60000 {
+            // 10 min sem uso de verdade: o Whisper fecha e a escuta do nome passa para o reconhecimento do Windows
+            if agora() - toque > 5000 {
                 toque = agora();
-                WSERV_USO.store(toque, Ordering::SeqCst);
+                if whisper_ocioso() {
+                    log!("voz: 10 min sem usar o assistente: a escuta do nome passa para o reconhecimento do Windows");
+                    ocioso = true;
+                    break;
+                }
             }
             let a = std::slice::from_raw_parts(pedaco.as_ptr() as *const i16, pedaco.len() / 2);
             let rms = if a.is_empty() { 0.0 } else { (a.iter().map(|&x| x as f64 * x as f64).sum::<f64>() / a.len() as f64).sqrt() / 32768.0 };
@@ -545,6 +590,7 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
                         let t = limpa_whisper(&t);
                         if let Some(resto) = acha_nome(&t, nome) {
                             log!("voz: nome ouvido pelo Whisper (\"{t}\")");
+                            WSERV_USO.store(agora(), Ordering::SeqCst); // chamar pelo nome é uso de verdade
                             if gen == PAL_GEN.load(Ordering::SeqCst) {
                                 let pergunta = if resto.chars().count() >= 3 { Box::into_raw(Box::new(resto)) as isize } else { 0 };
                                 let _ = PostMessageW(HWND(to as *mut _), msg, WPARAM(1), LPARAM(pergunta));
@@ -561,6 +607,12 @@ fn escuta_palavra_whisper(to: isize, msg: u32, nome: &str, gen: i32) -> u32 {
             waveInUnprepareHeader(wi, h, tam);
         }
         waveInClose(wi);
+        if jogo {
+            return 5000;
+        }
+        if ocioso {
+            return 1000;
+        }
     }
     0
 }
@@ -570,7 +622,7 @@ fn falando_agora() -> bool {
 }
 /// usar o Whisper para o nome: ele está pronto e a pessoa não escolheu o reconhecimento do Windows
 fn palavra_pelo_whisper() -> bool {
-    shell::setting("ilha_ia_ouvir", "auto") != "windows" && comum::whisper::pronto(&whisper_modelo())
+    shell::setting("ilha_ia_ouvir", "auto") != "windows" && comum::whisper::pronto(&whisper_modelo()) && !whisper_ocioso()
 }
 
 // ---- interromper falando por cima (02/12/2026: "tem que ter a opção de interromper o bot enquanto ele está falando";

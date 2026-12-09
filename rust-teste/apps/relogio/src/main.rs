@@ -471,13 +471,9 @@ fn paint_world_golden(sz: D2D_SIZE_F, dark: bool) {
                     pop_clip();
                     let (ax, ay0, ay1) = (x + iw / 2.0, yy - 4.5, yy - 1.0);
                     if up {
-                        r.DrawLine(pt(ax, ay1), pt(ax, ay0), br(), 1.0, None);
-                        r.DrawLine(pt(ax - 1.8, ay0 + 1.8), pt(ax, ay0), br(), 1.0, None);
-                        r.DrawLine(pt(ax + 1.8, ay0 + 1.8), pt(ax, ay0), br(), 1.0, None);
+                        draw_strokes(r, br(), &[(pt(ax, ay1), pt(ax, ay0)), (pt(ax - 1.8, ay0 + 1.8), pt(ax, ay0)), (pt(ax + 1.8, ay0 + 1.8), pt(ax, ay0))], 1.0, None);
                     } else {
-                        r.DrawLine(pt(ax, ay0), pt(ax, ay1), br(), 1.0, None);
-                        r.DrawLine(pt(ax - 1.8, ay1 - 1.8), pt(ax, ay1), br(), 1.0, None);
-                        r.DrawLine(pt(ax + 1.8, ay1 - 1.8), pt(ax, ay1), br(), 1.0, None);
+                        draw_strokes(r, br(), &[(pt(ax, ay0), pt(ax, ay1)), (pt(ax - 1.8, ay1 - 1.8), pt(ax, ay1)), (pt(ax + 1.8, ay1 - 1.8), pt(ax, ay1))], 1.0, None);
                     }
                 };
                 sun(sx, true);
@@ -1161,7 +1157,7 @@ fn main() {
         f(12.0, DWRITE_FONT_WEIGHT_NORMAL, L, None),     // CARDSUBL
     ];
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("RelogioJanela", &tr("Relógio"), proc_, if aq { 1046 } else { 720 }, if aq { 768 } else { 640 }) else { std::process::exit(1) };
     if bar() > 0.0 {
         a().tb = 52.0;

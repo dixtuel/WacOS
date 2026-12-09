@@ -257,6 +257,40 @@ fn wait_gone(exe: &str, ms: u32) -> bool {
     }
     !running(exe)
 }
+unsafe extern "system" fn close_pid_window(hwnd: HWND, l: LPARAM) -> BOOL {
+    let pids = &*(l.0 as *const Vec<u32>);
+    let mut pid = 0u32;
+    GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    if pids.contains(&pid) {
+        let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+    }
+    BOOL(1)
+}
+fn request_close_pids(pids: &[u32]) {
+    if pids.is_empty() {
+        return;
+    }
+    let ids = pids.to_vec();
+    unsafe {
+        let _ = EnumWindows(Some(close_pid_window), LPARAM(&ids as *const Vec<u32> as isize));
+    }
+}
+fn wait_our_apps_gone(ms: u32) -> bool {
+    let mut waited = 0;
+    while waited < ms {
+        if !OUR_PROCS.iter().any(|exe| running(exe)) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        waited += 250;
+    }
+    !OUR_PROCS.iter().any(|exe| running(exe))
+}
+fn ensure_explorer() {
+    if !running("explorer.exe") {
+        launch("explorer.exe", "");
+    }
+}
 /// o WacOSShell.exe que tem o modo ajudante (--sair, --aplicar-cursor...): os antigos abririam o Shell
 fn has_helper(exe: &str) -> bool {
     let Ok(b) = std::fs::read(exe) else { return false };
@@ -524,19 +558,45 @@ fn del_file(p_: &str) -> bool {
 /// copia; arquivo preso (exe aberto): renomeia o velho para a pasta de antigos e copia de novo
 fn copy_one(from: &str, to: &str) -> bool {
     mk_dirs(&parent(to));
-    if copy_file(from, to) {
-        del_file(&format!("{to}:Zone.Identifier"));
-        return true;
-    }
     let st = app2d::local_now();
-    let old = format!("{}\\inst-{:02}{:02}{:02}-{}", old_dir(), st.wHour, st.wMinute, st.wSecond, leaf(to));
-    let (a_, b) = (wz(to), wz(&old));
-    unsafe {
-        if MoveFileExW(pc(&a_), pc(&b), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED).is_ok() && copy_file(from, to) {
+    let stamp = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
+    let tmp = format!("{}\\.wacos-copy-{}-{stamp}.tmp", parent(to), st.wSecond);
+    if !copy_file(from, &tmp) {
+        del_file(&tmp);
+        return false;
+    }
+    if !exists(to) {
+        let (a_, b) = (wz(&tmp), wz(to));
+        let moved = unsafe { MoveFileExW(pc(&a_), pc(&b), MOVEFILE_COPY_ALLOWED).is_ok() };
+        if moved {
             del_file(&format!("{to}:Zone.Identifier"));
             return true;
         }
+        del_file(&tmp);
+        return false;
     }
+
+    // o velho sai do caminho por renomeação na mesma pasta, sem copiar (a cópia de segurança da atualização inteira é a
+    // UpdateBackup); um executável ainda aberto também aceita ser renomeado
+    let backup = format!("{}\\.wacos-copy-{}-{stamp}.bak", parent(to), st.wSecond);
+    let (a_, b) = (wz(to), wz(&backup));
+    if unsafe { MoveFileExW(pc(&a_), pc(&b), MOVE_FILE_FLAGS(0)).is_ok() } {
+        let (a_, b) = (wz(&tmp), wz(to));
+        if unsafe { MoveFileExW(pc(&a_), pc(&b), MOVE_FILE_FLAGS(0)).is_ok() } {
+            if !del_file(&backup) {
+                // preso (exe aberto): vai para a pasta de antigos, como antes
+                let old = format!("{}\\inst-{:02}{:02}{:02}-{}-{stamp}", old_dir(), st.wHour, st.wMinute, st.wSecond, leaf(to));
+                let (a_, b) = (wz(&backup), wz(&old));
+                let _ = unsafe { MoveFileExW(pc(&a_), pc(&b), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED) };
+            }
+            del_file(&format!("{to}:Zone.Identifier"));
+            return true;
+        }
+        // não entrou: o velho volta para o lugar
+        let (a_, b) = (wz(&backup), wz(to));
+        let _ = unsafe { MoveFileExW(pc(&a_), pc(&b), MOVEFILE_REPLACE_EXISTING) };
+    }
+    del_file(&tmp);
     false
 }
 fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
@@ -559,6 +619,146 @@ fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
     set_prog(p1);
     fails
 }
+fn update_file_pairs(src: &str, dest: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for d in ["bin", "icones", "sons", "tools"] {
+        let from = format!("{src}\\{d}");
+        if !is_dir(&from) {
+            continue;
+        }
+        let mut files = Vec::new();
+        list_files(&from, "", &mut files);
+        pairs.extend(files.into_iter().map(|r| (format!("{from}\\{r}"), format!("{dest}\\{d}\\{r}"))));
+    }
+    let cursor = format!("{src}\\cursor-leopard\\Leopard");
+    if is_dir(&cursor) {
+        let mut files = Vec::new();
+        list_files(&cursor, "", &mut files);
+        pairs.extend(files.into_iter().map(|r| (format!("{cursor}\\{r}"), format!("{dest}\\cursor\\Leopard\\{r}"))));
+    }
+    let setup = format!("{src}\\WacOSSetup.exe");
+    let installed_setup = format!("{dest}\\WacOSSetup.exe");
+    if exists(&setup) {
+        pairs.push((setup, installed_setup));
+    } else if !p().me.eq_ignore_ascii_case(&installed_setup) {
+        pairs.push((p().me.clone(), installed_setup));
+    }
+    for d in ["instalar.cmd", "atualizar.cmd", "desinstalar.cmd", "instalar.ps1", "desinstalar.ps1"] {
+        let from = format!("{src}\\{d}");
+        if exists(&from) {
+            pairs.push((from, format!("{dest}\\tools\\{d}")));
+        }
+    }
+    let mut seen = Vec::new();
+    pairs.retain(|(_, to)| {
+        let key = to.to_lowercase();
+        if seen.contains(&key) {
+            false
+        } else {
+            seen.push(key);
+            true
+        }
+    });
+    pairs
+}
+struct UpdateBackup {
+    dir: String,
+    files: Vec<(String, Option<String>)>,
+}
+impl UpdateBackup {
+    fn create(targets: &[String]) -> std::result::Result<Self, String> {
+        let id = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
+        let dir = format!("{}\\wacos-update-backup-{id}-{}", env("TEMP"), unsafe { GetCurrentProcessId() });
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mut files = Vec::new();
+        for (i, path) in targets.iter().enumerate() {
+            let backup = if exists(path) {
+                let backup = format!("{dir}\\{i:08}.bak");
+                if let Err(e) = std::fs::copy(path, &backup) {
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return Err(e.to_string());
+                }
+                Some(backup)
+            } else {
+                None
+            };
+            files.push((path.clone(), backup));
+        }
+        Ok(Self { dir, files })
+    }
+    fn rollback(self) -> std::result::Result<(), String> {
+        let backup_dir = self.dir.clone();
+        let mut ok = true;
+        let stamp = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
+        for (path, backup) in self.files.iter().rev() {
+            if let Some(backup) = backup {
+                if same_file(backup, path) {
+                    continue;
+                }
+                if exists(path) {
+                    let z = wz(path);
+                    unsafe {
+                        let _ = SetFileAttributesW(pc(&z), FILE_ATTRIBUTE_NORMAL);
+                    }
+                }
+                let tmp = format!("{}\\.wacos-rollback-{stamp}.tmp", parent(path));
+                if std::fs::copy(backup, &tmp).is_err() {
+                    ok = false;
+                    continue;
+                }
+                let (from, to) = (wz(&tmp), wz(path));
+                if unsafe { MoveFileExW(pc(&from), pc(&to), MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED).is_err() } {
+                    del_file(&tmp);
+                    ok = false;
+                }
+            } else if exists(path) {
+                let z = wz(path);
+                unsafe {
+                    let _ = SetFileAttributesW(pc(&z), FILE_ATTRIBUTE_NORMAL);
+                }
+                if !del_file(path) && exists(path) {
+                    ok = false;
+                }
+            }
+        }
+        if !ok {
+            return Err(backup_dir);
+        }
+        if std::fs::remove_dir_all(&self.dir).is_err() && exists(&self.dir) {
+            return Err(backup_dir);
+        }
+        Ok(())
+    }
+    fn commit(self) -> std::result::Result<(), String> {
+        let backup_dir = self.dir.clone();
+        if std::fs::remove_dir_all(&self.dir).is_err() && exists(&self.dir) {
+            return Err(backup_dir);
+        }
+        Ok(())
+    }
+}
+fn same_file(a: &str, b: &str) -> bool {
+    use std::io::Read;
+    let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+    let (Ok(la), Ok(lb)) = (fa.metadata(), fb.metadata()) else { return false };
+    if la.len() != lb.len() {
+        return false;
+    }
+    let mut ba = [0u8; 65536];
+    let mut bb = [0u8; 65536];
+    let mut left = la.len();
+    while left > 0 {
+        let n = left.min(ba.len() as u64) as usize;
+        if fa.read_exact(&mut ba[..n]).is_err() || fb.read_exact(&mut bb[..n]).is_err() || ba[..n] != bb[..n] {
+            return false;
+        }
+        left -= n as u64;
+    }
+    true
+}
+fn verify_update_files(pairs: &[(String, String)]) -> bool {
+    pairs.iter().filter(|(_, to)| !leaf(to).eq_ignore_ascii_case("WacOSWindow32Host.exe")).all(|(from, to)| same_file(from, to))
+}
 fn shell_delete(path: &str) {
     let mut from = w(path);
     from.extend([0, 0]);
@@ -577,8 +777,14 @@ fn close_everything() -> bool {
             run_wait(&help, "--sair", 20000, true);
         }
         if !wait_gone("WacOSShell.exe", 20000) {
-            fail(&t("O WacOS não fechou. Feche-o com Ctrl+Alt+Shift+F12 e tente de novo.", "WacOS didn't quit. Quit it with Ctrl+Alt+Shift+F12 and try again."));
-            return false;
+            request_close_pids(&pids("WacOSShell.exe"));
+            if !wait_gone("WacOSShell.exe", 5000) {
+                kill("WacOSShell.exe");
+                if !wait_gone("WacOSShell.exe", 3000) {
+                    fail(&t("O WacOS não fechou. Feche-o com Ctrl+Alt+Shift+F12 e tente de novo.", "WacOS didn't quit. Quit it with Ctrl+Alt+Shift+F12 and try again."));
+                    return false;
+                }
+            }
         }
     }
     if running("WacOSTitleBars.exe") {
@@ -586,16 +792,37 @@ fn close_everything() -> bool {
         if exists(&tb) {
             run_wait(&tb, "--sair", 10000, true);
         }
-        if !wait_gone("WacOSTitleBars.exe", 5000) {
-            kill("WacOSTitleBars.exe");
+        if running("WacOSTitleBars.exe") {
+            request_close_pids(&pids("WacOSTitleBars.exe"));
+            if !wait_gone("WacOSTitleBars.exe", 5000) {
+                kill("WacOSTitleBars.exe");
+                if !wait_gone("WacOSTitleBars.exe", 3000) {
+                    fail(&t("Feche as barras de título do WacOS e tente novamente.", "Close WacOS Title Bars and try again."));
+                    if !running("WacOSShell.exe") {
+                        ensure_explorer();
+                    }
+                    return false;
+                }
+            }
         }
     }
-    for pr in OUR_PROCS {
-        kill(pr);
+    let app_pids: Vec<u32> = OUR_PROCS.iter().flat_map(|exe| pids(exe)).collect();
+    request_close_pids(&app_pids);
+    if !wait_our_apps_gone(20000) {
+        for exe in OUR_PROCS {
+            if running(exe) {
+                kill(exe);
+            }
+        }
+        if !wait_our_apps_gone(3000) {
+            fail(&t("Feche os aplicativos abertos do WacOS (como TextEdit/Terminal) e tente novamente.", "Close open WacOS apps (such as TextEdit/Terminal) and try again."));
+            if !running("WacOSShell.exe") {
+                ensure_explorer();
+            }
+            return false;
+        }
     }
-    if !running("explorer.exe") {
-        launch("explorer.exe", "");
-    }
+    ensure_explorer();
     true
 }
 fn programs() -> String {
@@ -684,10 +911,20 @@ fn register_uninstall() {
 
 /// o mesmo que o instalar.ps1. update = só os arquivos (o resto fica como estava)
 fn do_install(update: bool) {
+    if update {
+        let root = p().src.clone();
+        done(apply_update(&root));
+    } else {
+        let _ = do_install_impl(false, false);
+    }
+}
+fn do_install_impl(update: bool, defer_done: bool) -> bool {
     set_prog(0.02);
     if !close_everything() {
-        done(false);
-        return;
+        if !defer_done {
+            done(false);
+        }
+        return false;
     }
     let (src, dest) = (p().src.clone(), p().dest.clone());
     mk_dirs(&dest);
@@ -699,24 +936,35 @@ fn do_install(update: bool) {
         if is_dir(&format!("{src}\\cursor-leopard\\Leopard")) {
             trees.push((format!("{src}\\cursor-leopard\\Leopard"), format!("{dest}\\cursor\\Leopard")));
         }
-        let fails = copy_trees(&trees, 0.05, 0.7);
+        let mut fails = copy_trees(&trees, 0.05, 0.7);
         // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar)
         if exists(&format!("{src}\\WacOSSetup.exe")) {
-            copy_one(&format!("{src}\\WacOSSetup.exe"), &format!("{dest}\\WacOSSetup.exe"));
+            if !copy_one(&format!("{src}\\WacOSSetup.exe"), &format!("{dest}\\WacOSSetup.exe")) {
+                fails += 1;
+            }
         } else if !p().me.eq_ignore_ascii_case(&format!("{dest}\\WacOSSetup.exe")) {
-            copy_one(&p().me.clone(), &format!("{dest}\\WacOSSetup.exe"));
+            if !copy_one(&p().me.clone(), &format!("{dest}\\WacOSSetup.exe")) {
+                fails += 1;
+            }
         }
         for d in ["instalar.cmd", "atualizar.cmd", "desinstalar.cmd", "instalar.ps1", "desinstalar.ps1"] {
             if exists(&format!("{src}\\{d}")) {
-                copy_one(&format!("{src}\\{d}"), &format!("{dest}\\tools\\{d}"));
+                if !copy_one(&format!("{src}\\{d}"), &format!("{dest}\\tools\\{d}")) {
+                    fails += 1;
+                }
             }
         }
-        del_file(&format!("{dest}\\bin\\WacOSWindow32Host.exe"));
+        let host32 = format!("{dest}\\bin\\WacOSWindow32Host.exe");
+        if exists(&host32) && !del_file(&host32) && exists(&host32) {
+            fails += 1;
+        }
         anota(&format!("copiado: bin, icones, sons, tools{}", if fails > 0 { format!(" ({fails} arquivo(s) não copiados)") } else { String::new() }));
         if fails > 0 {
             fail(&format!("{fails}{}", t(" arquivo(s) não puderam ser copiados. Feche os apps do WacOS e tente de novo.", " file(s) could not be copied. Close the WacOS apps and try again.")));
-            done(false);
-            return;
+            if !defer_done {
+                done(false);
+            }
+            return false;
         }
     }
     set_prog(0.72);
@@ -742,8 +990,10 @@ fn do_install(update: bool) {
         }
         status(&t("Atualizado.", "Updated."));
         set_prog(1.0);
-        done(true);
-        return;
+        if !defer_done {
+            done(true);
+        }
+        return true;
     }
     let (full, apps, bars) = (ch.mode == Mode::Full, matches!(ch.mode, Mode::Apps | Mode::AppsBars), matches!(ch.mode, Mode::Bars | Mode::AppsBars));
     // 3. fontes SF (só para este usuário)
@@ -922,10 +1172,35 @@ fn do_install(update: bool) {
     anota("instalação concluída (WacOSSetup)");
     status(&t("Pronto.", "Done."));
     set_prog(1.0);
-    done(true);
+    if !defer_done {
+        done(true);
+    }
+    true
 }
 
 /// o mesmo que o desinstalar.ps1
+fn restore_winlogon_shell(dest: &str) -> bool {
+    let hk = HKEY_CURRENT_USER;
+    let wl = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
+    let sh = reg_get_str(hk, wl, Some("Shell")).to_lowercase();
+    if !sh.contains(&format!("{}\\bin\\wacosshell.exe", dest.to_lowercase())) {
+        return true;
+    }
+    let aj = format!("{}\\Shell\\ajustes.txt", env("APPDATA"));
+    let saved = lines(&read_text(&aj))
+        .into_iter()
+        .find_map(|l| l.strip_prefix("winlogon_shell_antes=").map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty());
+    let target = saved.unwrap_or_else(|| "explorer.exe".to_string());
+    if !reg_set_str(hk, wl, Some("Shell"), &target)
+        || !reg_get_str(hk, wl, Some("Shell")).trim().eq_ignore_ascii_case(&target)
+    {
+        fail(&t("Não foi possível restaurar o Explorador do Windows como shell. A desinstalação foi cancelada antes de remover os arquivos.", "Couldn't restore Windows Explorer as the shell. Uninstall was cancelled before removing any files."));
+        return false;
+    }
+    anota(&format!("shell do Windows restaurado para {target} e conferido em HKCU Winlogon"));
+    true
+}
 fn do_uninstall() {
     set_prog(0.03);
     let help = helper();
@@ -935,6 +1210,10 @@ fn do_uninstall() {
     }
     let dest = p().dest.clone();
     let hk = HKEY_CURRENT_USER;
+    if !restore_winlogon_shell(&dest) {
+        done(false);
+        return;
+    }
     set_prog(0.15);
     if !help.is_empty() {
         status(&t("Devolvendo as janelas ao visual do Windows…", "Restoring the Windows look of open windows…"));
@@ -968,22 +1247,6 @@ fn do_uninstall() {
     // só as tarefas desta edição (as do C++, "WacOS" e "WacOS Title Bars", ficam)
     for tk in [comum::edicao::TAREFA, comum::edicao::TAREFA_BARRAS] {
         task_delete(tk);
-    }
-    // "Abrir no lugar da área de trabalho do Windows" (issue #39): o shell do Windows volta a ser o Explorador
-    {
-        let wl = "Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
-        let sh = reg_get_str(hk, wl, Some("Shell")).to_lowercase();
-        // só se o shell do Windows é o desta instalação (o do C++ fica como está)
-        if sh.contains(&format!("{}\\bin\\wacosshell.exe", dest.to_lowercase())) {
-            let antes = lines(&read_text(&aj)).iter().find_map(|l| l.strip_prefix("winlogon_shell_antes=").map(|v| v.trim().to_string())).unwrap_or_default();
-            if !antes.is_empty() {
-                reg_set_str(hk, wl, Some("Shell"), &antes);
-                anota(&format!("shell do Windows de volta ao anterior: {antes}"));
-            } else {
-                reg_del_value(hk, wl, "Shell");
-                anota("shell do Windows de volta ao Explorador (HKCU Winlogon Shell apagado)");
-            }
-        }
     }
     let finder = format!("{dest}\\bin\\WacOSFinder.exe");
     if exists(&finder) {
@@ -1375,26 +1638,38 @@ fn sha256_file(path: &str) -> String {
         if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_SHA256_ALGORITHM, PCWSTR::null(), BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_err() {
             return String::new();
         }
-        let mut out = String::new();
+        let Ok(mut f) = std::fs::File::open(path) else {
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+            return String::new();
+        };
         let mut h = BCRYPT_HASH_HANDLE::default();
-        if BCryptCreateHash(alg, &mut h, None, None, 0).is_ok() {
-            if let Ok(mut f) = std::fs::File::open(path) {
-                use std::io::Read;
-                let mut b = vec![0u8; 1 << 20];
-                while let Ok(n) = f.read(&mut b) {
-                    if n == 0 {
-                        break;
-                    }
-                    let _ = BCryptHashData(h, &b[..n], 0);
-                }
-                let mut d = [0u8; 32];
-                let _ = BCryptFinishHash(h, &mut d, 0);
-                out = d.iter().map(|x| format!("{x:02x}")).collect();
-            }
-            let _ = BCryptDestroyHash(h);
+        if BCryptCreateHash(alg, &mut h, None, None, 0).is_err() {
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+            return String::new();
         }
+        use std::io::Read;
+        let mut b = vec![0u8; 1 << 20];
+        let mut ok = true;
+        loop {
+            match f.read(&mut b) {
+                Ok(0) => break,
+                Ok(n) if BCryptHashData(h, &b[..n], 0).is_ok() => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        let mut d = [0u8; 32];
+        if ok && BCryptFinishHash(h, &mut d, 0).is_ok() {
+            let out = d.iter().map(|x| format!("{x:02x}")).collect();
+            let _ = BCryptDestroyHash(h);
+            let _ = BCryptCloseAlgorithmProvider(alg, 0);
+            return out;
+        }
+        let _ = BCryptDestroyHash(h);
         let _ = BCryptCloseAlgorithmProvider(alg, 0);
-        out
+        String::new()
     }
 }
 /// The package is installed only when the release published a SHA-256 and the download matches it. A missing or
@@ -1434,10 +1709,124 @@ fn split_url(u: &str) -> (String, String) {
     let ps = u[hs..].find('/').map(|x| x + hs).unwrap_or(u.len());
     (u[hs..ps].to_string(), u[ps..].to_string())
 }
+fn valid_extraction(root: &str) -> bool {
+    let shell = format!("{root}\\bin\\WacOSShell.exe");
+    if !std::fs::metadata(&shell).map(|m| m.len() > 0).unwrap_or(false) || version_of(root).is_empty() {
+        return false;
+    }
+    let mut files = Vec::new();
+    list_files(&format!("{root}\\bin"), "", &mut files);
+    let exes: Vec<_> = files.iter().filter(|f| ext_of(f) == ".exe").collect();
+    !exes.is_empty() && exes.iter().all(|f| std::fs::metadata(format!("{root}\\bin\\{f}")).map(|m| m.len() > 0).unwrap_or(false))
+}
+fn wait_running(exe: &str, ms: u32) -> bool {
+    let mut waited = 0;
+    while waited < ms {
+        if running(exe) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        waited += 250;
+    }
+    running(exe)
+}
+fn relaunch_checked(exe: &str) -> bool {
+    if !exists(exe) {
+        return false;
+    }
+    launch(exe, "");
+    wait_running(leaf(exe).as_str(), 20000)
+}
+fn stop_after_failed_relaunch(exe: &str) -> bool {
+    let name = leaf(exe);
+    let ids = pids(&name);
+    request_close_pids(&ids);
+    wait_gone(&name, 5000)
+}
+fn apply_update(root: &str) -> bool {
+    if !valid_extraction(root) {
+        fail(&t("A pasta bin do pacote está incompleta ou inválida. A instalação atual não foi alterada.", "The package's bin folder is incomplete or invalid. The current installation was not changed."));
+        return false;
+    }
+    let dest = p().dest.clone();
+    let pairs = update_file_pairs(root, &dest);
+    let mut targets: Vec<String> = pairs.iter().map(|(_, to)| to.clone()).collect();
+    targets.push(format!("{dest}\\bin\\WacOSWindow32Host.exe"));
+    let mut seen = Vec::new();
+    targets.retain(|to| {
+        let key = to.to_lowercase();
+        if seen.contains(&key) { false } else { seen.push(key); true }
+    });
+    let backups = match UpdateBackup::create(&targets) {
+        Ok(x) => x,
+        Err(_) => {
+            fail(&t("Não foi possível guardar uma cópia dos arquivos atuais. A instalação não foi alterada.", "Could not back up the current files. The installation was not changed."));
+            return false;
+        }
+    };
+    let restart_shell = running("WacOSShell.exe");
+    let restart_bars = running("WacOSTitleBars.exe");
+    p().src = root.to_string();
+    if !do_install_impl(true, true) {
+        if let Err(dir) = backups.rollback() {
+            fail(&format!("{} {dir}", t("A atualização falhou e alguns arquivos não puderam ser restaurados automaticamente. Cópias de segurança em:", "The update failed and some files could not be restored automatically. Backups are in:")));
+        }
+        return false;
+    }
+    if !verify_update_files(&pairs) || version_of(&dest) != version_of(root) {
+        match backups.rollback() {
+            Ok(()) => fail(&t("A conferência dos arquivos instalados falhou; os arquivos anteriores foram restaurados.", "Installed file verification failed; the previous files were restored.")),
+            Err(dir) => fail(&format!("{} {dir}", t("A conferência falhou e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "Verification failed and not all previous files could be restored. Backups are in:"))),
+        }
+        return false;
+    }
+
+    let shell = format!("{dest}\\bin\\WacOSShell.exe");
+    if restart_shell && !relaunch_checked(&shell) {
+        let _ = stop_after_failed_relaunch(&shell);
+        match backups.rollback() {
+            Ok(()) => fail(&t("O WacOS não reiniciou após a atualização; os arquivos anteriores foram restaurados.", "WacOS did not restart after the update; the previous files were restored.")),
+            Err(dir) => fail(&format!("{} {dir}", t("O WacOS não reiniciou e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "WacOS did not restart and not all previous files could be restored. Backups are in:"))),
+        }
+        return false;
+    }
+    let bars = format!("{dest}\\bin\\WacOSTitleBars.exe");
+    if restart_bars && !relaunch_checked(&bars) {
+        let _ = stop_after_failed_relaunch(&bars);
+        if restart_shell {
+            let _ = stop_after_failed_relaunch(&shell);
+        }
+        match backups.rollback() {
+            Ok(()) => fail(&t("As barras de título não reiniciaram após a atualização; os arquivos anteriores foram restaurados.", "Title Bars did not restart after the update; the previous files were restored.")),
+            Err(dir) => fail(&format!("{} {dir}", t("As barras de título não reiniciaram e nem todos os arquivos anteriores puderam ser restaurados. Cópias de segurança em:", "Title Bars did not restart and not all previous files could be restored. Backups are in:"))),
+        }
+        return false;
+    }
+    if let Err(dir) = backups.commit() {
+        status(&format!("{} {dir}", t("Atualização concluída; a cópia temporária de segurança ficou em:", "Update completed; the temporary backup remains in:")));
+    }
+    true
+}
 fn do_update() {
     set_prog(0.01);
-    let (r, _) = rel();
-    let tmp = format!("{}\\wacos-setup-{}", env("TEMP"), unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount() });
+    let (r, rel_error) = rel();
+    if !rel_error.is_empty() {
+        fail(&rel_error);
+        done(false);
+        return;
+    }
+    let sha = r.sha.trim().to_ascii_lowercase();
+    if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        fail(&t("A publicação não informa um SHA-256 válido. Nada foi instalado.", "The release does not provide a valid SHA-256. Nothing was installed."));
+        done(false);
+        return;
+    }
+    if r.url.is_empty() {
+        fail(&t("O GitHub não informou o endereço do pacote de atualização.", "GitHub did not provide the update package URL."));
+        done(false);
+        return;
+    }
+    let tmp = format!("{}\\wacos-setup-{}-{}", env("TEMP"), unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() }, unsafe { GetCurrentProcessId() });
     mk_dirs(&tmp);
     let zip = format!("{tmp}\\WacOS.zip");
     status(&format!("{}{}…", t("Baixando ", "Downloading "), r.tag));
@@ -1451,6 +1840,7 @@ fn do_update() {
     if ok.is_empty() {
         let code = HTTP_CODE.load(Ordering::SeqCst);
         fail(&if code > 0 && code != 200 { cf!(t("O download falhou (HTTP %lu). Tente de novo.", "The download failed (HTTP %lu). Try again."), code as i32) } else { t("O download falhou (sem conexão com o GitLab). Tente de novo.", "The download failed (couldn't reach GitLab). Try again.") });
+        shell_delete(&tmp);
         done(false);
         return;
     }
@@ -1458,27 +1848,40 @@ fn do_update() {
     set_prog(0.54);
     if !package_matches(&r.sha, &sha256_file(&zip)) {
         fail(&if r.sha.is_empty() { t("A versão publicada não traz o SHA-256 do pacote. Nada foi instalado.", "The release has no SHA-256 for the package. Nothing was installed.") } else { t("O arquivo baixado não bate com o publicado (SHA-256). Nada foi instalado.", "The download doesn't match the published package (SHA-256). Nothing was installed.") });
+        shell_delete(&tmp);
         done(false);
         return;
     }
     status(&t("Extraindo…", "Extracting…"));
     set_prog(0.57);
     let out = format!("{tmp}\\pacote");
-    mk_dirs(&out);
-    run_wait(&format!("{}\\System32\\tar.exe", env("WINDIR")), &format!("-xf \"{zip}\" -C \"{out}\""), 600000, true);
+    if std::fs::create_dir_all(&out).is_err() {
+        fail(&t("Não foi possível criar a pasta temporária para extrair a atualização.", "Could not create the temporary folder for extracting the update."));
+        shell_delete(&tmp);
+        done(false);
+        return;
+    }
+    let tar = run_wait(&format!("{}\\System32\\tar.exe", env("WINDIR")), &format!("-xf \"{zip}\" -C \"{out}\""), 600000, true);
+    if tar != 0 {
+        fail(&t("A extração do pacote falhou. A instalação atual não foi alterada.", "The package could not be extracted. The current installation was not changed."));
+        shell_delete(&tmp);
+        done(false);
+        return;
+    }
     let root = if exists(&format!("{out}\\bin\\WacOSShell.exe")) {
         Some(out.clone())
     } else {
-        std::fs::read_dir(&out).ok().and_then(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).find(|d| exists(&format!("{d}\\bin\\WacOSShell.exe"))))
+        std::fs::read_dir(&out).ok().and_then(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).find(|d| is_dir(d) && exists(&format!("{d}\\bin\\WacOSShell.exe"))))
     };
     let Some(root) = root else {
         fail(&t("O pacote baixado não tem os programas do WacOS.", "The downloaded package has no WacOS programs."));
+        shell_delete(&tmp);
         done(false);
         return;
     };
-    p().src = root;
-    do_install(true); // a atualização usa o mesmo caminho da instalação, só com os arquivos
+    let updated = apply_update(&root);
     shell_delete(&tmp);
+    done(updated);
 }
 
 // ============================================================ interface (Direct2D, no visual do Instalador do macOS)
@@ -1817,8 +2220,11 @@ fn paint() {
     hit(rf(34.0, 10.0, 50.0, 30.0), B_MIN);
     circle(62.0, TB / 2.0, 6.5, off, true, 1.0);
     if over {
-        line(19.5, 17.5, 24.5, 22.5, hx(0x4D0000, 0.7), 1.2);
-        line(24.5, 17.5, 19.5, 22.5, hx(0x4D0000, 0.7), 1.2);
+        unsafe {
+            if let Some(b) = brush(&rt(), hx(0x4D0000, 0.7)) {
+                draw_strokes(&rt(), &b, &[(pt(19.5, 17.5), pt(24.5, 22.5)), (pt(24.5, 17.5), pt(19.5, 22.5))], 1.2, None);
+            }
+        }
         line(39.0, 20.0, 45.0, 20.0, hx(0x5A3A00, 0.7), 1.2);
     }
     let title = match flow {
@@ -2223,10 +2629,10 @@ fn next() {
                 if mode == Mode::Full || flow == Flow::Update {
                     let modo = lines(&read_text(&format!("{dest}\\modo.txt")));
                     let shell = format!("{dest}\\bin\\WacOSShell.exe");
-                    if exists(&shell) && (flow != Flow::Update || modo.first().map(|m| m.trim() == "completo").unwrap_or(true)) {
+                    if exists(&shell) && !running("WacOSShell.exe") && (flow != Flow::Update || modo.first().map(|m| m.trim() == "completo").unwrap_or(true)) {
                         launch(&shell, "");
                     }
-                } else if matches!(mode, Mode::Bars | Mode::AppsBars) {
+                } else if matches!(mode, Mode::Bars | Mode::AppsBars) && !running("WacOSTitleBars.exe") {
                     launch(&format!("{dest}\\bin\\WacOSTitleBars.exe"), "");
                 }
             }

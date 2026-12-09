@@ -91,6 +91,7 @@ pub struct Row {
     pub button: String,
     /// Custom: altura (pt); nas outras, > 0 fixa a altura
     pub height: f32,
+    pub height_for_width: Option<Rc<dyn Fn(f32) -> f32>>,
     /// sem a divisória em cima (continua a linha de cima)
     pub no_line: bool,
     /// Slider/Popup no desenho do macOS 27 (Aparência)
@@ -99,6 +100,8 @@ pub struct Row {
     pub dot: Option<FDot>,
     pub draw: Option<FDraw>,
     pub click_at: Option<FClickAt>,
+    /// nota (paginas::note): o texto fica em `label` e a altura segue o número de linhas
+    pub nota: bool,
 }
 impl Default for Row {
     fn default() -> Self {
@@ -128,11 +131,13 @@ impl Default for Row {
             click: None,
             button: String::new(),
             height: 0.0,
+            height_for_width: None,
             no_line: false,
             gg: false,
             dot: None,
             draw: None,
             click_at: None,
+            nota: false,
         }
     }
 }

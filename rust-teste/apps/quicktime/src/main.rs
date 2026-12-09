@@ -61,8 +61,9 @@ fn a() -> &'static mut St {
 fn tf(n: &str) -> &'static IDWriteTextFormat {
     &a().tf[n]
 }
+/// Tahoe e Golden Gate: barra unificada e a barra de vídeo nova
 fn unified() -> bool {
-    semaforo::aqua() && !a().full
+    comum::tema::vidro() && !a().full
 }
 fn tick() -> u32 {
     unsafe { GetTickCount() }
@@ -193,7 +194,7 @@ fn paint_bar() {
         let _ = GetClientRect(wnd(), &mut cr);
         let mut org = POINT::default();
         let _ = ClientToScreen(wnd(), &mut org);
-        let gg = semaforo::aqua();
+        let gg = comum::tema::vidro();
         let w_ = ((if gg { barravideo::LARGURA } else { BAR_W }).min(cr.right as f32 / s - 40.0) * s).round() as i32;
         let h = ((if gg { barravideo::ALTURA } else { BAR_H }) * s).round() as i32;
         if w_ < 200 {
@@ -331,7 +332,7 @@ fn poke() {
 }
 fn scrub_to(x: f32) {
     if let Some(h) = a().hits.iter().find(|h| h.id == barravideo::SCRUB).copied() {
-        let f = if semaforo::aqua() { barravideo::posicao_em(&h.r, x) } else { ((x - h.r.left) / (h.r.right - h.r.left)).clamp(0.0, 1.0) };
+        let f = if comum::tema::vidro() { barravideo::posicao_em(&h.r, x) } else { ((x - h.r.left) / (h.r.right - h.r.left)).clamp(0.0, 1.0) };
         seek(f as f64 * len());
     }
 }
@@ -339,7 +340,7 @@ fn bar_action(id: i32, x: f32) {
     match id {
         barravideo::VOL => {
             if let Some(h) = a().hits.iter().find(|h| h.id == barravideo::VOL).copied() {
-                set_vol(if semaforo::aqua() { barravideo::volume_em(&h.r, x) } else { (x - h.r.left - 4.0) / (h.r.right - h.r.left - 8.0) });
+                set_vol(if comum::tema::vidro() { barravideo::volume_em(&h.r, x) } else { (x - h.r.left - 4.0) / (h.r.right - h.r.left - 8.0) });
             }
         }
         barravideo::BACK => seek(pos() - 15.0),
@@ -475,7 +476,7 @@ fn set_full(on: bool) {
         }
     }
     a().full = on;
-    if semaforo::aqua() {
+    if comum::tema::vidro() {
         app2d::s().bar = if on { 0.0 } else { GG_TOP };
         paint_top();
     }
@@ -782,7 +783,7 @@ fn main() {
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(20), &d as *const _ as *const c_void, 4);
         a().video = CreateWindowExW(WS_EX_ACCEPTFILES, w!("QuickTimeVideo"), w!(""), WS_CHILD | WS_VISIBLE, 0, 0, ww, hh, h, None, hi, None).unwrap_or_default();
         a().bar = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("QuickTimeBarra"), w!(""), WS_POPUP, 0, 0, 10, 10, h, None, hi, None).unwrap_or_default();
-        if mac && semaforo::aqua() {
+        if mac && comum::tema::vidro() {
             let p = wz("WacOSBarraUnificada");
             let _ = SetPropW(h, pc(&p), HANDLE(GG_TOP as isize as *mut c_void));
             app2d::s().bar = GG_TOP;
@@ -790,7 +791,7 @@ fn main() {
             let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             a().top = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("QuickTimeBarra"), w!(""), WS_POPUP, 0, 0, 10, 10, h, None, hi, None).unwrap_or_default();
         }
-        SetTimer(h, 1, if semaforo::aqua() { 66 } else { 250 }, None);
+        SetTimer(h, 1, if comum::tema::vidro() { 66 } else { 250 }, None);
         let _ = ShowWindow(h, SW_SHOWNORMAL);
         match std::env::args().nth(1).filter(|x| !x.starts_with("--")) {
             Some(p) => open(&p),

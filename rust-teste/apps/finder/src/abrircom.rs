@@ -23,10 +23,7 @@ fn ler() -> Vec<(String, String)> {
 fn gravar(v: &[(String, String)]) {
     let s: String = v.iter().map(|(e, n)| format!("{e}\t{n}\n")).collect();
     let a = arquivo();
-    let tmp = a.with_extension("tmp");
-    if std::fs::write(&tmp, format!("\u{feff}{s}")).is_ok() && std::fs::rename(&tmp, &a).is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
+    let _ = ajustes::gravar_texto_atomico(&a, format!("\u{feff}{s}").as_bytes());
 }
 /// o app guardado para a extensão (".mp4"), se houver
 pub fn escolhido(ext: &str) -> Option<String> {
@@ -34,17 +31,21 @@ pub fn escolhido(ext: &str) -> Option<String> {
     ler().into_iter().find(|(x, _)| *x == e).map(|(_, n)| n)
 }
 pub fn guardar(ext: &str, nome: &str) {
-    let e = ext.to_lowercase();
-    let mut v = ler();
-    v.retain(|(x, _)| *x != e);
-    v.push((e, nome.to_string()));
-    gravar(&v);
+    let _ = ajustes::com_trava(|| {
+        let e = ext.to_lowercase();
+        let mut v = ler();
+        v.retain(|(x, _)| *x != e);
+        v.push((e, nome.to_string()));
+        gravar(&v);
+    });
 }
 pub fn esquecer(ext: &str) {
-    let e = ext.to_lowercase();
-    let mut v = ler();
-    v.retain(|(x, _)| *x != e);
-    gravar(&v);
+    let _ = ajustes::com_trava(|| {
+        let e = ext.to_lowercase();
+        let mut v = ler();
+        v.retain(|(x, _)| *x != e);
+        gravar(&v);
+    });
 }
 /// o "nome" de um app do Abrir Com (o caminho do .exe nos programas comuns, o AUMID nos da Loja): o que fica guardado
 pub fn nome_de(h: &IAssocHandler) -> String {

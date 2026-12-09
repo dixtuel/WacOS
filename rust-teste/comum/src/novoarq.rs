@@ -224,6 +224,108 @@ pub fn fixar_no_dock(pastas: &[String]) -> usize {
     n
 }
 
+/// Itens que podem ser adicionados ao Launchpad pelo menu de contexto (programas, atalhos e pastas).
+pub fn is_launchpad_item(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    if p.is_dir() {
+        return true;
+    }
+    let l = path.to_lowercase();
+    [".lnk", ".exe", ".url", ".appref-ms"].iter().any(|e| l.len() > e.len() && l.ends_with(e))
+}
+
+fn shell_data_path(nome: &str) -> String {
+    let dir = format!("{}\\Shell", std::env::var("APPDATA").unwrap_or_default());
+    let _ = std::fs::create_dir_all(&dir);
+    format!("{dir}\\{nome}")
+}
+
+fn ler_linhas(arq: &str) -> Vec<String> {
+    std::fs::read_to_string(arq)
+        .unwrap_or_default()
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+fn normalizar_caminho(p: &str) -> String {
+    let p = p.trim().trim_end_matches('\\').to_string();
+    if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p }
+}
+
+fn salvar_linhas(arq: &str, linhas: &[String], bom: bool) {
+    let s: String = linhas.iter().map(|l| format!("{l}\n")).collect();
+    let tmp = format!("{arq}.tmp");
+    let conteudo = if bom { format!("\u{feff}{s}") } else { s };
+    if std::fs::write(&tmp, conteudo).is_ok() && std::fs::rename(&tmp, arq).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn avisar_launchpad_extras(adicionados: usize) {
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        let msg = RegisterWindowMessageW(windows::core::w!("ShellLaunchpadExtras"));
+        if let Ok(h) = FindWindowW(windows::core::w!("ShellMensagens"), None) {
+            let _ = PostMessageW(h, msg, WPARAM(adicionados), LPARAM(0));
+        }
+    }
+}
+
+/// Lê os caminhos adicionados manualmente ao Launchpad (%APPDATA%\Shell\launchpad-extras.txt).
+pub fn extras_launchpad() -> Vec<String> {
+    ler_linhas(&shell_data_path("launchpad-extras.txt"))
+}
+
+/// Adiciona programas, atalhos ou pastas ao Launchpad (sem repetir), fixa no início da 1ª página e avisa o Shell.
+pub fn fixar_no_launchpad(caminhos: &[String]) -> usize {
+    let arq = shell_data_path("launchpad-extras.txt");
+    let mut linhas = ler_linhas(&arq);
+    let mut novos = Vec::new();
+    for raw in caminhos {
+        let p = normalizar_caminho(raw);
+        if !std::path::Path::new(&p).exists() || !is_launchpad_item(&p) || linhas.iter().any(|l| l.eq_ignore_ascii_case(&p)) {
+            continue;
+        }
+        linhas.push(p.clone());
+        novos.push(p);
+    }
+    if !novos.is_empty() {
+        salvar_linhas(&arq, &linhas, true);
+        // fixa automaticamente no início do Launchpad (1ª página) para o usuário encontrar de imediato
+        let fix_arq = shell_data_path("launchpad-fixados.txt");
+        let mut fix = ler_linhas(&fix_arq);
+        let antes = fix.len();
+        for p in &novos {
+            if !fix.iter().any(|f| f.eq_ignore_ascii_case(p)) {
+                fix.push(p.clone());
+            }
+        }
+        if fix.len() != antes {
+            salvar_linhas(&fix_arq, &fix, false);
+        }
+    }
+    avisar_launchpad_extras(novos.len());
+    novos.len()
+}
+
+/// Remove um caminho adicionado manualmente do %APPDATA%\Shell\launchpad-extras.txt.
+pub fn remover_do_launchpad(caminho: &str) -> bool {
+    let arq = shell_data_path("launchpad-extras.txt");
+    let p = normalizar_caminho(caminho);
+    let mut linhas = ler_linhas(&arq);
+    let antes = linhas.len();
+    linhas.retain(|l| !l.eq_ignore_ascii_case(&p));
+    if linhas.len() != antes {
+        salvar_linhas(&arq, &linhas, true);
+        true
+    } else {
+        false
+    }
+}
+
 #[cfg(test)]
 mod teste {
     #[test]

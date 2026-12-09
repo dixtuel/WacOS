@@ -7,8 +7,8 @@
 //! - parado de verdade (janela escondida, só um relógio de 1 s conferindo) com o ajuste desligado, um jogo aberto, um
 //!   app em tela cheia ou "Reduzir movimento";
 //! - o monte do Dock só muda quando o ponteiro passa por ele: a neve empurrada vira um barranco à frente do ponteiro e,
-//!   passando da ponta do Dock, cai dela em flocos. O trecho limpo volta a nevar devagar (um passo por segundo, ~25 s
-//!   até encher, com um relógio do Dock que se desliga quando o monte está cheio).
+//!   passando da ponta do Dock, cai dela em flocos. O desenho que o ponteiro deixa fica; por cima dele volta a nevar
+//!   devagar e por igual (um relógio do Dock que se desliga quando não há mais vão).
 
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
@@ -34,13 +34,17 @@ const T_ESTADO: usize = 2;
 static JANELA: AtomicIsize = AtomicIsize::new(0);
 static VIVA: AtomicBool = AtomicBool::new(false);
 
-/// o ajuste está ligado
-pub fn ligada() -> bool {
-    shell::setting("neve", "0") == "1"
+/// o ajuste `neve`: "0" desligada, "1" na barra de menus e no Dock, "barra" só na barra, "dock" só no Dock
+fn ajuste() -> String {
+    shell::setting("neve", "0")
 }
-/// ligado e nada pede para parar
+/// a neve do Dock está ligada
+pub fn ligada() -> bool {
+    matches!(ajuste().as_str(), "1" | "dock")
+}
+/// os flocos da barra de menus estão ligados e nada pede para parar
 fn pode_cair() -> bool {
-    ligada() && !crate::jogo::ativo() && !crate::principal::tela_cheia() && shell::setting("reduzir_movimento", "0") != "1"
+    matches!(ajuste().as_str(), "1" | "barra") && !crate::jogo::ativo() && !crate::principal::tela_cheia() && shell::setting("reduzir_movimento", "0") != "1"
 }
 
 /// sobe a thread dos flocos (uma vez); ela mesma confere o ajuste a cada segundo
@@ -247,9 +251,9 @@ unsafe fn thread_flocos() {
 
 /// colunas ao longo do Dock, qualquer que seja a largura dele (o monte estica com a ampliação)
 const COLS: usize = 240;
-/// um passo do voltar a nevar, e quanto de um monte cheio cada passo junta
+/// um passo do voltar a nevar, e quanto de um monte cheio cada passo junta (um vão limpo leva uns 4 minutos para fechar)
 pub const CRESCE_MS: u32 = 1000;
-const CRESCE: f32 = 0.04;
+const CRESCE: f32 = 0.004;
 const MAX_FLOCOS: usize = 220;
 /// pt por segundo ao quadrado: a neve é leve, desce flutuando em vez de despencar
 const GRAVIDADE: f32 = 240.0;
@@ -456,22 +460,12 @@ impl Monte {
             self.flocos.retain(|f| f.y - f.r < fundo);
             mudou = true;
         }
+        // volta a nevar por cima de tudo por igual, bem devagar: o desenho que o ponteiro deixou (vãos e barrancos) continua
+        // o mesmo, só fica coberto por uma camada a mais; para quando não houver mais nenhum vão
         if self.crescendo() && agora.duration_since(self.ultimo_cresce) >= Duration::from_millis(CRESCE_MS as u64) {
             self.ultimo_cresce = agora;
-            for i in 0..COLS {
-                if self.cheio[i] < 1.0 {
-                    let j = aleatorio(&mut self.semente);
-                    let v = self.cheio[i] + CRESCE * (0.6 + 0.8 * j);
-                    // fecha a última lasca, para o crescer sempre terminar e o relógio parar
-                    self.cheio[i] = if v > 0.97 { 1.0 } else { v };
-                }
-            }
-            // suaviza os degraus entre colunas, para o monte encher como uma rampa e não em listras
-            let f = self.cheio.clone();
-            for i in 1..COLS - 1 {
-                if f[i] < 1.0 {
-                    self.cheio[i] = (f[i - 1] + 2.0 * f[i] + f[i + 1]) / 4.0;
-                }
+            for c in self.cheio.iter_mut() {
+                *c = (*c + CRESCE).min(BARRANCO);
             }
             mudou = true;
         }
@@ -557,6 +551,15 @@ pub fn dock_varre(x: f32, y: f32, bg: RectF, rad: f32) -> bool {
     }
     com_monte(|m| m.varre(x, y, Placa::de(bg, rad)))
 }
+/// quanto o monte sobe acima da borda do Dock agora (pt; 0 sem neve): a janela do Dock, justa nele quando o ponteiro
+/// não está em cima, guarda esse espaço para os barrancos não serem cortados
+pub fn dock_altura(bg: RectF, rad: f32) -> f32 {
+    if !ligada() || bg.right <= bg.left {
+        return 0.0;
+    }
+    let p = Placa::de(bg, rad);
+    com_monte(|m| (0..COLS).map(|i| p.altura(p.col_x(i)) * m.cheio[i]).fold(0.0, f32::max)) + 2.0
+}
 /// o ponteiro saiu do Dock: esquece onde estava, para a volta não varrer uma linha desde lá
 pub fn dock_solta() {
     com_monte(|m| m.ultimo_ponteiro = None);
@@ -575,14 +578,16 @@ pub fn dock_passo(dt: f32, fundo: f32) -> bool {
 }
 
 /// desenha o monte na borda de cima do Dock e os flocos que caem dele (Dock embaixo). `claro`: o vidro atrás é
-/// claro, então a neve ganha um tom frio e um contorno mais firme para continuar visível
-pub unsafe fn dock_desenha(rt: &ID2D1RenderTarget, bg: RectF, rad: f32, claro: bool, fundo: f32) {
-    if !ligada() || crate::jogo::ativo() {
+/// claro, então a neve ganha um tom frio e um contorno mais firme para continuar visível. `opacidade`: o quanto o Dock
+/// está à mostra (ocultar automaticamente), para a neve sumir junto com ele e não ficar sozinha na borda da tela
+pub unsafe fn dock_desenha(rt: &ID2D1RenderTarget, bg: RectF, rad: f32, claro: bool, fundo: f32, opacidade: f32) {
+    if !ligada() || crate::jogo::ativo() || opacidade <= 0.01 {
         return;
     }
     let p = Placa::de(bg, rad);
     let Ok(fab) = rt.GetFactory() else { return };
     let Ok(br) = rt.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 0.0), None) else { return };
+    br.SetOpacity(opacidade);
     // as cores em 0..255, como num editor de imagens
     let c8 = |r: u8, g: u8, b: u8, a: f32| col(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a);
     let tom_contorno = (0x30, 0x3C, 0x50);
@@ -605,6 +610,9 @@ pub unsafe fn dock_desenha(rt: &ID2D1RenderTarget, bg: RectF, rad: f32, claro: b
                 .CreateGradientStopCollection(&paradas, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)
                 .ok()
                 .and_then(|gs| rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(0.0, p.top - 6.0), endPoint: pt(0.0, p.top + 2.5) }, None, &gs).ok());
+            if let Some(d) = &degrade {
+                d.SetOpacity(opacidade);
+            }
             let pinta = |g: &ID2D1PathGeometry| match &degrade {
                 Some(d) => rt.FillGeometry(g, d, None),
                 None => {

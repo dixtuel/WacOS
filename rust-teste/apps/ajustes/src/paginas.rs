@@ -105,7 +105,9 @@ pub fn note(t: &str) -> Row {
     let t = t.to_string();
     Row {
         kind: Kind::Custom,
-        height: 38.0,
+        // a altura vem do texto (row_height): com 38 fixos, a nota de duas linhas encostava no fundo
+        label: t.clone(),
+        nota: true,
         draw: Some(Rc::new(move |c: &Ctx, rr: RectF| unsafe {
             let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
             text(c, &t, rf(rr.left + 10.0, rr.top + 9.0, rr.right - 10.0, rr.bottom), &c.note, c.text2);
@@ -302,7 +304,13 @@ pub fn conta() -> Page {
         } else if crate::modo_foto() {
             avatar_exemplo(c, m, 40.0);
         } else {
+            // sem foto da conta: a mesma silhueta do cabeçalho da barra lateral
             fill_ellipse(c, m, 40.0, col(0.6, 0.6, 0.63, 1.0));
+            if let Some(gf) = cjk::format(app2d::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 40.0, "pt-br") {
+                let _ = gf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = gf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                text(c, &g1(0xE77B), rf(m.x - 40.0, m.y - 40.0, m.x + 40.0, m.y + 40.0), &gf, col(1.0, 1.0, 1.0, 1.0));
+            }
         }
         if let Some(tf) = display_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD) {
             let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -444,9 +452,10 @@ pub fn bluetooth() -> Page {
         return p;
     }
     let mut mine = g(vec![], "Meus Dispositivos", "");
+    let busy_addr = sys::bt_busy();
     for d in sys::bluetooth_devices() {
-        // ícone pelo tipo (classe Bluetooth: periférico = mouse/teclado, áudio = fone), nome e o estado embaixo, (i) à direita
-        let (nm, con, cls) = (d.name.clone(), d.connected, d.cls);
+        let (addr, nm, con, cls, can_audio) = (d.address, d.name.clone(), d.connected, d.cls, d.audio);
+        let busy = busy_addr != 0 && busy_addr == addr;
         let r = custom(52.0, move |c, rr| unsafe {
             let (major, minor) = ((cls >> 8) & 0x1F, (cls >> 2) & 0x3F);
             let gl = match major {
@@ -461,18 +470,31 @@ pub fn bluetooth() -> Page {
                 2 => 0xE8EA,
                 _ => 0xE702,
             };
+            let cy = (rr.top + rr.bottom) / 2.0;
+            let mut text_right = rr.right - 50.0;
+            if can_audio {
+                let lbl = if busy { "…" } else if con { "Desconectar" } else { "Conectar" };
+                let bw = btn_w(lbl, &c.center);
+                let b = rf(rr.right - 40.0 - bw, cy - 13.0, rr.right - 40.0, cy + 13.0);
+                button_face(c, b, lbl);
+                text_right = b.left - 8.0;
+            }
             text(c, &g1(gl), rf(rr.left + 10.0, rr.top, rr.left + 36.0, rr.bottom), &c.glyph, c.text2);
-            text(c, &nm, rf(rr.left + 46.0, rr.top + 7.0, rr.right - 50.0, rr.top + 27.0), &c.body, c.text);
-            text(c, if con { "Conectado" } else { "Não Conectado" }, rf(rr.left + 46.0, rr.top + 27.0, rr.right - 50.0, rr.top + 45.0), &c.note, c.text2);
-            let (cx, cy) = (rr.right - 22.0, (rr.top + rr.bottom) / 2.0);
+            text(c, &nm, rf(rr.left + 46.0, rr.top + 7.0, text_right, rr.top + 27.0), &c.body, c.text);
+            text(c, if busy { "…" } else if con { "Conectado" } else { "Não Conectado" }, rf(rr.left + 46.0, rr.top + 27.0, text_right, rr.top + 45.0), &c.note, c.text2);
+            let cx = rr.right - 22.0;
             c.br.SetColor(&c.text2);
             c.rt.DrawEllipse(&ell(pt(cx, cy), 9.0, 9.0), &c.br, 1.2, None);
             text(c, "i", rf(cx - 9.0, cy - 9.0, cx + 9.0, cy + 9.0), &c.center, c.text2);
         });
         let nm2 = d.name.clone();
-        mine.rows.push(on_click_at(r, move |_, _| {
-            let (n, c) = (nm2.clone(), con);
-            push(&n.clone(), Rc::new(move || crate::w_rede::bt_detalhe(n.clone(), c)));
+        mine.rows.push(on_click_at(r, move |p, rr| {
+            if can_audio && p.x < rr.right - 38.0 {
+                sys::bt_toggle_audio(addr, !con);
+                return;
+            }
+            let (n, a, c) = (nm2.clone(), addr, con);
+            push(&n.clone(), Rc::new(move || crate::w_rede::bt_detalhe(n.clone(), a, c)));
         }));
     }
     if mine.rows.is_empty() {
@@ -523,6 +545,7 @@ pub fn energia() -> Page {
     let mut p = Page::default();
     if let Some((pct, charging)) = sys::has_battery() {
         p.groups.push(g0(vec![value_s("Nível da Bateria", &cf!(tr("%d%%%ls"), pct, if charging { tr(" (carregando)") } else { String::new() }))]));
+        p.groups.push(g0(vec![crate::paginas2::estilo_bateria()]));
     }
     p.groups.push(g0(vec![popup("Modo de Energia", &["Economia de Energia", "Equilibrado", "Melhor Desempenho"], sys::power_mode, sys::set_power_mode)]));
     p.groups.push(g0(vec![
@@ -548,7 +571,9 @@ pub fn energia() -> Page {
     ]));
     // Modo Jogo do Mac (shell\jogo.cpp): jogo na frente → o Shell desliga o que mais pesa até o jogo fechar
     let (a, b) = set_toggle("modo_jogo", "1");
-    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
+    p.groups.push(g0(vec![toggle("Modo Jogo", a, b, "Quando um jogo vem para a frente, o WacOS desliga o vidro real, os efeitos que acompanham o mouse e os Cantos Ativos e passa a usar menos processador, até o jogo fechar. Também libera a memória de vídeo do WacOS e pausa a escuta do nome do assistente. Jogos que não forem reconhecidos podem ser postos em jogos.txt, na pasta de ajustes.")]));
+    let (a, b) = set_toggle("aviso_modo_jogo", "1");
+    p.groups.push(g0(vec![toggle("Avisar quando o Modo Jogo ligar", a, b, "Mostra \"Modo Jogo ligado\" no alto da tela por alguns segundos quando um jogo é reconhecido.")]));
     p.groups.extend(crate::w_energia::grupos()); // tampa, botão de ligar, hibernar e Economia de Bateria
     p.groups.push(plain(buttons(vec![("Opções de Energia…", f0(|| open_uri("ms-settings:powersleep")))])));
     p
@@ -581,7 +606,7 @@ pub fn sobre() -> Page {
     if crate::setting("ocultar_windows", "0") != "1" {
         p.groups.push(g(vec![value_s("Windows", &i.windows), value_s("Compilação", &i.build)], "Sistema", ""));
     }
-    let mode = sys::current_resolution();
+    let mode = sys::current_resolution(None);
     p.groups.push(g(vec![button("Tela", "Ajustes de Telas…", || crate::select_side_id("telas"), &cf!("%d × %d", mode.w, mode.h))], "Telas", ""));
     let mut disks = Vec::new();
     for d in sys::disks() {
@@ -1096,6 +1121,7 @@ pub fn tema_row() -> Row {
         set_setting("leopard", if i == 3 { "1" } else { "0" });
         set_setting("golden_gate", if i == 0 { "1" } else { "0" });
         set_setting("liquid_glass", if i == 0 || i == 1 { "1" } else { "0" });
+        comum::tema::avisar(); // todos os apps abertos trocam junto
         rebuild(); // o papel de parede do usuário nunca muda ao trocar de tema (o usuário pediu)
     })
 }

@@ -500,13 +500,10 @@ fn action(id: B, scr: POINT) {
 
 fn chevron(x: f32, y: f32, c: Cor, updown: bool) {
     if updown {
-        line(pt(x - 3.5, y - 1.5), pt(x, y - 5.0), c, 1.3);
-        line(pt(x, y - 5.0), pt(x + 3.5, y - 1.5), c, 1.3);
-        line(pt(x - 3.5, y + 1.5), pt(x, y + 5.0), c, 1.3);
-        line(pt(x, y + 5.0), pt(x + 3.5, y + 1.5), c, 1.3);
+        app2d::polyline(&[pt(x - 3.5, y - 1.5), pt(x, y - 5.0), pt(x + 3.5, y - 1.5)], c, 1.3, false);
+        app2d::polyline(&[pt(x - 3.5, y + 1.5), pt(x, y + 5.0), pt(x + 3.5, y + 1.5)], c, 1.3, false);
     } else {
-        line(pt(x - 4.0, y - 2.0), pt(x, y + 2.0), c, 1.4);
-        line(pt(x, y + 2.0), pt(x + 4.0, y - 2.0), c, 1.4);
+        app2d::polyline(&[pt(x - 4.0, y - 2.0), pt(x, y + 2.0), pt(x + 4.0, y - 2.0)], c, 1.4, false);
     }
 }
 fn align_icon(cx: f32, cy: f32, kind: i32, c: Cor) {
@@ -920,7 +917,7 @@ fn main() {
         t.insert(k, v);
     }
     set_bar_wanted(32.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("TextEditJanela", &tr("Sem Título"), proc_, if aq { 586 } else { 760 }, if aq { 488 } else { 860 }) else { std::process::exit(1) };
     ctxmenu::init();
     unsafe {

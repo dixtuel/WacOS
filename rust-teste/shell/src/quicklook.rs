@@ -42,6 +42,8 @@ const WM_QL_READY: u32 = WM_APP + 91;
 const WM_QL_FRAME: u32 = WM_APP + 141;
 /// evento do MFPlay (vídeo/música pronto, terminou, erro)
 const WM_QL_MEDIA: u32 = WM_APP + 92;
+/// o tamanho de uma pasta, somado numa thread (pode demorar em pastas grandes)
+const WM_QL_PASTA: u32 = WM_APP + 93;
 const BAR: f32 = 38.0;
 const R: f32 = 12.0;
 const PAD: f32 = 0.0;
@@ -133,6 +135,10 @@ struct S {
     kind: String,
     info: String,
     date: String,
+    /// pasta fora do Golden Gate e do Leopard: o painel do Quick Look do Mac para pastas (ícone à esquerda, nome,
+    /// "tamanho, itens" e "Modificado em" à direita)
+    pasta: bool,
+    pasta_itens: String,
     // abrir e fechar animados (Golden Gate)
     ql_op: f32,
     ql_sc: f32,
@@ -709,6 +715,9 @@ fn panel_size(k: f32) -> (f32, f32) {
     let wk = work_area();
     let (ww, hh) = ((wk.right - wk.left) as f32 / k * 0.62, (wk.bottom - wk.top) as f32 / k * 0.72 - BAR);
     let (mut w_, mut h) = (560f32, 420f32);
+    if st.pasta {
+        return (490.0, 370.0); // medido na captura do Quick Look de uma pasta no macOS
+    }
     if !st.text.is_empty() {
         w_ = ww.min(720.0);
         h = hh.min(760.0);
@@ -752,6 +761,66 @@ fn size_text(n: u64) -> String {
     } else {
         format!("{:.2} GB", n as f64 / 1e9)
     }
+}
+/// as duas linhas do painel de pasta, como no Mac: "Zero KB, nenhum item" e "Modificado em 31 de jul. de 2023 às
+/// 11:32:47". Os itens saem na hora; o tamanho chega quando a thread termina de somar
+fn pasta_textos(p: &str, gen: i32) {
+    let st = s();
+    let n = std::fs::read_dir(p)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| {
+                    use std::os::windows::fs::MetadataExt;
+                    let nm = e.file_name().to_string_lossy().to_string();
+                    !nm.starts_with('.') && e.metadata().is_ok_and(|m| m.file_attributes() & (FILE_ATTRIBUTE_HIDDEN.0 | FILE_ATTRIBUTE_SYSTEM.0) == 0)
+                })
+                .take(100_000)
+                .count()
+        })
+        .unwrap_or(0);
+    st.pasta_itens = match n {
+        0 => tr("nenhum item"),
+        1 => tr("1 item"),
+        _ => format!("{n}{}", tr(" itens")),
+    };
+    st.info = st.pasta_itens.clone();
+    unsafe {
+        let mut fa = WIN32_FILE_ATTRIBUTE_DATA::default();
+        if GetFileAttributesExW(pc(&wz(p)), GetFileExInfoStandard, &mut fa as *mut _ as *mut _).is_ok() {
+            let mut lf = FILETIME::default();
+            let _ = FileTimeToLocalFileTime(&fa.ftLastWriteTime, &mut lf);
+            let mut t = SYSTEMTIME::default();
+            let _ = FileTimeToSystemTime(&lf, &mut t);
+            let mut sep = tr(" às ");
+            if sep.is_empty() {
+                sep = " ".into();
+            }
+            st.date = format!("{}{}{}{:02}:{:02}:{:02}", tr("Modificado em "), idioma::date(&t, idioma::D_SHORT), sep, t.wHour, t.wMinute, t.wSecond);
+        }
+    }
+    let (w_, p) = (st.wnd.0 as isize, p.to_string());
+    std::thread::spawn(move || {
+        // soma tudo o que está dentro (até 300 mil entradas, para não girar para sempre num disco inteiro)
+        let (mut total, mut vistos, mut fila) = (0u64, 0u32, vec![std::path::PathBuf::from(&p)]);
+        while let Some(d) = fila.pop() {
+            let Ok(rd) = std::fs::read_dir(&d) else { continue };
+            for e in rd.flatten() {
+                vistos += 1;
+                if vistos > 300_000 {
+                    break;
+                }
+                let Ok(m) = std::fs::symlink_metadata(e.path()) else { continue };
+                if m.is_dir() {
+                    fila.push(e.path());
+                } else {
+                    total += m.len();
+                }
+            }
+        }
+        unsafe {
+            let _ = PostMessageW(HWND(w_ as *mut _), WM_QL_PASTA, WPARAM(gen as u32 as usize), LPARAM(total as isize));
+        }
+    });
 }
 /// as linhas de baixo do ícone: tipo · itens (ou tamanho) e a data de modificação
 fn load_info(p: &str) {
@@ -860,8 +929,7 @@ unsafe fn draw_golden(rt: &ID2D1RenderTarget, ww: f32, hh: f32, dark: bool, glas
     let cc = pt(18.0, cy);
     st.close_r = rf(cc.x - 9.0, cc.y - 10.0, cc.x + 9.0, cc.y + 10.0);
     round_btn(cc, st.hover_close);
-    rt.DrawLine(pt(cc.x - 2.4, cc.y - 2.4), pt(cc.x + 2.4, cc.y + 2.4), &br, 1.6, None);
-    rt.DrawLine(pt(cc.x - 2.4, cc.y + 2.4), pt(cc.x + 2.4, cc.y - 2.4), &br, 1.6, None);
+    draw_strokes(rt, &br, &[(pt(cc.x - 2.4, cc.y - 2.4), pt(cc.x + 2.4, cc.y + 2.4)), (pt(cc.x - 2.4, cc.y + 2.4), pt(cc.x + 2.4, cc.y - 2.4))], 1.6, None);
     st.full_r = rf(0.0, 0.0, 0.0, 0.0);
     if can_full {
         let fc = pt(38.0, cy);
@@ -873,9 +941,17 @@ unsafe fn draw_golden(rt: &ID2D1RenderTarget, ww: f32, hh: f32, dark: bool, glas
             let (fora, perto) = (3.3 * sg, 0.9 * sg);
             let (tip, base) = if st.full { (perto, fora) } else { (fora, perto) };
             let d = 2.3 * if st.full { -sg } else { sg };
-            rt.DrawLine(pt(fc.x + base, fc.y + base), pt(fc.x + tip, fc.y + tip), &br, 1.25, ss.as_ref());
-            rt.DrawLine(pt(fc.x + tip, fc.y + tip), pt(fc.x + tip - d, fc.y + tip), &br, 1.25, ss.as_ref());
-            rt.DrawLine(pt(fc.x + tip, fc.y + tip), pt(fc.x + tip, fc.y + tip - d), &br, 1.25, ss.as_ref());
+            draw_strokes(
+                rt,
+                &br,
+                &[
+                    (pt(fc.x + base, fc.y + base), pt(fc.x + tip, fc.y + tip)),
+                    (pt(fc.x + tip, fc.y + tip), pt(fc.x + tip - d, fc.y + tip)),
+                    (pt(fc.x + tip, fc.y + tip), pt(fc.x + tip, fc.y + tip - d)),
+                ],
+                1.25,
+                ss.as_ref(),
+            );
         }
     }
     // "Abrir com <app>": cápsula de 24 a 7,5 da borda, texto normal de 13 com 12,5 de cada lado
@@ -1298,6 +1374,11 @@ fn paint_at(wr: RECT) {
         rt.FillRoundedRectangle(&rr(rf(0.5, 0.5, ww - 0.5, hh - 0.5), R, R), &br);
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.16) });
         rt.DrawRoundedRectangle(&rr(rf(0.5, 0.5, ww - 0.5, hh - 0.5), R, R), &br, 1.0, None);
+        if st.pasta {
+            draw_pasta(&rt, &br, ww, dark);
+            ui::end(&mut s().s, true, POINT { x: wr.left, y: wr.top });
+            return;
+        }
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.08) });
         rt.DrawLine(pt(0.0, BAR), pt(ww, BAR), &br, 1.0, None);
         // fechar (círculo com x, como o do Quick Look)
@@ -1346,6 +1427,42 @@ fn paint_at(wr: RECT) {
         rt.PopAxisAlignedClip();
     }
     ui::end(&mut s().s, true, POINT { x: wr.left, y: wr.top });
+}
+/// o Quick Look de uma pasta no Mac: sem barra nem título; fechar e tela cheia (apagado: pasta não tem tela cheia) em
+/// círculos cinza no canto, o ícone de 200 à esquerda e, à direita, o nome em negrito com o tamanho e a data embaixo
+unsafe fn draw_pasta(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, ww: f32, dark: bool) {
+    let st = s();
+    st.open_r = rf(0.0, 0.0, 0.0, 0.0);
+    st.full_r = rf(0.0, 0.0, 0.0, 0.0);
+    let fundo = if dark { col(0.12, 0.12, 0.13, 1.0) } else { col(0.97, 0.97, 0.97, 1.0) };
+    let cy = 19.0;
+    let cc = pt(18.0, cy);
+    st.close_r = rf(cc.x - 9.0, cc.y - 9.0, cc.x + 9.0, cc.y + 9.0);
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, if st.hover_close { 0.75 } else { 0.55 }) } else { col(0.0, 0.0, 0.0, if st.hover_close { 0.55 } else { 0.4 }) });
+    rt.FillEllipse(&ell(cc, 6.0, 6.0), br);
+    br.SetColor(&fundo);
+    rt.DrawLine(pt(cc.x - 2.2, cc.y - 2.2), pt(cc.x + 2.2, cc.y + 2.2), br, 1.5, None);
+    rt.DrawLine(pt(cc.x - 2.2, cc.y + 2.2), pt(cc.x + 2.2, cc.y - 2.2), br, 1.5, None);
+    let fc = pt(36.0, cy);
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.3) } else { col(0.0, 0.0, 0.0, 0.2) });
+    rt.FillEllipse(&ell(fc, 6.0, 6.0), br);
+    br.SetColor(&fundo);
+    rt.DrawLine(pt(fc.x - 2.6, fc.y + 2.6), pt(fc.x + 2.6, fc.y - 2.6), br, 1.5, None);
+    bitmap_for(rt);
+    if let Some(b) = st.bmp.clone() {
+        let sk = (200.0 / st.iw.max(1) as f32).min(200.0 / st.ih.max(1) as f32);
+        let (w_, h) = (st.iw as f32 * sk, st.ih as f32 * sk);
+        let (x, y) = (126.0, 193.0);
+        rt.DrawBitmap(&b, Some(&rf(x - w_ / 2.0, y - h / 2.0, x + w_ / 2.0, y + h / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+    }
+    let tf_n = fmt(17.5, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    let tf_i = fmt(12.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, true);
+    let x = 249.0;
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.85) });
+    text(rt, &st.name, &tf_n, rf(x, 165.0 - 12.0, ww - 16.0, 165.0 + 12.0), br, true);
+    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
+    text(rt, &st.info, &tf_i, rf(x, 189.0 - 9.0, ww - 16.0, 189.0 + 9.0), br, true);
+    text(rt, &st.date, &tf_i, rf(x, 208.0 - 9.0, ww - 16.0, 208.0 + 9.0), br, true);
 }
 fn paint() {
     let st = s();
@@ -1413,8 +1530,9 @@ fn load_preview(path: &str, px: i32, icon: bool, dir: bool, photo: bool, screen:
             log!("quick look: SVG não abriu ({path})");
         }
     }
-    if icon && dir && !std::path::Path::new(&format!("{path}\\desktop.ini")).exists() {
-        // a pasta do Mac (pacote de ícones)
+    if dir && !crate::mesa::icone_proprio(path) {
+        // a pasta do Mac (pacote de ícones) em todos os temas, como na mesa; antes só no Golden Gate, e nos outros vinha a
+        // pasta amarela do Windows
         let png = ui::pack_icon("folder default");
         if !png.is_empty() {
             got = ui::load_png(&png);
@@ -1450,6 +1568,10 @@ fn load(path: &str) {
     let gen = st.gen;
     load_info(path);
     let dir = std::path::Path::new(path).is_dir();
+    st.pasta = dir && !liquid::golden() && !liquid::leopard();
+    if st.pasta {
+        pasta_textos(path, gen);
+    }
     // Golden Gate: o que não tem miniatura (pasta, arquivo comum) mostra o ícone grande; sabe antes de abrir
     st.is_icon = false;
     // vídeo e música não pedem a miniatura (decodificar um quadro na interface travava o Dock: issue #8); PDF e SVG
@@ -1876,6 +1998,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         WM_QL_READY => {
             let r = Box::from_raw(l.0 as *mut Ready);
             ready(*r);
+            LRESULT(0)
+        }
+        WM_QL_PASTA => {
+            let st = s();
+            if st.pasta && w_.0 as i32 == st.gen {
+                let n = l.0 as u64;
+                let tam = if n == 0 { tr("Zero KB") } else { size_text(n) };
+                st.info = format!("{tam}, {}", st.pasta_itens);
+                paint();
+            }
             LRESULT(0)
         }
         WM_NCHITTEST => {

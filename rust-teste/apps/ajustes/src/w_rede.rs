@@ -241,20 +241,35 @@ pub fn esquecer_bt(nome: &str) -> bool {
     }
 }
 /// a página de um dispositivo (o (i) do Mac)
-pub fn bt_detalhe(nome: String, conectado: bool) -> Page {
+pub fn bt_detalhe(nome: String, address: u64, conectado: bool) -> Page {
+    let busy = address != 0 && crate::sistema::bt_busy() == address;
+    let atual = comum::btaudio::is_connected(address).unwrap_or(conectado);
     let mut p = Page::default();
     let mut n = value_s("Nome", &nome);
     n.literal_value = true;
-    p.groups.push(g0(vec![n, value_s("Status", if conectado { "Conectado" } else { "Não Conectado" })]));
+    p.groups.push(g0(vec![
+        n,
+        value_s("Status", if busy { "…" } else if atual { "Conectado" } else { "Não Conectado" }),
+    ]));
+    let mut acoes = Vec::new();
+    if comum::btaudio::has_audio_filters(address) {
+        let alvo = !atual;
+        let rotulo = if busy { "…" } else if atual { "Desconectar" } else { "Conectar" };
+        acoes.push(button("Bluetooth", rotulo, move || {
+            crate::sistema::bt_toggle_audio(address, alvo);
+        }, ""));
+    }
     let n2 = nome.clone();
-    p.groups.push(g0(vec![button("Esquecer este dispositivo", "Esquecer…", move || {
+    acoes.push(button("Esquecer este dispositivo", "Esquecer…", move || {
         if !wc::confirma("Esquecer este dispositivo?", "Para usar de novo, será preciso emparelhar outra vez. Se for o teclado ou o mouse que você está usando, eles param de funcionar.") {
             return;
         }
         esquecer_bt(&n2);
         crate::go_back();
         rebuild();
-    }, ""), wc::so_windows("Mais opções", "ms-settings:bluetooth", "")]));
+    }, ""));
+    acoes.push(wc::so_windows("Mais opções", "ms-settings:bluetooth", ""));
+    p.groups.push(g0(acoes));
     p
 }
 const AP: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers";

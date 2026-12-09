@@ -3,6 +3,7 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod wifi_barra; // o painel de Wi-Fi na barra de menus (Kind::Net)
 mod ajudante;
 mod alertas;
 mod ampliar;
@@ -27,6 +28,7 @@ mod copiados; // histórico da área de transferência no Win+V (pedido do Disco
 mod dashboard;
 mod desempenho; // medições de quadros, timers e CPU (diag_desempenho=1)
 mod desligar; // o Desligar do Windows (Alt+F4 na área de trabalho) no alerta do Mac (desligar_mac=1)
+mod aviso_jogo; // o aviso "Modo Jogo ligado" no alto da tela
 mod dialogs;
 mod dica;
 mod dock;

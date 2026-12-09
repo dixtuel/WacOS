@@ -1318,8 +1318,7 @@ fn paint() {
                     let (cx, cy) = (r.left + 19.0, 26.0);
                     rt.DrawRoundedRectangle(&rr(rf(cx - 8.0, cy - 6.5, cx + 8.0, cy + 6.5), 2.5, 2.5), &br, 1.3, None);
                     rt.DrawLine(pt(cx - 3.0, cy - 6.0), pt(cx - 3.0, cy + 6.0), &br, 1.3, None);
-                    rt.DrawLine(pt(r.right - 17.0, cy - 1.5), pt(r.right - 14.0, cy + 1.5), &br, 1.3, None);
-                    rt.DrawLine(pt(r.right - 14.0, cy + 1.5), pt(r.right - 11.0, cy - 1.5), &br, 1.3, None);
+                    draw_polyline(&rt, &br, &[pt(r.right - 17.0, cy - 1.5), pt(r.right - 14.0, cy + 1.5), pt(r.right - 11.0, cy - 1.5)], 1.3, false, None);
                     continue;
                 }
                 glyph(&rt, &br, g, r);
@@ -2115,7 +2114,7 @@ fn main() {
         JANELA.store(h.0 as isize, Ordering::SeqCst);
         let dk = BOOL::from(dark());
         let _ = DwmSetWindowAttribute(h, DWMWINDOWATTRIBUTE(20), &dk as *const _ as *const c_void, 4);
-        if (mac || foto.is_some()) && semaforo::aqua() {
+        if (mac || foto.is_some()) && comum::tema::vidro() {
             // macOS 27: barra unificada (a DLL só desenha os três botões)
             a().unified = true;
             if foto.is_none() {

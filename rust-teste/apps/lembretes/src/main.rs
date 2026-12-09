@@ -515,7 +515,7 @@ fn paint() {
         let y = 14.0 + (i / 2) as f32 * (th + 10.0);
         let r = rf(x, y, x + tw, y + th);
         let on = a().sel == t.sel;
-        if semaforo::aqua() {
+        if comum::tema::vidro() {
             let mut c = tcol[i];
             if on {
                 c.r *= 0.85;
@@ -1236,7 +1236,7 @@ fn main() {
         t.insert(k, v);
     }
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     if aq {
         a().sb = 358.0;
         a().head = 143.0;

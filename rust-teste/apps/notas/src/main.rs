@@ -3347,6 +3347,12 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 PostQuitMessage(0)
             }
+        // tema trocado nos Ajustes (comum::tema::avisar)
+            _ if comum::tema::mudou(m) => {
+                a().dark = app2d::dark() && !semaforo::leopard();
+                editor::set_dark(a().dark);
+                invalidate();
+            }
             _ => return DefWindowProcW(h, m, w_, l),
         }
         LRESULT(0)

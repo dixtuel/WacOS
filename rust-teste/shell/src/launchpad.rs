@@ -43,6 +43,8 @@ struct LApp {
     mac: bool,
     /// app nosso sem atalho no Menu Iniciar: parsing é o caminho do exe (issue #174)
     proprio: bool,
+    /// item adicionado manualmente pelo usuário (%APPDATA%\Shell\launchpad-extras.txt)
+    extra: bool,
 }
 fn exe_de(p: &str) -> String {
     if p.to_lowercase().ends_with(".exe") {
@@ -173,6 +175,23 @@ fn comp_animate(closing: bool) {
     }
 }
 const T_LP_HOLD: usize = 10;
+/// arrastando um app e parado na borda da tela: troca de página (como no Mac)
+const T_LP_BORDA: usize = 11;
+/// um app sendo arrastado para o Dock
+struct ArrDock {
+    /// índice em view (a cela fica apagada)
+    vi: usize,
+    parsing: String,
+    name: String,
+    /// do ponteiro ao meio do ícone (pt)
+    off: Ponto,
+    /// lado do ícone arrastado (pt)
+    lado: f32,
+    /// já está no Dock: não abre espaço nem fixa de novo
+    no_dock: bool,
+    /// perto da borda da tela, com o relógio de trocar de página ligado
+    borda: bool,
+}
 
 /// a lista lida na thread; a janela troca em WM_LP_READY
 struct Lista {
@@ -212,6 +231,13 @@ struct S {
     ime: Composicao,
     /// modo foto: tamanho da tela (DIP)
     foto: Option<(f32, f32)>,
+    /// app sendo arrastado (para o Dock) e a janela em camadas com o ícone dele, que segue o ponteiro por cima do Dock
+    arr: Option<ArrDock>,
+    fant: HWND,
+    fant_s: ui::Surface,
+    /// itens recém-adicionados pelo menu de contexto (balançam por 5 s ao abrir para destacar a posição)
+    novos: std::collections::HashSet<String>,
+    novos_at: f64,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -240,7 +266,16 @@ fn s() -> &'static mut S {
         tf: None,
         ime: Composicao::default(),
         foto: None,
+        arr: None,
+        fant: HWND::default(),
+        fant_s: ui::Surface::default(),
+        novos: std::collections::HashSet::new(),
+        novos_at: 0.0,
     })
+}
+fn pulsando_novo(now: f64) -> bool {
+    let st = s();
+    !st.novos.is_empty() && st.novos_at > 0.0 && now - st.novos_at < 5000.0
 }
 fn page_now() -> f32 {
     let st = s();
@@ -310,6 +345,33 @@ pub fn ocultar(name: &str) {
     shell::set_setting("launchpad_ocultos", &if cur.is_empty() { name.to_string() } else { format!("{cur}|{name}") });
     log!("launchpad: \"{name}\" oculto");
 }
+fn remover_extra(parsing: &str) {
+    comum::novoarq::remover_do_launchpad(parsing);
+    let d = dados();
+    d.fixados.retain(|f| !f.eq_ignore_ascii_case(parsing));
+    for p in d.pastas.iter_mut() {
+        p.apps.retain(|a| !a.eq_ignore_ascii_case(parsing));
+    }
+    d.pastas.retain(|p| p.apps.len() >= 2);
+    salvar_dados();
+    let st = s();
+    st.novos.remove(&parsing.to_lowercase());
+    if let Some(pos) = st.all.iter().position(|a| a.extra && a.parsing.eq_ignore_ascii_case(parsing)) {
+        st.all.remove(pos);
+        st.bmps.clear();
+    }
+    log!("launchpad: \"{parsing}\" removido");
+}
+pub fn recarregar_extras() {
+    let st = s();
+    for p in comum::novoarq::extras_launchpad() {
+        if !st.all.iter().any(|a| a.parsing.eq_ignore_ascii_case(&p)) {
+            st.novos.insert(p.to_lowercase());
+        }
+    }
+    dados().lido = false;
+    rescan();
+}
 /// atalhos que não são apps (desinstaladores, manuais, sites)
 fn skip(n: &str) -> bool {
     let l = n.to_lowercase();
@@ -360,6 +422,21 @@ fn loader() {
             }
         }
     }
+    // itens adicionados manualmente pelo menu de contexto (Mesa / Finder)
+    for caminho in comum::novoarq::extras_launchpad() {
+        let p = std::path::Path::new(&caminho);
+        if !p.exists() || found.iter().any(|a| a.parsing.eq_ignore_ascii_case(&caminho)) {
+            continue;
+        }
+        let nome = if p.is_dir() {
+            p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| caminho.clone())
+        } else {
+            p.file_stem().or_else(|| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| caminho.clone())
+        };
+        if !nome.is_empty() {
+            found.push(LApp { name: nome, parsing: caminho, proprio: true, extra: true, ..Default::default() });
+        }
+    }
     // os nossos apps no idioma escolhido (os atalhos do Menu Iniciar e a lista acima têm o nome em inglês). O nome
     // traduzido pode bater com um app do Windows de mesmo nome (Clima → "Hava Durumu", o MSN Weather): no dedup abaixo
     // fica o nosso, senão o do Windows ficava e era escondido como app do sistema
@@ -377,7 +454,7 @@ fn loader() {
         }
     }
     found.sort_by_key(|a| (a.name.to_lowercase(), !(a.proprio || nossos.contains(&a.parsing))));
-    found.dedup_by(|a, b| a.name.eq_ignore_ascii_case(&b.name));
+    found.dedup_by(|a, b| !a.extra && !b.extra && a.name.eq_ignore_ascii_case(&b.name));
     // tamanho em que os ícones aparecem (108 de 1080 da altura da tela, com folga): guardar a 256 px custava ~90 MB
     let keep = ((unsafe { GetSystemMetrics(SM_CYSCREEN) } as f32 * 0.1 * 1.15).ceil() as u32).clamp(96, 256);
     // nova leitura: os ícones de quem já estava na lista são reaproveitados (menos quando um ícone próprio mudou)
@@ -412,7 +489,8 @@ fn loader() {
             (a.w, a.h, a.px, a.mac) = (i.w, i.h, i.px, true);
             continue;
         }
-        if let Some(mut i) = ui::shell_image(&format!("shell:AppsFolder\\{}", a.parsing), 256, false) {
+        let src = if a.proprio { a.parsing.clone() } else { format!("shell:AppsFolder\\{}", a.parsing) };
+        if let Some(mut i) = ui::shell_image(&src, 256, false) {
             ui::trim_to_square(&mut i);
             ui::downscale(&mut i, keep);
             (a.w, a.h, a.px) = (i.w, i.h, i.px);
@@ -504,6 +582,7 @@ pub fn category_name(k: i32) -> String {
 // (AUMID ou caminho), que não muda com o nome nem com o idioma.
 //   %APPDATA%\Shell\launchpad-pastas.txt: uma pasta por linha, "nome<TAB>parsing<TAB>parsing..."
 //   %APPDATA%\Shell\launchpad-fixados.txt: um parsing por linha
+//   %APPDATA%\Shell\launchpad-ordem.txt: ordem personalizada (parsing ou "pasta:<nome>", um por linha)
 // As pastas só existem com launchpad_pastas=1 (desligado por padrão: o Launchpad fica como antes, e o arquivo é
 // ignorado). Fixar é uma ação explícita do menu do app e vale sempre.
 /// no `view`, os valores a partir daqui são pastas (PASTA_BASE + índice da pasta), não índices de `all`
@@ -521,10 +600,12 @@ struct Dados {
     lido: bool,
     pastas: Vec<Pasta>,
     fixados: Vec<String>,
+    /// ordem personalizada da grade (%APPDATA%\Shell\launchpad-ordem.txt): parsing do app ou "pasta:<nome>"
+    ordem: Vec<String>,
     /// os apps de cada pasta (índices de `all`), refeitos no filter(): o desenho de cada quadro não procura nomes
     membros: Vec<Vec<usize>>,
 }
-static DADOS: Global<Dados> = Global::new(Dados { lido: false, pastas: Vec::new(), fixados: Vec::new(), membros: Vec::new() });
+static DADOS: Global<Dados> = Global::new(Dados { lido: false, pastas: Vec::new(), fixados: Vec::new(), ordem: Vec::new(), membros: Vec::new() });
 fn pastas_on() -> bool {
     shell::setting("launchpad_pastas", "0") == "1"
 }
@@ -548,14 +629,54 @@ pub fn estilo() -> &'static str {
 pub fn usa_spotlight() -> bool {
     liquid::on() && estilo() != "classico"
 }
-fn pode_arrastar_pasta() -> bool {
+fn pode_reordenar() -> bool {
     let st = s();
-    pastas_on() && st.query.is_empty() && !(liquid::on() && st.cat > 0)
+    st.query.is_empty() && !(liquid::on() && st.cat > 0)
+}
+fn chave_pasta(nome: &str) -> String {
+    format!("pasta:{nome}")
+}
+fn chave_item(vi: usize) -> Option<String> {
+    if let Some(k) = e_pasta(vi) {
+        dados().pastas.get(k).map(|p| chave_pasta(&p.nome))
+    } else {
+        s().all.get(vi).map(|a| a.parsing.clone())
+    }
+}
+/// tira uma foto da grade visível em `d.ordem`, preservando itens hoje fora da grade
+fn capturar_ordem_visivel() {
+    let vis: Vec<String> = s().view.iter().filter_map(|&vi| chave_item(vi)).collect();
+    if vis.is_empty() {
+        return;
+    }
+    let d = dados();
+    let mut nova = vis;
+    for antigo in &d.ordem {
+        if !nova.iter().any(|k| k.eq_ignore_ascii_case(antigo)) {
+            nova.push(antigo.clone());
+        }
+    }
+    d.ordem = nova;
+}
+fn nome_pasta_unico(base: &str) -> String {
+    let d = dados();
+    if !d.pastas.iter().any(|p| p.nome.eq_ignore_ascii_case(base)) {
+        return base.to_string();
+    }
+    for n in 2..100 {
+        let cand = format!("{base} {n}");
+        if !d.pastas.iter().any(|p| p.nome.eq_ignore_ascii_case(&cand)) {
+            return cand;
+        }
+    }
+    base.to_string()
 }
 fn dados() -> &'static mut Dados {
     let d = DADOS.get();
     if !d.lido {
         d.lido = true;
+        d.pastas.clear();
+        d.fixados.clear();
         // arquivos pequenos (uns poucos KB): ler aqui, na primeira abertura, não atrasa nada
         if let Ok(t) = std::fs::read_to_string(data_path("launchpad-pastas.txt")) {
             for l in t.lines() {
@@ -570,6 +691,9 @@ fn dados() -> &'static mut Dados {
         if let Ok(t) = std::fs::read_to_string(data_path("launchpad-fixados.txt")) {
             d.fixados = t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
         }
+        if let Ok(t) = std::fs::read_to_string(data_path("launchpad-ordem.txt")) {
+            d.ordem = t.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+        }
     }
     d
 }
@@ -578,27 +702,78 @@ fn salvar_dados() {
     let d = dados();
     let pastas: String = d.pastas.iter().map(|p| format!("{}\t{}\n", p.nome.replace(['\t', '\r', '\n'], " "), p.apps.join("\t"))).collect();
     let fixados: String = d.fixados.iter().map(|p| format!("{p}\n")).collect();
+    let ordem: String = d.ordem.iter().map(|p| format!("{p}\n")).collect();
     std::thread::spawn(move || {
         let _ = std::fs::write(data_path("launchpad-pastas.txt"), pastas);
         let _ = std::fs::write(data_path("launchpad-fixados.txt"), fixados);
+        if ordem.is_empty() {
+            let _ = std::fs::remove_file(data_path("launchpad-ordem.txt"));
+        } else {
+            let _ = std::fs::write(data_path("launchpad-ordem.txt"), ordem);
+        }
     });
 }
 fn fixado(parsing: &str) -> bool {
     dados().fixados.iter().any(|f| f.eq_ignore_ascii_case(parsing))
 }
+/// remove pastas que ficaram com um só app, mantendo esse app no lugar da pasta em `d.ordem`
+fn limpar_pastas_unitarias(d: &mut Dados) {
+    for p in d.pastas.iter().filter(|p| p.apps.len() == 1) {
+        let ch = chave_pasta(&p.nome);
+        if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&ch)) {
+            d.ordem[pos] = p.apps[0].clone();
+        }
+    }
+    d.pastas.retain(|p| p.apps.len() >= 2);
+}
 fn fixar(parsing: &str, sim: bool) {
     let d = dados();
     d.fixados.retain(|f| !f.eq_ignore_ascii_case(parsing));
+    let n_fix = d.fixados.len();
     if sim {
         d.fixados.push(parsing.to_string());
         // um app fixado sai da pasta em que estava (aparece no começo, não dentro dela)
         for p in d.pastas.iter_mut() {
             p.apps.retain(|a| !a.eq_ignore_ascii_case(parsing));
         }
-        d.pastas.retain(|p| p.apps.len() >= 2);
+        limpar_pastas_unitarias(d);
+    }
+    if !d.ordem.is_empty() {
+        d.ordem.retain(|o| !o.eq_ignore_ascii_case(parsing));
+        let pos = n_fix.min(d.ordem.len());
+        d.ordem.insert(pos, parsing.to_string());
     }
     log!("launchpad: {parsing} {}", if sim { "fixado no início" } else { "desafixado" });
     salvar_dados();
+}
+/// move um app ou pasta na grade para a posição `hole`; apps soltos antes do último fixado entram na zona fixa
+fn mover_ordem(src_vi: usize, hole: usize) {
+    let Some(src_key) = chave_item(src_vi) else { return };
+    let st = s();
+    let d = dados();
+    let n_fix = st
+        .view
+        .iter()
+        .filter(|&&vi| vi != src_vi && e_pasta(vi).is_none() && d.fixados.iter().any(|f| f.eq_ignore_ascii_case(&st.all[vi].parsing)))
+        .count();
+    let mut vis: Vec<String> = st.view.iter().filter(|&&vi| vi != src_vi).filter_map(|&vi| chave_item(vi)).collect();
+    let dst = hole.min(vis.len());
+    vis.insert(dst, src_key.clone());
+    for antigo in &d.ordem {
+        if !vis.iter().any(|k| k.eq_ignore_ascii_case(antigo)) {
+            vis.push(antigo.clone());
+        }
+    }
+    d.ordem = vis;
+    if e_pasta(src_vi).is_none() {
+        d.fixados.retain(|f| !f.eq_ignore_ascii_case(&src_key));
+        if dst < n_fix {
+            let pos = dst.min(d.fixados.len());
+            d.fixados.insert(pos, src_key);
+        }
+    }
+    salvar_dados();
+    filter();
 }
 /// nome automático, como no Mac: a categoria do app sobre o qual o outro foi solto
 fn nome_auto(nome_app: &str) -> String {
@@ -611,6 +786,7 @@ fn nome_auto(nome_app: &str) -> String {
 }
 /// soltou o app `src` sobre `alvo` (outro app ou uma pasta)
 fn juntar(src: usize, alvo: usize) {
+    capturar_ordem_visivel();
     let st = s();
     let ps = st.all[src].parsing.clone();
     let d = dados();
@@ -622,6 +798,7 @@ fn juntar(src: usize, alvo: usize) {
         Some(k) if k < d.pastas.len() => {
             if d.pastas[k].apps.len() < PASTA_MAX {
                 d.pastas[k].apps.push(ps.clone());
+                d.ordem.retain(|o| !o.eq_ignore_ascii_case(&ps));
                 log!("launchpad: {} entrou na pasta \"{}\"", st.all[src].name, d.pastas[k].nome);
             }
         }
@@ -629,24 +806,41 @@ fn juntar(src: usize, alvo: usize) {
         None => {
             let pa = st.all[alvo].parsing.clone();
             d.fixados.retain(|f| !f.eq_ignore_ascii_case(&pa));
-            let nome = nome_auto(&st.all[alvo].name);
+            let nome = nome_pasta_unico(&nome_auto(&st.all[alvo].name));
+            let pasta_key = chave_pasta(&nome);
+            if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&pa)) {
+                d.ordem[pos] = pasta_key;
+            } else {
+                d.ordem.push(pasta_key);
+            }
+            d.ordem.retain(|o| !o.eq_ignore_ascii_case(&ps));
             log!("launchpad: pasta \"{nome}\" criada com {} e {}", st.all[alvo].name, st.all[src].name);
             d.pastas.push(Pasta { nome, apps: vec![pa, ps] });
         }
     }
-    // a pasta de onde o app saiu pode ter ficado com um só: desfaz (como no Mac)
-    d.pastas.retain(|p| p.apps.len() >= 2);
+    // a pasta de onde o app saiu pode ter ficado com um só: desfaz mantendo o restante no lugar dela
+    limpar_pastas_unitarias(d);
     salvar_dados();
     filter();
 }
-/// tira o app da pasta k; com um só app a pasta se desfaz
+/// tira o app da pasta k; com um só app a pasta se desfaz no lugar dela
 fn tirar_da_pasta(k: usize, ai: usize) {
+    capturar_ordem_visivel();
     let st = s();
     let ps = st.all[ai].parsing.clone();
     let d = dados();
     if let Some(p) = d.pastas.get_mut(k) {
+        let ch = chave_pasta(&p.nome);
         p.apps.retain(|a| !a.eq_ignore_ascii_case(&ps));
         log!("launchpad: {} saiu da pasta \"{}\"", st.all[ai].name, p.nome);
+        let sobrou = (p.apps.len() == 1).then(|| p.apps[0].clone());
+        if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&ch)) {
+            if let Some(restante) = sobrou {
+                d.ordem[pos] = restante;
+            }
+            d.ordem.retain(|o| !o.eq_ignore_ascii_case(&ps));
+            d.ordem.insert((pos + 1).min(d.ordem.len()), ps);
+        }
     }
     d.pastas.retain(|p| p.apps.len() >= 2);
     salvar_dados();
@@ -656,7 +850,17 @@ fn tirar_da_pasta(k: usize, ai: usize) {
 fn desfazer_pasta(k: usize) {
     let d = dados();
     if k < d.pastas.len() {
+        let ch = chave_pasta(&d.pastas[k].nome);
+        let apps = d.pastas[k].apps.clone();
         log!("launchpad: pasta \"{}\" desfeita", d.pastas[k].nome);
+        if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&ch)) {
+            d.ordem.remove(pos);
+            for (j, a) in apps.into_iter().enumerate() {
+                if !d.ordem.iter().any(|o| o.eq_ignore_ascii_case(&a)) {
+                    d.ordem.insert((pos + j).min(d.ordem.len()), a);
+                }
+            }
+        }
         d.pastas.remove(k);
         salvar_dados();
     }
@@ -709,11 +913,20 @@ fn terminar_edicao(manter: bool) {
     }
     p.editando = false;
     let Some(k) = p.aberta else { return };
+    let antes = p.nome_antes.clone();
     let Some(pa) = dados().pastas.get_mut(k) else { return };
     if !manter || pa.nome.trim().is_empty() {
-        pa.nome = if p.nome_antes.trim().is_empty() { tr("Pasta") } else { p.nome_antes.clone() };
+        pa.nome = if antes.trim().is_empty() { tr("Pasta") } else { antes.clone() };
     }
     pa.nome = pa.nome.trim().to_string();
+    let novo = pa.nome.clone();
+    if !antes.is_empty() && !antes.eq_ignore_ascii_case(&novo) {
+        let ch_ant = chave_pasta(&antes);
+        let ch_nov = chave_pasta(&novo);
+        if let Some(o) = dados().ordem.iter_mut().find(|o| o.eq_ignore_ascii_case(&ch_ant)) {
+            *o = ch_nov;
+        }
+    }
     salvar_dados();
     filter();
 }
@@ -759,18 +972,145 @@ fn hit_painel(g: &Geo, p: Ponto) -> i32 {
     }
     -1
 }
-/// um app sendo arrastado no modo de editar (para dentro de outro app/pasta, ou para fora do painel)
+const REORDER_DWELL_MS: f64 = 140.0;
+const MERGE_DWELL_MS: f64 = 180.0;
+
+#[derive(Clone, Copy)]
+enum DragMode {
+    Idle,
+    PendingReorder { hole: usize, since: f64 },
+    HoverMerge { target_vi: usize, since: f64, locked: bool },
+}
+
+/// um item (app ou pasta) sendo arrastado no modo de editar
 struct Arr {
-    ai: usize,
+    vi: usize,
+    src_slot: usize,
+    hole: usize,
     de_pasta: Option<usize>,
     p0: Ponto,
     p: Ponto,
     ativo: bool,
     virou_em: f64,
+    mode: DragMode,
 }
 static ARR: Global<Option<Arr>> = Global::new(None);
+/// posições animadas dos itens na grade durante o arraste (e logo após soltar)
+static ANIM_POS: Global<Option<std::collections::HashMap<usize, (Ponto, usize)>>> = Global::new(None);
+static ANIM_LAST: Global<f64> = Global::new(0.0);
+static ANIM_ATIVO: AtomicBool = AtomicBool::new(false);
+static LAST_DRAG_PAINT: Global<f64> = Global::new(0.0);
+
 fn arrastando() -> bool {
     ARR.get().as_ref().is_some_and(|a| a.ativo)
+}
+fn animando_grade() -> bool {
+    ANIM_ATIVO.load(Ordering::Relaxed)
+}
+fn limpar_anim_grade() {
+    if let Some(m) = ANIM_POS.get().as_mut() {
+        m.clear();
+    }
+    *ANIM_LAST.get() = 0.0;
+    ANIM_ATIVO.store(false, Ordering::Relaxed);
+}
+fn novo_arr(vi: usize, src_slot: usize, de_pasta: Option<usize>, p0: Ponto) -> Arr {
+    Arr { vi, src_slot, hole: src_slot, de_pasta, p0, p: p0, ativo: false, virou_em: 0.0, mode: DragMode::Idle }
+}
+fn slot_visual(idx: usize, src_slot: usize, hole: usize) -> usize {
+    if src_slot < hole && idx > src_slot && idx <= hole {
+        idx - 1
+    } else if src_slot > hole && idx >= hole && idx < src_slot {
+        idx + 1
+    } else {
+        idx
+    }
+}
+fn slot_sob_ponteiro(g: &Geo, p: Ponto) -> usize {
+    let st = s();
+    let col = ((p.x - g.left) / g.step).round().clamp(0.0, (COLS - 1) as f32) as usize;
+    let row = ((p.y - g.top) / g.row_step).round().clamp(0.0, (ROWS - 1) as f32) as usize;
+    (st.page * PER_PAGE + row * COLS + col).min(st.view.len().saturating_sub(1))
+}
+/// testa o alvo de fusão usando a posição visual atual de cada ícone (simétrico em todas as direções)
+fn hit_merge_visual(g: &Geo, p: Ponto, src_slot: usize, hole: usize, atual: Option<usize>) -> Option<usize> {
+    let st = s();
+    let mut melhor: Option<(usize, f32)> = None;
+    for (idx, &vi) in st.view.iter().enumerate() {
+        if idx == src_slot {
+            continue;
+        }
+        let vslot = slot_visual(idx, src_slot, hole);
+        if vslot / PER_PAGE != st.page {
+            continue;
+        }
+        let c = cell_center(g, vslot % PER_PAGE);
+        let raio = g.icon * if atual == Some(vi) { 0.45 } else { 0.42 };
+        let (dx, dy) = ((p.x - c.x).abs(), (p.y - c.y).abs());
+        if dx < raio && dy < raio {
+            let d2 = dx * dx + dy * dy;
+            if melhor.is_none_or(|(_, md)| d2 < md) {
+                melhor = Some((vi, d2));
+            }
+        }
+    }
+    melhor.map(|(vi, _)| vi)
+}
+/// atualiza a intenção de arraste (fundir vs. reordenar) tanto em WM_MOUSEMOVE quanto em WM_LP_FRAME
+fn atualizar_arraste(g: &Geo, now: f64) {
+    let Some(a) = ARR.get().as_mut().filter(|a| a.ativo && a.de_pasta.is_none()) else { return };
+    if sliding() {
+        return;
+    }
+    // virada de página ao encostar na borda esquerda/direita
+    let st = s();
+    if now - a.virou_em > 600.0 && (a.p.x < 48.0 * g.k || a.p.x > g.w - 48.0 * g.k) {
+        let dir = if a.p.x < 48.0 * g.k { -1 } else { 1 };
+        let np = (st.page as i32 + dir).clamp(0, pages() as i32 - 1) as usize;
+        if np != st.page {
+            a.virou_em = now;
+            a.mode = DragMode::Idle;
+            go_page(np as i32);
+            return;
+        }
+    }
+    let pode_fundir = pastas_on() && e_pasta(a.vi).is_none();
+    let cur_merge = match a.mode {
+        DragMode::HoverMerge { target_vi, .. } => Some(target_vi),
+        _ => None,
+    };
+    if pode_fundir {
+        if let Some(target_vi) = hit_merge_visual(g, a.p, a.src_slot, a.hole, cur_merge) {
+            match a.mode {
+                DragMode::HoverMerge { target_vi: t, since, locked } if t == target_vi => {
+                    if !locked && now - since >= MERGE_DWELL_MS {
+                        a.mode = DragMode::HoverMerge { target_vi, since, locked: true };
+                    }
+                }
+                _ => {
+                    a.mode = DragMode::HoverMerge { target_vi, since: now, locked: false };
+                }
+            }
+            return;
+        }
+    }
+    let novo_hole = slot_sob_ponteiro(g, a.p);
+    let dwell = if pode_fundir { REORDER_DWELL_MS } else { 70.0 };
+    if novo_hole != a.hole {
+        match a.mode {
+            DragMode::PendingReorder { hole, since } if hole == novo_hole => {
+                if now - since >= dwell {
+                    a.hole = novo_hole;
+                    a.mode = DragMode::Idle;
+                }
+            }
+            _ => {
+                a.mode = DragMode::PendingReorder { hole: novo_hole, since: now };
+            }
+        }
+    } else {
+        a.mode = DragMode::Idle;
+    }
 }
 fn filter() {
     let st = s();
@@ -784,34 +1124,93 @@ fn filter() {
         .collect();
     let d = dados();
     let por_parsing: std::collections::HashMap<String, usize> = base.iter().map(|&i| (st.all[i].parsing.to_lowercase(), i)).collect();
-    let mut usados = std::collections::HashSet::new();
-    // fixados primeiro, na ordem em que foram fixados
-    let mut view: Vec<usize> = Vec::new();
-    for f in &d.fixados {
-        if let Some(&i) = por_parsing.get(&f.to_lowercase()) {
-            if usados.insert(i) {
-                view.push(i);
-            }
-        }
-    }
     d.membros = d.pastas.iter().map(|_| Vec::new()).collect();
     // com busca ou categoria a lista é plana (os apps de dentro das pastas também aparecem, como no Mac)
     let com_pastas = pastas_on() && q.is_empty() && !cats;
-    let mut resto: Vec<(String, usize)> = Vec::new();
-    if com_pastas {
-        for (k, p) in d.pastas.iter().enumerate() {
-            let m: Vec<usize> = p.apps.iter().filter_map(|a| por_parsing.get(&a.to_lowercase()).copied()).filter(|i| !usados.contains(i)).collect();
-            if m.is_empty() {
-                continue;
+    let mut view: Vec<usize> = Vec::new();
+    if q.is_empty() && !cats && !d.ordem.is_empty() {
+        let mut em_pasta = std::collections::HashSet::new();
+        let mut pasta_por_nome: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        if com_pastas {
+            for (k, p) in d.pastas.iter().enumerate() {
+                let m: Vec<usize> = p.apps.iter().filter_map(|a| por_parsing.get(&a.to_lowercase()).copied()).filter(|i| !em_pasta.contains(i)).collect();
+                if m.is_empty() {
+                    continue;
+                }
+                em_pasta.extend(m.iter().copied());
+                pasta_por_nome.entry(p.nome.to_lowercase()).or_insert(k);
+                d.membros[k] = m;
             }
-            usados.extend(m.iter().copied());
-            resto.push((p.nome.to_lowercase(), PASTA_BASE + k));
-            d.membros[k] = m;
         }
+        let mut usados = std::collections::HashSet::new();
+        let mut pastas_usadas = std::collections::HashSet::new();
+        for ch in &d.ordem {
+            let low = ch.to_lowercase();
+            if let Some(nome) = low.strip_prefix("pasta:") {
+                if com_pastas {
+                    if let Some(&k) = pasta_por_nome.get(nome) {
+                        if pastas_usadas.insert(k) {
+                            view.push(PASTA_BASE + k);
+                        }
+                    }
+                }
+            } else if let Some(&i) = por_parsing.get(&low) {
+                if !em_pasta.contains(&i) && usados.insert(i) {
+                    view.push(i);
+                }
+            }
+        }
+        // apps fixados novos que ainda não estavam em `d.ordem` entram no início
+        let mut novos_fix = Vec::new();
+        for f in &d.fixados {
+            if let Some(&i) = por_parsing.get(&f.to_lowercase()) {
+                if !em_pasta.contains(&i) && usados.insert(i) {
+                    novos_fix.push(i);
+                }
+            }
+        }
+        if !novos_fix.is_empty() {
+            novos_fix.extend(view);
+            view = novos_fix;
+        }
+        // pastas ou apps novos que ainda não têm posição gravada entram ao final em ordem alfabética
+        let mut resto: Vec<(String, usize)> = Vec::new();
+        if com_pastas {
+            for (k, p) in d.pastas.iter().enumerate() {
+                if !d.membros[k].is_empty() && pastas_usadas.insert(k) {
+                    resto.push((p.nome.to_lowercase(), PASTA_BASE + k));
+                }
+            }
+        }
+        resto.extend(base.iter().filter(|i| !em_pasta.contains(i) && !usados.contains(i)).map(|&i| (st.all[i].name.to_lowercase(), i)));
+        resto.sort_by(|a, b| a.0.cmp(&b.0));
+        view.extend(resto.into_iter().map(|(_, v)| v));
+    } else {
+        let mut usados = std::collections::HashSet::new();
+        // fixados primeiro, na ordem em que foram fixados
+        for f in &d.fixados {
+            if let Some(&i) = por_parsing.get(&f.to_lowercase()) {
+                if usados.insert(i) {
+                    view.push(i);
+                }
+            }
+        }
+        let mut resto: Vec<(String, usize)> = Vec::new();
+        if com_pastas {
+            for (k, p) in d.pastas.iter().enumerate() {
+                let m: Vec<usize> = p.apps.iter().filter_map(|a| por_parsing.get(&a.to_lowercase()).copied()).filter(|i| !usados.contains(i)).collect();
+                if m.is_empty() {
+                    continue;
+                }
+                usados.extend(m.iter().copied());
+                resto.push((p.nome.to_lowercase(), PASTA_BASE + k));
+                d.membros[k] = m;
+            }
+        }
+        resto.extend(base.iter().filter(|i| !usados.contains(i)).map(|&i| (st.all[i].name.to_lowercase(), i)));
+        resto.sort_by(|a, b| a.0.cmp(&b.0)); // estável: os apps já vêm em ordem
+        view.extend(resto.into_iter().map(|(_, v)| v));
     }
-    resto.extend(base.iter().filter(|i| !usados.contains(i)).map(|&i| (st.all[i].name.to_lowercase(), i)));
-    resto.sort_by(|a, b| a.0.cmp(&b.0)); // estável: os apps já vêm em ordem
-    view.extend(resto.into_iter().map(|(_, v)| v));
     st.view = view;
     if pn().aberta.is_some_and(|k| d.membros.get(k).is_none_or(|m| m.is_empty())) {
         pn().aberta = None;
@@ -960,15 +1359,19 @@ fn bmp(rt: &ID2D1RenderTarget, i: usize) -> Option<ID2D1Bitmap> {
     }
     if st.bmps[i].is_none() && !st.all[i].px.is_empty() {
         let a = &st.all[i];
-        let mut c = a.px.clone();
-        dock::cela(a.w, a.h, &mut c); // issue #45: o quadrado cinza, como no Dock
-        let sty = ui::icon_style();
-        if sty != "padrao" {
-            ui::style_icon(a.w, a.h, &mut c, &sty);
-        }
-        st.bmps[i] = ui::bitmap(rt, a.w, a.h, &c);
+        st.bmps[i] = ui::bitmap(rt, a.w, a.h, &icone_px(a));
     }
     st.bmps[i].clone()
+}
+/// os pixels do ícone como na grade
+fn icone_px(a: &LApp) -> Vec<u8> {
+    let mut c = a.px.clone();
+    dock::cela(a.w, a.h, &mut c); // issue #45: o quadrado cinza, como no Dock
+    let sty = ui::icon_style();
+    if sty != "padrao" {
+        ui::style_icon(a.w, a.h, &mut c, &sty);
+    }
+    c
 }
 pub fn paint() {
     let st = s();
@@ -980,6 +1383,7 @@ pub fn paint() {
     let Some(dc) = ui::gpu_begin(&mut st.s, (g.w * k).round() as i32, (g.h * k).round() as i32, k) else { return };
     unsafe { paint_on(&dc, &g) };
     ui::gpu_end(&mut st.s);
+    *LAST_DRAG_PAINT.get() = anim::now();
 }
 unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
     let st = s();
@@ -1013,14 +1417,19 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
             dc.DrawBitmap(b, Some(&rf(0.0, 0.0, g.w, g.h)), ease, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
     }
-    let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: ease, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
-    dc.PushLayer(&lp, None);
+    let usar_layer = ease < 0.999;
+    if usar_layer {
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: ease, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        dc.PushLayer(&lp, None);
+    }
     let z = if anim::reduce_motion() { 1.0 } else { 1.10 - 0.10 * zoom_k }; // os ícones chegam um pouco maiores e assentam
     dc.SetTransform(&mat::mul(&mat::scale(z, z, g.w / 2.0, g.h / 2.0), &base));
     let mut zb = Default::default();
     dc.GetTransform(&mut zb);
     let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else {
-        dc.PopLayer();
+        if usar_layer {
+            dc.PopLayer();
+        }
         return;
     };
     let txt = |t: &str, tf: &IDWriteTextFormat, r: RectF, c: Cor| {
@@ -1091,29 +1500,70 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
             }
             f
         });
-        // arraste no modo de editar: o app sai do lugar e o lugar sob o ponteiro acende
-        let (arr_ai, alvo) = match ARR.get().as_ref() {
+        // arraste no modo de editar: o item sai da grade e os outros abrem espaço suavemente
+        let arr_info = match ARR.get().as_ref() {
             Some(a) if a.ativo && a.de_pasta.is_none() => {
-                let h = hit_icon(g, a.p);
-                (Some(a.ai), if h >= 0 && st.view[h as usize] != a.ai { h } else { -1 })
+                let merge_vi = match a.mode {
+                    DragMode::HoverMerge { target_vi, locked: true, .. } => Some(target_vi),
+                    _ => None,
+                };
+                Some((a.vi, a.src_slot, a.hole, merge_vi))
             }
-            _ => (None, -1),
+            _ => None,
         };
+        let dt_anim = {
+            let last = *ANIM_LAST.get();
+            *ANIM_LAST.get() = now;
+            if last > 0.0 { (now - last).clamp(1.0, 64.0) as f32 } else { 16.0 }
+        };
+        let alpha_anim = 1.0 - (-dt_anim / 55.0).exp();
+        let usar_anim = arr_info.is_some() || animando_grade();
+        let mut ainda_animando = false;
+        let anim_map = ANIM_POS.get().get_or_insert_with(std::collections::HashMap::new);
         for pg in p0..=p1 {
             let dx = (pg as f32 - px) * g.w; // a página desliza inteira
             let first = pg * PER_PAGE;
-            for k in 0..PER_PAGE.min(st.view.len().saturating_sub(first)) {
-                let vi = st.view[first + k];
-                let mut c = cell_center(g, k);
+            let iter_range = if arr_info.is_some() { 0..st.view.len() } else { first..(first + PER_PAGE).min(st.view.len()) };
+            for idx in iter_range {
+                let vi = st.view[idx];
+                // o item arrastado sai da grade (vai junto com o ponteiro, desenhado no fim)
+                let (vslot, merge_alvo) = if let Some((arr_vi, src_slot, hole, merge_vi)) = arr_info {
+                    if vi == arr_vi || idx == src_slot {
+                        continue;
+                    }
+                    let vs = slot_visual(idx, src_slot, hole);
+                    if vs / PER_PAGE != pg {
+                        continue;
+                    }
+                    (vs, merge_vi == Some(vi))
+                } else {
+                    (idx, false)
+                };
+                let k = vslot % PER_PAGE;
+                let alvo_c = cell_center(g, k);
+                let mut c = if usar_anim {
+                    let e = anim_map.entry(vi).or_insert((alvo_c, pg));
+                    if e.1 != pg {
+                        *e = (alvo_c, pg);
+                    } else {
+                        let (ddx, ddy) = (alvo_c.x - e.0.x, alvo_c.y - e.0.y);
+                        if ddx.hypot(ddy) > 0.5 {
+                            e.0.x += ddx * alpha_anim;
+                            e.0.y += ddy * alpha_anim;
+                            ainda_animando = true;
+                        } else {
+                            e.0 = alvo_c;
+                        }
+                    }
+                    e.0
+                } else {
+                    alvo_c
+                };
                 c.x += dx;
                 if c.x < -g.step || c.x > g.w + g.step {
                     continue;
                 }
-                // o app que está sendo arrastado sai da grade (vai junto com o ponteiro, desenhado no fim)
-                if arr_ai.is_some_and(|a| a == vi) {
-                    continue;
-                }
-                if alvo == (first + k) as i32 && pg == st.page {
+                if merge_alvo && pg == st.page {
                     // soltar aqui junta numa pasta: o lugar acende, como no Mac
                     let a = g.icon * 1.08;
                     br.SetColor(&col(1.0, 1.0, 1.0, 0.28));
@@ -1128,7 +1578,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     let a = g.icon * 0.86;
                     let dr = rf(c.x - a / 2.0, c.y - a / 2.0, c.x + a / 2.0, c.y + a / 2.0);
                     desenha_pasta(dc, &rt, &br, dr, pk);
-                    if (first + k) as i32 == st.press {
+                    if idx as i32 == st.press {
                         br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
                         dc.FillRoundedRectangle(&comum::rr(dr, a * 0.24, a * 0.24), &br);
                     }
@@ -1144,16 +1594,20 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                 let ai = vi;
                 let art = if st.all[ai].mac { g.icon } else { g.icon * 0.80 };
                 let dr = rf(c.x - art / 2.0, c.y - art / 2.0, c.x + art / 2.0, c.y + art / 2.0);
-                if st.jiggle {
-                    // balança uns 2 graus, cada um no seu ritmo
-                    let tt = ((now - st.jiggle_at) / 1000.0) as f32;
-                    let ang = 2.0 * (tt * 6.2832 * 3.4 + k as f32 * 1.7).sin();
+                let novo_balanco = !st.jiggle && st.novos.contains(&st.all[ai].parsing.to_lowercase()) && pulsando_novo(now);
+                if st.jiggle || novo_balanco {
+                    // balança uns 2 graus, cada um no seu ritmo (no novo, desacelera no fim até parar)
+                    let tt = ((now - if st.jiggle { st.jiggle_at } else { st.novos_at }) / 1000.0) as f32;
+                    let amp = if st.jiggle { 2.0 } else { 2.0 * ((5.0 - tt) / 0.5).clamp(0.0, 1.0) };
+                    let ang = amp * (tt * 6.2832 * 3.4 + k as f32 * 1.7).sin();
                     dc.SetTransform(&mat::mul(&mat::rot(ang, c.x, c.y), &zb));
                 }
                 if let Some(b) = bmp(&rt, ai) {
                     // PR #518 (Enesuygurs): tremendo, a tela inteira é redesenhada a cada quadro e o cúbico de alta
-                    // qualidade em ~35 ícones girados engasgava em notebook com duas GPUs; girando, o linear não se vê
-                    dc.DrawBitmap(&b, Some(&dr), 1.0, if st.jiggle { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
+                    // qualidade em ~35 ícones girados engasgava em notebook com duas GPUs; girando, o linear não se vê.
+                    // O app sendo arrastado para o Dock fica apagado no lugar dele.
+                    let op = if st.arr.as_ref().is_some_and(|a| a.vi == first + k) { 0.3 } else { 1.0 };
+                    dc.DrawBitmap(&b, Some(&dr), op, if st.jiggle || novo_balanco || usar_anim { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
                 }
                 if st.jiggle {
                     let r = 12.0 * g.k;
@@ -1163,10 +1617,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
                     dc.DrawEllipse(&ell(xc, r, r), &br, 1.2 * g.k, None);
                     let q = r * 0.42;
-                    dc.DrawLine(pt(xc.x - q, xc.y - q), pt(xc.x + q, xc.y + q), &br, 2.0 * g.k, None);
-                    dc.DrawLine(pt(xc.x - q, xc.y + q), pt(xc.x + q, xc.y - q), &br, 2.0 * g.k, None);
+                    draw_strokes(dc, &br, &[(pt(xc.x - q, xc.y - q), pt(xc.x + q, xc.y + q)), (pt(xc.x - q, xc.y + q), pt(xc.x + q, xc.y - q))], 2.0 * g.k, None);
                 }
-                if (first + k) as i32 == st.press {
+                if idx as i32 == st.press {
                     br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
                     dc.FillRoundedRectangle(&comum::rr(dr, art * 0.2, art * 0.2), &br);
                 }
@@ -1181,9 +1634,15 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     txt(&nome, &tf_label, rf(lr.left, lr.top + 1.0, lr.right, lr.bottom + 1.0), col(0.0, 0.0, 0.0, 0.35));
                     txt(&nome, &tf_label, lr, col(1.0, 1.0, 1.0, 0.96));
                 }
-                if st.jiggle {
+                if st.jiggle || novo_balanco {
                     dc.SetTransform(&zb);
                 }
+            }
+        }
+        if usar_anim {
+            ANIM_ATIVO.store(ainda_animando, Ordering::Relaxed);
+            if !ainda_animando && arr_info.is_none() {
+                anim_map.clear();
             }
         }
         if st.view.is_empty() {
@@ -1201,19 +1660,24 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         if pn().aberta.is_some() {
             desenha_painel(dc, &rt, &br, g, &tf_label, now, &zb);
         }
-        // o app arrastado, por cima de tudo, seguindo o ponteiro
+        // o item arrastado (app ou pasta), por cima de tudo, seguindo o ponteiro
         if let Some(a) = ARR.get().as_ref().filter(|a| a.ativo) {
             dc.SetTransform(&base);
-            if let Some(b) = bmp(&rt, a.ai) {
-                let art = g.icon * if st.all[a.ai].mac { 1.08 } else { 0.86 };
+            if let Some(pk) = e_pasta(a.vi) {
+                let art = g.icon * 0.94;
+                desenha_pasta(dc, &rt, &br, rf(a.p.x - art / 2.0, a.p.y - art / 2.0, a.p.x + art / 2.0, a.p.y + art / 2.0), pk);
+            } else if let Some(b) = bmp(&rt, a.vi) {
+                let art = g.icon * if st.all[a.vi].mac { 1.08 } else { 0.86 };
                 dc.DrawBitmap(&b, Some(&rf(a.p.x - art / 2.0, a.p.y - art / 2.0, a.p.x + art / 2.0, a.p.y + art / 2.0)), 0.92, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
             }
         }
     }
     dc.SetTransform(&base);
-    dc.PopLayer();
+    if usar_layer {
+        dc.PopLayer();
+    }
 }
-/// o ícone da pasta: um quadrado claro translúcido com os 9 primeiros apps em miniatura (3 × 3), como no Mac
+/// o ícone da pasta: um quadrado claro translúcido com os apps em miniatura (2 × 2 até 4 apps, 3 × 3 acima disso)
 unsafe fn desenha_pasta(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, dr: RectF, k: usize) {
     let a = dr.right - dr.left;
     br.SetColor(&col(1.0, 1.0, 1.0, 0.24));
@@ -1221,11 +1685,12 @@ unsafe fn desenha_pasta(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID
     br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
     dc.DrawRoundedRectangle(&comum::rr(dr, a * 0.24, a * 0.24), br, 1.0, None);
     let membros = dados().membros.get(k).cloned().unwrap_or_default();
+    let grade = if membros.len() <= 4 { 2 } else { 3 };
     let m = a * 0.13;
-    let cel = (a - m * 2.0) / 3.0;
+    let cel = (a - m * 2.0) / grade as f32;
     let ic = cel * 0.84;
-    for (j, &ai) in membros.iter().take(9).enumerate() {
-        let (cx, cy) = (dr.left + m + cel * ((j % 3) as f32 + 0.5), dr.top + m + cel * ((j / 3) as f32 + 0.5));
+    for (j, &ai) in membros.iter().take(grade * grade).enumerate() {
+        let (cx, cy) = (dr.left + m + cel * ((j % grade) as f32 + 0.5), dr.top + m + cel * ((j / grade) as f32 + 0.5));
         if let Some(b) = bmp(rt, ai) {
             dc.DrawBitmap(&b, Some(&rf(cx - ic / 2.0, cy - ic / 2.0, cx + ic / 2.0, cy + ic / 2.0)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
@@ -1272,7 +1737,7 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
     }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.97));
     dc.DrawText(&w(&mostra), &tf, &pg.titulo, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-    let arr = ARR.get().as_ref().filter(|a| a.ativo && a.de_pasta == Some(k)).map(|a| a.ai);
+    let arr = ARR.get().as_ref().filter(|a| a.ativo && a.de_pasta == Some(k)).map(|a| a.vi);
     let mut zp = Default::default();
     dc.GetTransform(&mut zp);
     for (i, &ai) in membros.iter().enumerate().take(PASTA_MAX) {
@@ -1312,12 +1777,14 @@ fn close() {
     let mut q = std::mem::take(&mut st.query);
     st.ime.cancela(st.wnd, &mut q);
     st.query = q;
+    cancela_arraste();
     if !st.open || st.closing {
         return;
     }
     st.jiggle = false; // PR #518 (Enesuygurs): fechar também sai do modo tremendo (o relógio de quadros não fica ligado)
     fechar_pasta();
     *ARR.get() = None;
+    limpar_anim_grade();
     st.closing = true;
     st.closing_at = anim::now();
     if *COMP_ON.get() {
@@ -1335,6 +1802,7 @@ fn launch(i: usize) {
     if i >= st.all.len() {
         return;
     }
+    st.novos.remove(&st.all[i].parsing.to_lowercase());
     if st.all[i].proprio {
         // app nosso sem atalho: o exe direto
         unsafe {
@@ -1400,6 +1868,95 @@ fn screen_pt(h: HWND, l: LPARAM) -> POINT {
         let _ = ClientToScreen(h, &mut sp);
     }
     sp
+}
+/// o app (parsing de shell:AppsFolder) já está fixo no Dock
+fn no_dock(parsing: &str) -> bool {
+    let exe = exe_de(parsing);
+    apps::list().iter().any(|a| a.pinned && (a.id == format!("aumid:{}", parsing.to_lowercase()) || (!exe.is_empty() && a.exe.eq_ignore_ascii_case(&exe))))
+}
+// ---- arrastar um app para o Dock (como no Mac): o ícone segue o ponteiro numa janela em camadas (por cima do Dock); no
+// Dock os fixos abrem espaço e, solto ali, o app fica fixo nesse lugar e o Launchpad continua aberto. Solto em outro
+// lugar, nada acontece.
+/// o ícone arrastado sob o ponteiro (sp: tela, px); na primeira vez desenha o app `desenha` (índice em all)
+fn move_fantasma(sp: POINT, desenha: Option<usize>) {
+    let st = s();
+    let Some(a) = st.arr.as_ref() else { return };
+    let k = ui::scale(st.wnd);
+    let px = (a.lado * k).ceil() as i32;
+    let pos = POINT { x: sp.x + (a.off.x * k).round() as i32 - px / 2, y: sp.y + (a.off.y * k).round() as i32 - px / 2 };
+    if let Some(ai) = desenha {
+        let lado = a.lado;
+        let app = &st.all[ai];
+        let Some(rt) = ui::begin(&mut st.fant_s, px, px, k) else { return };
+        if !app.px.is_empty() {
+            if let Some(b) = ui::bitmap(&rt, app.w, app.h, &icone_px(app)) {
+                let r = rf(0.0, 0.0, lado, lado);
+                unsafe {
+                    match rt.cast::<ID2D1DeviceContext>() {
+                        Ok(dc) => dc.DrawBitmap(&b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None),
+                        Err(_) => rt.DrawBitmap(&b, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None),
+                    }
+                }
+            }
+        }
+        ui::end(&mut st.fant_s, true, pos);
+    }
+    unsafe {
+        let _ = SetWindowPos(st.fant, HWND_TOPMOST, pos.x, pos.y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+}
+/// apertou o ícone vi (de view) em p0 e mexeu além do limite de arrasto do Windows
+fn comeca_arraste(h: HWND, vi: usize, p0: Ponto, l: LPARAM) {
+    let st = s();
+    let g = layout();
+    let ai = st.view[vi];
+    let c = cell_center(&g, vi.saturating_sub(st.page * PER_PAGE));
+    let art = if st.all[ai].mac { g.icon } else { g.icon * 0.80 };
+    let (parsing, name) = (st.all[ai].parsing.clone(), st.all[ai].name.clone());
+    let no_dock = no_dock(&parsing);
+    log!("launchpad: arrastando {name}{}", if no_dock { " (já está no Dock)" } else { "" });
+    st.arr = Some(ArrDock { vi, parsing, name, off: pt(c.x - p0.x, c.y - p0.y), lado: art * 1.1, no_dock, borda: false });
+    move_fantasma(screen_pt(h, l), Some(ai));
+    arrasta(h, l);
+}
+/// o ponteiro andou com o app: o ícone vai junto, o Dock abre espaço; parado perto da borda da tela, troca de página
+fn arrasta(h: HWND, l: LPARAM) {
+    let st = s();
+    let sp = screen_pt(h, l);
+    move_fantasma(sp, None);
+    let Some(a) = st.arr.as_mut() else { return };
+    let sobre = !a.no_dock && dock::external_drag(Some(sp));
+    let (p, g) = (lp_pt(l), layout());
+    let borda = !sobre && (p.x < 40.0 * g.k || p.x > g.w - 40.0 * g.k);
+    if borda != a.borda {
+        a.borda = borda;
+        unsafe {
+            if borda {
+                SetTimer(h, T_LP_BORDA, 600, None);
+            } else {
+                let _ = KillTimer(h, T_LP_BORDA);
+            }
+        }
+    }
+}
+/// o app volta para o lugar e nada acontece (fechou, perdeu o mouse...)
+fn cancela_arraste() {
+    let st = s();
+    if st.arr.take().is_none() {
+        return;
+    }
+    unsafe {
+        let _ = KillTimer(st.wnd, T_LP_BORDA);
+        let _ = ShowWindow(st.fant, SW_HIDE);
+    }
+    dock::external_drag(None);
+}
+unsafe extern "system" fn fant_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
+    match m {
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        _ => DefWindowProcW(h, m, wp, l),
+    }
 }
 /// botão direito: num app, o menu do shell do Windows (no visual do Mac) com Ocultar/Alterar Ícone/Restaurar/Renomear;
 /// no fundo, Ocultar Apps do Sistema e Trazer de Volta
@@ -1479,26 +2036,33 @@ fn right_click(h: HWND, l: LPARAM) {
         return;
     }
     let i = st.view[hit as usize];
-    let (name, exe) = (st.all[i].name.clone(), exe_de(&st.all[i].parsing));
+    let (name, exe, is_proprio, is_extra) = (st.all[i].name.clone(), exe_de(&st.all[i].parsing), st.all[i].proprio, st.all[i].extra);
     // ícone próprio (como o Obter Informações do Mac): escolher outro ou voltar ao original
-    let mut extra = vec![MItem::new(tr("Ocultar do Launchpad"), 2).icon(0xED1A), MItem::new(tr("Alterar Ícone…"), 3).icon(0xEB9F)];
+    let mut extra = vec![
+        if is_extra { MItem::new(tr("Remover do Launchpad"), 2).icon(0xE77A) } else { MItem::new(tr("Ocultar do Launchpad"), 2).icon(0xED1A) },
+        MItem::new(tr("Alterar Ícone…"), 3).icon(0xEB9F),
+    ];
     if apps::has_custom_icon(&name, &exe) {
         extra.push(MItem::new(tr("Restaurar Ícone Original"), 4).icon(0xE7A7));
     }
     extra.push(MItem::new(tr("Renomear…"), 5).icon(0xE8AC)); // pedido no Discord
     // issue #556: fixar no Dock direto do Launchpad, sem abrir o app antes
     let parsing = st.all[i].parsing.clone();
-    let no_dock = apps::list().iter().any(|a| a.pinned && (a.id == format!("aumid:{}", parsing.to_lowercase()) || (!exe.is_empty() && a.exe.eq_ignore_ascii_case(&exe))));
-    if !no_dock {
+    if !no_dock(&parsing) {
         extra.push(MItem::new(tr("Manter no Dock"), 6).icon(0xE718));
     }
     // pedido no Discord (The Reaper): os mais usados no começo da primeira página
     let fix = fixado(&parsing);
     extra.push(if fix { MItem::new(tr("Desafixar do Início"), 7).icon(0xE77A) } else { MItem::new(tr("Fixar no Início"), 7).icon(0xE840) });
-    let path = format!("shell:AppsFolder\\{}", st.all[i].parsing);
+    let (dir_menu, path) = if is_proprio {
+        let dir = std::path::Path::new(&parsing).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        (dir, parsing.clone())
+    } else {
+        ("shell:AppsFolder".to_string(), format!("shell:AppsFolder\\{}", parsing))
+    };
     ctxmenu::extra_next(extra);
     let shift = unsafe { GetKeyState(VK_SHIFT.0 as i32) } < 0;
-    let res = ctxmenu::show(h, sp, "shell:AppsFolder", &[path], shift);
+    let res = ctxmenu::show(h, sp, &dir_menu, &[path], shift);
     ctxmenu::extra_next(Vec::new());
     log!("launchpad: menu de {name}{}", if res.chosen { " (comando escolhido)" } else { "" });
     if res.chosen && res.extra == 0 {
@@ -1507,7 +2071,11 @@ fn right_click(h: HWND, l: LPARAM) {
     }
     match res.extra {
         2 => {
-            ocultar(&name);
+            if is_extra {
+                remover_extra(&parsing);
+            } else {
+                ocultar(&name);
+            }
             filter();
             paint();
         }
@@ -1521,7 +2089,13 @@ fn right_click(h: HWND, l: LPARAM) {
             apps::renomear(&name, &exe);
         }
         6 => {
-            let ok = apps::pin_apps_folder(&parsing, &name);
+            let ok = if is_proprio && apps::is_program_file(&parsing) {
+                apps::pin_path(&parsing, -1)
+            } else if is_proprio && std::path::Path::new(&parsing).is_dir() {
+                dock::fixar_pastas(&[parsing.clone()]) > 0
+            } else {
+                apps::pin_apps_folder(&parsing, &name, -1)
+            };
             log!("launchpad: {name} {} no Dock", if ok { "fixado" } else { "não pôde ser fixado" });
             if ok {
                 dock::update();
@@ -1573,20 +2147,37 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 }
                 return LRESULT(0);
             }
+            if wp.0 == T_LP_BORDA {
+                // arrastando um app, parado perto da borda: a página do lado (e de novo a cada 600 ms)
+                let mut c = POINT::default();
+                let mut wr = RECT::default();
+                let _ = GetCursorPos(&mut c);
+                let _ = GetWindowRect(h, &mut wr);
+                let (k, g) = (ui::scale(h), layout());
+                let x = (c.x - wr.left) as f32 / k;
+                if st.arr.is_none() {
+                    let _ = KillTimer(h, T_LP_BORDA);
+                } else if x < 40.0 * g.k {
+                    go_page(st.page as i32 - 1);
+                } else if x > g.w - 40.0 * g.k {
+                    go_page(st.page as i32 + 1);
+                }
+                return LRESULT(0);
+            }
             if wp.0 == T_LP_HOLD {
                 // segurou o ícone: modo tremendo
                 let _ = KillTimer(h, T_LP_HOLD);
-                // pastas ligadas: o app segurado já pode ser arrastado (mover sem soltar o botão), como no Mac
-                if pode_arrastar_pasta() && !st.jiggle && !usa_spotlight() {
+                // o item segurado já pode ser arrastado (mover sem soltar o botão), como no Mac
+                if pode_reordenar() && !st.jiggle && !usa_spotlight() {
                     let p0 = ARRASTE.get().map(|a| a.0).unwrap_or(pt(0.0, 0.0));
                     let pa = pn();
                     let alvo = match pa.aberta {
-                        Some(k) if pa.press >= 0 => dados().membros.get(k).and_then(|m| m.get(pa.press as usize)).map(|&ai| (ai, Some(k))),
-                        None if st.press >= 0 => Some(st.view[st.press as usize]).filter(|v| e_pasta(*v).is_none()).map(|ai| (ai, None)),
+                        Some(k) if pa.press >= 0 && pastas_on() => dados().membros.get(k).and_then(|m| m.get(pa.press as usize)).map(|&ai| (ai, 0, Some(k))),
+                        None if st.press >= 0 => Some((st.view[st.press as usize], st.press as usize, None)),
                         _ => None,
                     };
-                    if let Some((ai, de_pasta)) = alvo {
-                        *ARR.get() = Some(Arr { ai, de_pasta, p0, p: p0, ativo: false, virou_em: 0.0 });
+                    if let Some((vi, src_slot, de_pasta)) = alvo {
+                        *ARR.get() = Some(novo_arr(vi, src_slot, de_pasta, p0));
                     }
                     if pa.press >= 0 {
                         pa.press = -1;
@@ -1612,11 +2203,19 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             if (GetQueueStatus(QS_MOUSEBUTTON | QS_KEY) >> 16) != 0 {
                 return LRESULT(0);
             }
-            // tremendo: um quadro sim, um não (o balanço é lento; metade do trabalho da GPU)
-            if st.jiggle && !st.closing && PULA.fetch_add(1, Ordering::Relaxed) & 1 == 1 {
+            let drag = arrastando();
+            // tremendo (sem arrastar): um quadro sim, um não (o balanço é lento; metade do trabalho da GPU)
+            if st.jiggle && !drag && !animando_grade() && !st.closing && PULA.fetch_add(1, Ordering::Relaxed) & 1 == 1 {
                 return LRESULT(0);
             }
             let now = anim::now();
+            if (drag || animando_grade()) && now - *LAST_DRAG_PAINT.get() < 14.0 {
+                return LRESULT(0);
+            }
+            if drag {
+                let g = layout();
+                atualizar_arraste(&g, now);
+            }
             if st.closing && now - st.closing_at >= ANIM_MS {
                 ui::frame_clock(h, WM_LP_FRAME, false);
                 st.closing = false;
@@ -1624,7 +2223,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 let _ = ShowWindow(h, SW_HIDE);
                 return LRESULT(0);
             }
-            if !st.closing && now - st.opened_at >= 650.0 && !sliding() && !st.jiggle && !pn_animando() {
+            if !st.novos.is_empty() && st.novos_at > 0.0 && !pulsando_novo(now) {
+                st.novos.clear();
+                st.novos_at = 0.0;
+            }
+            if !st.closing && now - st.opened_at >= 650.0 && !sliding() && !st.jiggle && !pn_animando() && !pulsando_novo(now) && !drag && !animando_grade() {
                 ui::frame_clock(h, WM_LP_FRAME, false); // a mola assenta
             }
             paint();
@@ -1666,7 +2269,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                     if st.jiggle {
                         let k = pn().aberta.unwrap();
                         if let Some(&ai) = dados().membros.get(k).and_then(|m| m.get(pn().press as usize)) {
-                            *ARR.get() = Some(Arr { ai, de_pasta: Some(k), p0: p, p, ativo: false, virou_em: 0.0 });
+                            *ARR.get() = Some(novo_arr(ai, 0, Some(k), p));
                         }
                         pn().press = -1;
                     } else {
@@ -1681,11 +2284,11 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             if st.press >= 0 {
                 SetTimer(h, T_LP_HOLD, 650, None);
             }
-            // tremendo com as pastas ligadas: o app apertado pode ser arrastado para cima de outro
-            if st.jiggle && pode_arrastar_pasta() {
+            // tremendo: qualquer app ou pasta pode ser arrastado (reordenar ou fundir em pasta)
+            if st.jiggle && pode_reordenar() {
                 let hit = hit_icon(&g, p);
-                if hit >= 0 && e_pasta(st.view[hit as usize]).is_none() {
-                    *ARR.get() = Some(Arr { ai: st.view[hit as usize], de_pasta: None, p0: p, p, ativo: false, virou_em: 0.0 });
+                if hit >= 0 {
+                    *ARR.get() = Some(novo_arr(st.view[hit as usize], hit as usize, None, p));
                 }
             }
             SetCapture(h);
@@ -1693,36 +2296,58 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_MOUSEMOVE => {
-            // arrastando um app (modo de editar): ele segue o ponteiro; parado na borda da tela, a página vira
+            // arrastando um item (modo de editar): segue o ponteiro; reordena ou cria pasta com atraso suave
             if GetCapture() == h {
                 if let Some(a) = ARR.get().as_mut() {
                     let p = lp_pt(l);
                     a.p = p;
-                    if !a.ativo && (p.x - a.p0.x).hypot(p.y - a.p0.y) > 10.0 {
+                    let ativou = !a.ativo && (p.x - a.p0.x).hypot(p.y - a.p0.y) > 10.0;
+                    if ativou {
                         a.ativo = true;
                         let _ = KillTimer(h, T_LP_HOLD);
                         st.press = -1;
                         pn().press = -1;
                         JIGGLE_SOLTAR.store(false, Ordering::Relaxed);
+                        ui::frame_clock(h, WM_LP_FRAME, true);
                     }
                     if a.ativo {
-                        let g = layout();
                         let agora = anim::now();
-                        if a.de_pasta.is_none() && agora - a.virou_em > 800.0 && (p.x < 40.0 * g.k || p.x > g.w - 40.0 * g.k) {
-                            a.virou_em = agora;
-                            go_page(st.page as i32 + if p.x < 40.0 * g.k { -1 } else { 1 });
+                        // limita o cálculo e o redesenho no WM_MOUSEMOVE a ~60 Hz (mouses 1000 Hz não afogam a GPU)
+                        if ativou || agora - *LAST_DRAG_PAINT.get() >= 14.0 {
+                            let g = layout();
+                            atualizar_arraste(&g, agora);
+                            paint();
                         }
-                        paint();
                     }
                     return LRESULT(0);
                 }
+            }
+            if GetCapture() == h && st.arr.is_some() {
+                arrasta(h, l);
+                return LRESULT(0);
             }
             // issue #505: arrastar para o lado (dedo no tablet, ou o mouse) troca de página, como no Mac
             if GetCapture() == h && !st.jiggle && pn().aberta.is_none() {
                 if let Some((p0, false)) = *ARRASTE.get() {
                     let p = lp_pt(l);
                     let (dx, dy) = (p.x - p0.x, p.y - p0.y);
-                    if dx.abs() > 60.0 && dx.abs() > dy.abs() * 1.5 {
+                    // apertou um ícone e mexeu além do limite de arrasto do Windows: o app vai junto (para o Dock)
+                    let lim = (GetSystemMetrics(SM_CXDRAG).max(GetSystemMetrics(SM_CYDRAG)) as f32 / ui::scale(h)).max(6.0);
+                    // review do !68: só quando o ponteiro vai mais na direção do Dock do que para o lado; senão continua sendo
+                    // o deslizar que troca de página (issue #505), mesmo começando num ícone
+                    let rumo_dock = match dock::posicao() {
+                        1 => -dx > dy.abs(),
+                        2 => dx > dy.abs(),
+                        _ => dy > dx.abs(),
+                    };
+                    if st.press >= 0 && (st.press as usize) < st.view.len() && dx.abs().max(dy.abs()) > lim && rumo_dock {
+                        *ARRASTE.get() = Some((p0, true)); // o soltar não é clique (nem fecha o Launchpad)
+                        let _ = KillTimer(h, T_LP_HOLD);
+                        let vi = st.press as usize;
+                        st.press = -1;
+                        comeca_arraste(h, vi, p0, l);
+                        paint();
+                    } else if dx.abs() > 60.0 && dx.abs() > dy.abs() * 1.5 {
                         *ARRASTE.get() = Some((p0, true));
                         let _ = KillTimer(h, T_LP_HOLD);
                         st.press = -1;
@@ -1734,11 +2359,30 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
+            let arr = st.arr.take(); // antes do ReleaseCapture: o WM_CAPTURECHANGED dele não cancela o arraste
             let _ = ReleaseCapture();
             let _ = KillTimer(h, T_LP_HOLD);
+            if let Some(a) = arr {
+                // soltou o app arrastado: no Dock fica fixo onde o espaço abriu; em outro lugar, nada
+                let _ = KillTimer(h, T_LP_BORDA);
+                let _ = ShowWindow(st.fant, SW_HIDE);
+                *ARRASTE.get() = None;
+                DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
+                st.press = -1;
+                if !a.no_dock {
+                    if let Some(at) = dock::external_drop(screen_pt(h, l)) {
+                        let ok = apps::pin_apps_folder(&a.parsing, &a.name, at);
+                        log!("launchpad: {} {} no Dock pelo arraste (lugar {at})", a.name, if ok { "fixado" } else { "não pôde ser fixado" });
+                        if ok {
+                            dock::update();
+                        }
+                    }
+                }
+                paint();
+                return LRESULT(0);
+            }
             if let Some(a) = ARR.get().take().filter(|a| a.ativo) {
-                // soltou o app arrastado: sobre outro app cria a pasta, sobre uma pasta entra nela; tirado de dentro
-                // do painel e solto fora dele, sai da pasta
+                // soltou o item arrastado: sobre outro app/pasta (em modo fusão) junta; senão reordena na grade
                 *ARRASTE.get() = None;
                 DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
                 JIGGLE_SOLTAR.store(false, Ordering::Relaxed);
@@ -1748,13 +2392,30 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                     Some(k) => {
                         let n = dados().membros.get(k).map_or(0, |m| m.len());
                         if !dentro(&painel_geo(&g, n).r, p) {
-                            tirar_da_pasta(k, a.ai);
+                            tirar_da_pasta(k, a.vi);
                         }
                     }
                     None => {
-                        let hit = hit_icon(&g, p);
-                        if hit >= 0 && st.view[hit as usize] != a.ai {
-                            juntar(a.ai, st.view[hit as usize]);
+                        let merge_target = match a.mode {
+                            DragMode::HoverMerge { target_vi, .. } => Some(target_vi),
+                            _ => None,
+                        };
+                        if let Some(alvo_vi) = merge_target.filter(|&tv| tv != a.vi && e_pasta(a.vi).is_none() && pastas_on()) {
+                            juntar(a.vi, alvo_vi);
+                            ANIM_ATIVO.store(true, Ordering::Relaxed);
+                            ui::frame_clock(h, WM_LP_FRAME, true);
+                        } else {
+                            let dest = match a.mode {
+                                DragMode::PendingReorder { hole, .. } => hole,
+                                _ => a.hole,
+                            };
+                            // faz o próprio ícone solto deslizar suavemente do ponteiro até a nova casa
+                            ANIM_POS.get().get_or_insert_with(std::collections::HashMap::new).insert(a.vi, (p, st.page));
+                            ANIM_ATIVO.store(true, Ordering::Relaxed);
+                            if dest != a.src_slot {
+                                mover_ordem(a.vi, dest);
+                            }
+                            ui::frame_clock(h, WM_LP_FRAME, true);
                         }
                     }
                 }
@@ -1829,8 +2490,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 let hit = hit_icon(&g, p);
                 let pasta = (hit >= 0).then(|| e_pasta(st.view[hit as usize])).flatten();
                 if let Some(r) = removed {
-                    let name = st.all[r].name.clone();
-                    ocultar(&name);
+                    if st.all[r].extra {
+                        let parsing = st.all[r].parsing.clone();
+                        remover_extra(&parsing);
+                    } else {
+                        let name = st.all[r].name.clone();
+                        ocultar(&name);
+                    }
                     filter();
                 } else if let Some(k) = pasta {
                     abrir_pasta(k, false); // tremendo, a pasta abre e continua no modo de editar
@@ -1877,6 +2543,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 }
             }
             paint();
+            return LRESULT(0);
+        }
+        WM_CAPTURECHANGED => {
+            // outra janela tomou o mouse no meio do arraste: o app volta e nada acontece
+            if st.arr.is_some() && l.0 != h.0 as isize {
+                cancela_arraste();
+                paint();
+            }
             return LRESULT(0);
         }
         WM_RBUTTONUP => {
@@ -2043,6 +2717,13 @@ pub fn create(hi: HINSTANCE) -> bool {
         let _ = SetPropW(st.wnd, w!("MicrosoftTabletPenServiceProperty"), HANDLE(0x0001_0001 as *mut _));
     }
     apps::ours().push(st.wnd);
+    unsafe {
+        // o ícone do app arrastado para o Dock (por cima dele; não pega o mouse nem o foco)
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(fant_proc), hInstance: hi, lpszClassName: w!("ShellLaunchpadArraste"), ..Default::default() });
+        st.fant = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT, w!("ShellLaunchpadArraste"), w!(""), WS_POPUP, 0, 0, 10, 10, None, None, hi, None).unwrap_or_default();
+    }
+    st.fant_s.hwnd = st.fant;
+    apps::ours().push(st.fant);
     st.s.hwnd = st.wnd;
     ui::gpu_soltar_escondida(&mut st.s); // escondido há 2 min: solta os buffers da tela cheia
     scan();
@@ -2107,6 +2788,7 @@ pub fn toggle() {
     *ARRASTE.get() = None;
     fechar_pasta();
     *ARR.get() = None;
+    limpar_anim_grade();
     st.cat = 0;
     let at = SCANNED_AT.load(Ordering::Relaxed);
     if at != 0 && unsafe { GetTickCount64() } - at > 5 * 60 * 1000 {
@@ -2118,6 +2800,10 @@ pub fn toggle() {
     DESCEU.store(false, std::sync::atomic::Ordering::Relaxed);
     st.closing = false;
     st.opened_at = anim::now();
+    if !st.novos.is_empty() {
+        st.novos_at = st.opened_at;
+        ui::frame_clock(st.wnd, WM_LP_FRAME, true);
+    }
     if *COMP_ON.get() {
         // a grade pronta (parada) e as curvas entregues antes de a janela aparecer: o primeiro quadro já é o certo
         unsafe {

@@ -169,85 +169,90 @@ pub fn medir_barra(i: &mut Info) {
 #[allow(clippy::too_many_arguments)]
 fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yb: i32, _hb: i32, bh: i32, sc: f32) {
     let h = i.owner;
-    // os três botões do app: os três grupos de colunas com desenho mais à direita (×, □ e —), com o mesmo passo; a
-    // faixa vai até meio passo antes do centro do "—"
-    let mut gr: Vec<(i32, i32)> = Vec::new(); // [começo, fim] de cada grupo, da direita para a esquerda
-    let (mut ink, mut end) = (false, 0);
-    let lim = x0.max(x1 - (240.0 * sc) as i32);
-    // só nos 30 pt de cima: com a barra medida alta demais entrava o traço que separa a barra do conteúdo
-    let yg = yb.min(y0 + (30.0 * sc) as i32);
-    let mut x = x1 - 2;
-    while x >= lim {
-        let any = (ya..yg).any(|y| dist3(at(x, y), bg) > 40);
-        if any && !ink {
-            ink = true;
-            end = x;
-        } else if !any && ink {
-            ink = false;
-            gr.push((x + 1, end));
-            if gr.len() == 4 {
-                break;
-            }
-        }
-        x -= 1;
-    }
     let mut pr = 0.0f32;
-    if gr.len() >= 3 {
-        let c = |k: usize| (gr[k].0 + gr[k].1) as f32 / 2.0;
-        let (c0, c1, c2) = (c(0), c(1), c(2));
-        let (p1, p2) = (c0 - c1, c1 - c2);
-        if (p1 - p2).abs() <= 4.0 * sc && p1 >= 24.0 * sc && p1 <= 64.0 * sc {
-            pr = ((x1 as f32 - c2) + p1 / 2.0) / sc + 2.0;
-            // um traço fino logo antes dos botões (o separador do Discord antes do —): a faixa cobre ele também
-            if gr.len() == 4 && gr[3].1 - gr[3].0 <= (2.0 * sc) as i32 && gr[2].0 - gr[3].1 <= (24.0 * sc) as i32 {
-                pr = pr.max((x1 - gr[3].0) as f32 / sc + 4.0);
+    if i.sem_botoes_dir {
+        i.patch_r = 0.0;
+        i.bar_glyph = 0;
+    } else {
+        // os três botões do app: os três grupos de colunas com desenho mais à direita (×, □ e —), com o mesmo passo; a
+        // faixa vai até meio passo antes do centro do "—"
+        let mut gr: Vec<(i32, i32)> = Vec::new(); // [começo, fim] de cada grupo, da direita para a esquerda
+        let (mut ink, mut end) = (false, 0);
+        let lim = x0.max(x1 - (240.0 * sc) as i32);
+        // só nos 30 pt de cima: com a barra medida alta demais entrava o traço que separa a barra do conteúdo
+        let yg = yb.min(y0 + (30.0 * sc) as i32);
+        let mut x = x1 - 2;
+        while x >= lim {
+            let any = (ya..yg).any(|y| dist3(at(x, y), bg) > 40);
+            if any && !ink {
+                ink = true;
+                end = x;
+            } else if !any && ink {
+                ink = false;
+                gr.push((x + 1, end));
+                if gr.len() == 4 {
+                    break;
+                }
             }
-            // a altura pelos botões do app (o centro do desenho deles), quando a medida pela cor não acertou
-            let (mut ymin, mut ymax) = (i32::MAX, -1);
-            for xx in gr[2].0..=gr[0].1 {
-                for y in ya..yg {
-                    if dist3(at(xx, y), bg) > 40 {
-                        ymin = ymin.min(y);
-                        ymax = ymax.max(y);
+            x -= 1;
+        }
+        if gr.len() >= 3 {
+            let c = |k: usize| (gr[k].0 + gr[k].1) as f32 / 2.0;
+            let (c0, c1, c2) = (c(0), c(1), c(2));
+            let (p1, p2) = (c0 - c1, c1 - c2);
+            if (p1 - p2).abs() <= 4.0 * sc && p1 >= 24.0 * sc && p1 <= 64.0 * sc {
+                pr = ((x1 as f32 - c2) + p1 / 2.0) / sc + 2.0;
+                // um traço fino logo antes dos botões (o separador do Discord antes do —): a faixa cobre ele também
+                if gr.len() == 4 && gr[3].1 - gr[3].0 <= (2.0 * sc) as i32 && gr[2].0 - gr[3].1 <= (24.0 * sc) as i32 {
+                    pr = pr.max((x1 - gr[3].0) as f32 / sc + 4.0);
+                }
+                // a altura pelos botões do app (o centro do desenho deles), quando a medida pela cor não acertou
+                let (mut ymin, mut ymax) = (i32::MAX, -1);
+                for xx in gr[2].0..=gr[0].1 {
+                    for y in ya..yg {
+                        if dist3(at(xx, y), bg) > 40 {
+                            ymin = ymin.min(y);
+                            ymax = ymax.max(y);
+                        }
+                    }
+                }
+                if ymax >= 0 {
+                    let cc = (ymin + ymax) / 2 - y0;
+                    let mut want = ((20.0 * sc) as i32).max(2 * cc + 1);
+                    // até o pé da barra: pelo centro do desenho a conta dá um a menos quando a barra tem altura par (o Discord,
+                    // 32 px, media 31) e a linha de baixo do Fechar aceso, desenhado pelo app (HTML no Electron), ficava
+                    // vermelha embaixo da faixa (07/12/2026). Desce na coluna do × enquanto é a cor da barra, até 3 pt
+                    let xc = c0.round() as i32;
+                    let ate = want + (3.0 * sc).round() as i32;
+                    while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
+                        want += 1;
+                    }
+                    let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
+                    let nb = if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 { want } else { 0 };
+                    if nb != i.bar_glyph {
+                        i.bar_glyph = nb;
+                        if nb != 0 {
+                            i.bar_h = nb;
+                        }
+                        place_overlay(i);
                     }
                 }
             }
-            if ymax >= 0 {
-                let cc = (ymin + ymax) / 2 - y0;
-                let mut want = ((20.0 * sc) as i32).max(2 * cc + 1);
-                // até o pé da barra: pelo centro do desenho a conta dá um a menos quando a barra tem altura par (o Discord,
-                // 32 px, media 31) e a linha de baixo do Fechar aceso, desenhado pelo app (HTML no Electron), ficava
-                // vermelha embaixo da faixa (07/12/2026). Desce na coluna do × enquanto é a cor da barra, até 3 pt
-                let xc = c0.round() as i32;
-                let ate = want + (3.0 * sc).round() as i32;
-                while want < ate && y0 + want < hh && at(xc, y0 + want) == bg {
-                    want += 1;
-                }
-                let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
-                let nb = if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 { want } else { 0 };
-                if nb != i.bar_glyph {
-                    i.bar_glyph = nb;
-                    if nb != 0 {
-                        i.bar_h = nb;
-                    }
-                    place_overlay(i);
-                }
+        }
+        // WinUI 3: os três botões do Windows são uma filha (ReunionWindowingCaptionControls); a faixa vai até a borda
+        // esquerda dela, sem depender do desenho
+        if let Some(c) = filha_classe(h, "ReunionWindowingCaptionControls") {
+            let cr = win_rect(c);
+            let f = frame_rect(h);
+            if cr.right > cr.left && cr.left > f.left {
+                pr = (f.right - cr.left) as f32 / sc + 2.0;
             }
         }
-    }
-    // WinUI 3: os três botões do Windows são uma filha (ReunionWindowingCaptionControls); a faixa vai até a borda
-    // esquerda dela, sem depender do desenho
-    if let Some(c) = filha_classe(h, "ReunionWindowingCaptionControls") {
-        let cr = win_rect(c);
-        let f = frame_rect(h);
-        if cr.right > cr.left && cr.left > f.left {
-            pr = (f.right - cr.left) as f32 / sc + 2.0;
+        if pr > 0.0 && (pr - i.patch_r).abs() >= 1.0 {
+            i.patch_r = pr;
+            *G_ULTIMO_PATCH.get() = pr;
+            place_overlay(i);
         }
-    }
-    if pr > 0.0 && (pr - i.patch_r).abs() >= 1.0 {
-        i.patch_r = pr;
-        *G_ULTIMO_PATCH.get() = pr;
-        place_overlay(i);
     }
     // as cores das duas faixas pela foto do próprio app (vale mesmo com outra janela por cima, ver sample_bar): os mesmos
     // pontos que a leitura da tela usa, 5 pt abaixo do topo
@@ -291,11 +296,11 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     i.gr_w = 0;
     i.chunk_w = 0;
     // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
-    let mut recusa = i.patch_r <= 0.0;
+    let mut recusa = !i.sem_botoes_dir && i.patch_r <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
     if gancho_vivo() {
         medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
-    } else {
+    } else if !i.sem_botoes_dir {
         // só numa faixa de ±10 pt em volta do centro dos botões
         let cy = y0 + (lights_y(i, bh as f32 / sc) * sc) as i32;
         let (ba, bb) = (ya.max(cy - (10.0 * sc) as i32), yb.min(cy + (10.0 * sc) as i32));

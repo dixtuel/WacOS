@@ -909,6 +909,20 @@ fn with_icon(mut r: Row, icon: u16, color: u32) -> Row {
     r.icon_color = color;
     r
 }
+pub(crate) fn estilo_bateria() -> Row {
+    use comum::ajustes::{EstiloBateria, BARRA_BATERIA_ESTILO};
+
+    popup(
+        "Estilo da bateria na barra de menus",
+        &["Ícone com porcentagem dentro", "Ícone com porcentagem ao lado", "Só o ícone"],
+        || EstiloBateria::ler(&setting(BARRA_BATERIA_ESTILO, ""), crate::golden()).indice(),
+        |i| {
+            if let Some(estilo) = EstiloBateria::OPCOES.get(i as usize) {
+                set_setting(BARRA_BATERIA_ESTILO, estilo.valor());
+            }
+        },
+    )
+}
 pub fn central_controle() -> Page {
     let mut p = Page::default();
     // som e Bluetooth: fora da barra por padrão, como no Mac; a Siri no canto da barra
@@ -963,6 +977,14 @@ fn barra_menus() -> Page {
         p.groups.push(g(barra, "Barra de Menus", ""));
         return p;
     }
+    p.groups.push(g(
+        vec![
+            show_hide("Bateria", "barra_bateria", "1", 0xE83F, C_GREEN),
+            estilo_bateria(),
+        ],
+        "Bateria",
+        "",
+    ));
     let clock = with_icon(
         popup(
             "Relógio",

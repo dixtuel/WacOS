@@ -2249,9 +2249,15 @@ unsafe fn draw_round_buttons(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, 
         if leo() {
             rt.SetTransform(&mat::mul(&mat::scale(0.5, 0.5, c.x, c.y), &old));
         }
-        br.SetColor(&if hov || on { hov_c } else { pal.round });
-        rt.FillEllipse(&ell(c, ROUND_R, ROUND_R), br);
-        glass_rim(rt, rf(c.x - ROUND_R, c.y - ROUND_R, c.x + ROUND_R, c.y + ROUND_R), ROUND_R, 3);
+        // Sequoia: só o ícone (o fundo aparece com o ponteiro em cima ou ligado); Tahoe e Golden Gate: o botão de vidro
+        let vidro = comum::tema::vidro() || leo();
+        if vidro || hov || on {
+            br.SetColor(&if hov || on { hov_c } else { pal.round });
+            rt.FillEllipse(&ell(c, ROUND_R, ROUND_R), br);
+        }
+        if vidro {
+            glass_rim(rt, rf(c.x - ROUND_R, c.y - ROUND_R, c.x + ROUND_R, c.y + ROUND_R), ROUND_R, 3);
+        }
         br.SetColor(&pal.icon);
         if which == 0 {
             rt.DrawRoundedRectangle(&rr(rf(c.x - 9.5, c.y - 7.2, c.x + 9.5, c.y + 7.2), 3.0, 3.0), br, 1.4, None);
@@ -2368,7 +2374,10 @@ unsafe fn draw_keys(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &Pal
         } else {
             br.SetColor(&c);
             rt.FillRoundedRectangle(&rr(r, rad, rad), br);
-            glass_rim(rt, r, rad, if style == S_OP { 2 } else if style == S_TOP { 1 } else { 0 });
+            // brilho de vidro só no Tahoe e no Golden Gate; no Sequoia as teclas são chapadas, como no macOS 15
+            if comum::tema::vidro() {
+                glass_rim(rt, r, rad, if style == S_OP { 2 } else if style == S_TOP { 1 } else { 0 });
+            }
         }
         let tc = if !en {
             pal.disabled
@@ -3404,6 +3413,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let _ = DestroyWindow(h);
             }
             WM_DESTROY => PostQuitMessage(0),
+            // tema trocado nos Ajustes (comum::tema::avisar)
+            _ if comum::tema::mudou(m) => invalidate(),
             _ => return DefWindowProcW(h, m, w_, l),
         }
         LRESULT(0)

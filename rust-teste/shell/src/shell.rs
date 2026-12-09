@@ -169,9 +169,9 @@ pub fn set_setting(key: &str, value: &str) {
                 g.ocupado = true;
                 g.mapa.take().unwrap()
             };
-            let mut tudo = ajustes::ler(&settings_path()).unwrap_or_else(|_| SETTINGS.read().unwrap().clone());
-            tudo.extend(m);
-            let _ = ajustes::gravar(&settings_path(), &tudo); // atômico (.tmp + troca)
+            if let Err(e) = ajustes::atualizar_ou(&settings_path(), || SETTINGS.read().unwrap().clone(), |tudo| tudo.extend(m)) {
+                log!("ajustes: não foi possível gravar ajustes.txt ({e})");
+            }
             GRAV.lock().unwrap().ocupado = false;
             GRAV_CV.notify_all();
         });

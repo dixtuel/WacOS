@@ -1,9 +1,9 @@
 //! letra.cpp (PR #349, issue #342): a letra da música na Ilha Dinâmica e na barra de menus. O Windows (SMTC) manda o
 //! título e o artista, mas quase nenhum app manda a letra, e o KuGou nem manda o tempo da música. Então: 1) um .lrc
-//! nosso (a pasta do ajuste letra_pasta, ou o cache); 2) senão a API pública do NetEase Cloud Music; 3) guardado em
-//! %APPDATA%\Shell\letras para abrir sem internet. Só roda com a letra ligada na Ilha (a busca usa a internet).
+//! local ou em cache; depois consulta LRCLIB e NetEase com a letra ligada na Ilha.
 use std::sync::{Condvar, Mutex};
 
+use serde_json::Value;
 use comum::windows::core::PCWSTR;
 use comum::windows::Win32::Globalization::{MultiByteToWideChar, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
 use comum::windows::Win32::Networking::WinHttp::*;
@@ -24,8 +24,6 @@ struct Estado {
     ped_t: String,
     ped_a: String,
     ped_dur: f64,
-    carga_t: String,
-    carga_a: String,
     linhas: Vec<Linha>,
     dur: f64,
 }
@@ -105,8 +103,11 @@ fn ler_arquivo(p: &str) -> Option<String> {
     let s = decodifica(&b);
     (!s.is_empty()).then_some(s)
 }
-fn nome_cache(t: &str, a: &str) -> String {
-    let k = format!("{}\u{1f}{}", simples(t), minus(a));
+fn nome_cache(t: &str, a: &str, dur: f64) -> String {
+    let k = format!("{}\u{1f}{}\u{1f}{:.0}", identidade(t), minus(a), dur);
+    caminho_cache(&k)
+}
+fn caminho_cache(k: &str) -> String {
     let mut h: u64 = 1469598103934665603;
     for c in k.encode_utf16() {
         h ^= c as u64;
@@ -281,8 +282,12 @@ fn url_enc(s: &str) -> String {
     o
 }
 fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
+    http_json(host, caminho, None)
+}
+
+fn http_json(host: &str, caminho: &str, body: Option<&[u8]>) -> Option<Vec<u8>> {
     unsafe {
-        let ag = wz("WacOS/1.0");
+        let ag = wz("WacOS/1.0 (https://github.com/renzyxreal/WacOS)");
         let ses = WinHttpOpen(pc(&ag), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
         if ses.is_null() {
             log!("letra: WinHttpOpen falhou");
@@ -294,20 +299,25 @@ fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
         let mut corpo = Vec::new();
         let mut ok = false;
         if !con.is_null() {
-            let verb = wz("GET");
+            let verb = wz(if body.is_some() { "POST" } else { "GET" });
             let p = wz(caminho);
             let req = WinHttpOpenRequest(con, pc(&verb), pc(&p), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), WINHTTP_FLAG_SECURE);
             if !req.is_null() {
-                let hdr: Vec<u16> = "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://music.163.com/\r\nAccept: application/json\r\n".encode_utf16().collect();
-                if WinHttpSendRequest(req, Some(&hdr), None, 0, 0, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
+                let headers = match host {
+                    "music.163.com" => "User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64)\r\nReferer: https://music.163.com/\r\nAccept: application/json\r\n",
+                    _ => "Accept: application/json\r\n",
+                };
+                let hdr: Vec<u16> = headers.encode_utf16().collect();
+                let (data, len) = body.map_or((None, 0), |b| (Some(b.as_ptr().cast()), b.len() as u32));
+                if WinHttpSendRequest(req, Some(&hdr), data, len, len, 0).is_ok() && WinHttpReceiveResponse(req, std::ptr::null_mut()).is_ok() {
                     let (mut st, mut n) = (0u32, 4u32);
                     let _ = WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut st as *mut u32 as *mut _), &mut n, std::ptr::null_mut());
                     if st == 200 {
                         let mut avail = 0u32;
                         while WinHttpQueryDataAvailable(req, &mut avail).is_ok() && avail > 0 && corpo.len() < 4 << 20 {
-                            let mut chunk = vec![0u8; avail as usize];
+                            let mut chunk = vec![0u8; (avail as usize).min((4 << 20) - corpo.len())];
                             let mut got = 0u32;
-                            if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, avail, &mut got).is_err() || got == 0 {
+                            if WinHttpReadData(req, chunk.as_mut_ptr() as *mut _, chunk.len() as u32, &mut got).is_err() || got == 0 {
                                 break;
                             }
                             corpo.extend_from_slice(&chunk[..got as usize]);
@@ -316,7 +326,7 @@ fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
                     }
                 }
                 if !ok {
-                    log!("letra: nada de {host}{}", caminho.chars().take(90).collect::<String>());
+                    log!("letra: sem resposta útil de {host}");
                 }
                 let _ = WinHttpCloseHandle(req);
             }
@@ -328,6 +338,12 @@ fn http(host: &str, caminho: &str) -> Option<Vec<u8>> {
 }
 /// a letra só serve quando o título e o artista batem; se a duração é conhecida, também tem de bater
 fn nota(a: &Achado, t: &str, art: &str, dur_pedido: f64) -> i32 {
+    if (ao_vivo(t) || ao_vivo(&a.nome))
+        && (identidade(t) != identidade(&a.nome) || dur_pedido <= 1.0
+            || a.dur <= 0 || (dur_pedido - a.dur as f64 / 1000.0).abs() > 3.0)
+    {
+        return -1;
+    }
     let (an, at) = (simples(&a.nome), simples(t));
     if an.is_empty() || at.is_empty() {
         return -1;
@@ -380,6 +396,9 @@ fn local(t: &str, a: &str) -> Option<String> {
         for e in rd.flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
             if !n.to_lowercase().ends_with(".lrc") || e.path().is_dir() || !contem(&n, &chave_) {
+                continue;
+            }
+            if ao_vivo(t) != ao_vivo(&n[..n.len() - 4]) {
                 continue;
             }
             let Some(txt) = ler_arquivo(&format!("{d}\\{n}")) else { continue };
@@ -482,8 +501,127 @@ fn online(t: &str, a: &str, dur_pedido: f64) -> Option<(Vec<Linha>, f64)> {
     let dur = if cand[m].dur > 0 { cand[m].dur as f64 / 1000.0 } else { ls.last().map(|l| l.t + 6.0).unwrap_or(0.0) };
     Some((ls, dur))
 }
+fn identidade(s: &str) -> String {
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+fn artista_confere(a: &str, b: &str) -> bool {
+    let (a, b) = (identidade(a), identidade(b));
+    !a.is_empty() && !b.is_empty() && (a == b
+        || format!(" {a} ").contains(&format!(" {b} "))
+        || format!(" {b} ").contains(&format!(" {a} ")))
+}
+
+fn ao_vivo(t: &str) -> bool {
+    let t = t.to_lowercase();
+    t.trim_end().ends_with(" live")
+        || t.split_once(['(', '[', '–', '—']).is_some_and(|(_, sufixo)| {
+            sufixo.split(|c: char| !c.is_alphabetic()).any(|p| p == "live")
+        })
+        || t.contains(" - live ")
+}
+
+fn trecho(s: &str) -> Option<(Vec<Linha>, f64)> {
+    let linha = s.lines().map(str::trim).find(|s| !s.is_empty() && !s.starts_with('['))?;
+    Some((vec![Linha { t: 0.0, s: linha.into() }], 0.0))
+}
+
+#[derive(Default)]
+struct LetrasLrclib {
+    sincronizada: Option<(Vec<Linha>, f64)>,
+    estimada: Option<(Vec<Linha>, f64)>,
+    trecho: Option<String>,
+}
+
+fn lrclib(t: &str, a: &str, dur: f64) -> LetrasLrclib {
+    let mut resultado = LetrasLrclib::default();
+    let base = limpo(t);
+    let live = ao_vivo(t);
+    let mut melhor = None;
+    let mut texto_live = None;
+    let mut alternativas = Vec::new();
+    for titulo in [Some(t), (!base.is_empty() && base != t).then_some(base.as_str())].into_iter().flatten() {
+        let caminho = format!("/api/search?track_name={}&artist_name={}", url_enc(titulo), url_enc(a));
+        let Some(dados) = http("lrclib.net", &caminho) else { break };
+        let Ok(registros) = serde_json::from_slice::<Vec<Value>>(&dados) else { break };
+        for r in registros {
+            let nome = r["trackName"].as_str().unwrap_or("");
+            let exato = identidade(nome) == identidade(t);
+            let mesma_base = identidade(&limpo(nome)) == identidade(&base);
+            if (!exato && !mesma_base)
+                || (!a.is_empty() && !artista_confere(r["artistName"].as_str().unwrap_or(""), a))
+                || r["instrumental"].as_bool() == Some(true)
+            {
+                continue;
+            }
+            let segundos = r["duration"].as_f64().unwrap_or(0.0);
+            let dif = (segundos - dur).abs();
+            let lrc = r["syncedLyrics"].as_str().unwrap_or("");
+            let texto = r["plainLyrics"].as_str().filter(|s| !s.trim().is_empty());
+            if resultado.trecho.is_none() && (exato || !a.is_empty()) {
+                resultado.trecho = texto.map(str::to_owned);
+                if resultado.trecho.is_none() {
+                    resultado.trecho = parse_lrc(lrc).into_iter().find(|l| !l.s.trim().is_empty()).map(|l| l.s);
+                }
+            }
+            // O LRCLIB pode indicar a gravação ao vivo só no álbum (ex.: "Nine Live").
+            let album = r["albumName"].as_str().unwrap_or("");
+            let registro_live = ao_vivo(nome) || ao_vivo(album);
+            let mesma_versao = registro_live == live && (exato || (live && mesma_base));
+            if mesma_versao && ((dur > 1.0 && segundos > 0.0 && dif <= 3.0) || (dur <= 1.0 && !live && !a.is_empty())) {
+                let linhas = parse_lrc(lrc);
+                if tem_tempos(&linhas) && melhor.as_ref().is_none_or(|(dist, _)| dif < *dist) {
+                    melhor = Some((dif, (linhas, segundos)));
+                }
+                if live && texto_live.as_ref().is_none_or(|(dist, _)| dif < *dist) {
+                    if let Some(texto) = texto {
+                        texto_live = Some((dif, identidade(texto)));
+                    }
+                }
+            }
+            if live && !a.is_empty() && mesma_base && dur > 1.0 && segundos > 1.0
+                && dif <= dur * 0.03 && !lrc.is_empty()
+            {
+                if let Some(texto) = texto {
+                    alternativas.push((dif, segundos, identidade(texto), lrc.to_string()));
+                }
+            }
+        }
+        if melhor.is_some() {
+            break;
+        }
+    }
+    resultado.sincronizada = melhor.map(|(_, letra)| letra);
+    // Só estima quando a letra da gravação ao vivo é igual à da faixa de referência.
+    if resultado.sincronizada.is_none() {
+        if let Some((_, referencia)) = texto_live {
+            alternativas.sort_by(|a, b| a.0.total_cmp(&b.0));
+            resultado.estimada = alternativas.into_iter().find_map(|(_, segundos, texto, lrc)| {
+                if texto != referencia {
+                    return None;
+                }
+                let mut linhas = parse_lrc(&lrc);
+                if !tem_tempos(&linhas) {
+                    return None;
+                }
+                for linha in &mut linhas {
+                    linha.t *= dur / segundos;
+                }
+                Some((linhas, dur))
+            });
+        }
+    }
+    resultado
+}
+
+fn tem_tempos(linhas: &[Linha]) -> bool {
+    linhas.iter().find(|l| !l.s.trim().is_empty()).is_some_and(|primeira| {
+        linhas.iter().any(|l| l.t > primeira.t && !l.s.trim().is_empty())
+    })
+}
+
 fn buscar(t: &str, a: &str, dur_pedido: f64) -> Option<(Vec<Linha>, f64)> {
-    let cache = nome_cache(t, a);
+    let cache = nome_cache(t, a, dur_pedido);
     if let Some(txt) = ler_arquivo(&cache) {
         let ls = parse_lrc(&txt);
         if let Some(l) = ls.last() {
@@ -500,7 +638,30 @@ fn buscar(t: &str, a: &str, dur_pedido: f64) -> Option<(Vec<Linha>, f64)> {
             return Some((ls, d));
         }
     }
-    let (ls, dur) = online(t, a, dur_pedido)?;
+    let lrclib = lrclib(t, a, dur_pedido);
+    let (ls, dur) = if let Some(resultado) = lrclib.sincronizada {
+        log!("letra: sincronizada via LRCLIB");
+        resultado
+    } else if let Some(resultado) = online(t, a, dur_pedido) {
+        resultado
+    } else if let Some(estimada) = lrclib.estimada {
+        // Não grava a estimativa no cache de letras sincronizadas.
+        log!("letra: tempos estimados para a versão ao vivo via LRCLIB");
+        return Some(estimada);
+    } else {
+        // O cache antigo usava a mesma chave para títulos com sufixos como "(Live)".
+        if dur_pedido <= 1.0 && !ao_vivo(t) {
+            let legado = caminho_cache(&format!("{}\u{1f}{}", simples(t), minus(a)));
+            if let Some(txt) = ler_arquivo(&legado) {
+                let linhas = parse_lrc(&txt);
+                if let Some(ultima) = linhas.last() {
+                    let dur = ultima.t + 6.0;
+                    return Some((linhas, dur));
+                }
+            }
+        }
+        return lrclib.trecho.as_deref().and_then(trecho);
+    };
     let mut saida = String::new();
     for x in &ls {
         let m = (x.t / 60.0) as i32;
@@ -527,24 +688,25 @@ fn thread() {
             }
             let e = g.as_mut().unwrap();
             e.acordar = false;
-            if e.ped_t == e.carga_t && e.ped_a == e.carga_a {
-                continue;
-            }
             (e.ped_t.clone(), e.ped_a.clone(), e.ped_dur)
         };
         let r = if t.is_empty() { None } else { buscar(&t, &a, dur_pedido) };
         let ok = r.is_some();
         let (ls, dur) = r.unwrap_or_default();
         let n = ls.len();
-        {
+        let atual = {
             let mut g = MX.lock().unwrap();
             let e = g.get_or_insert_with(Estado::default);
-            if e.ped_t == t && e.ped_a == a {
+            if e.ped_t == t && e.ped_a == a && e.ped_dur == dur_pedido {
                 e.linhas = ls;
                 e.dur = if ok { dur } else { 0.0 };
-                e.carga_t = t.clone();
-                e.carga_a = a.clone();
+                true
+            } else {
+                false
             }
+        };
+        if atual {
+            crate::ilha::letra_pronta();
         }
         if ok {
             log!("letra: {t} -> {n} linha(s)");
@@ -560,24 +722,19 @@ pub fn pedir(t: &str, a: &str, dur: f64) {
     }
     let mut g = MX.lock().unwrap();
     let e = g.get_or_insert_with(Estado::default);
-    e.ped_dur = dur;
-    if t == e.carga_t && a == e.carga_a {
-        e.ped_t = t.into();
-        e.ped_a = a.into();
+    let mudou_dur = dur > 1.0 && (e.ped_dur <= 1.0 || (dur - e.ped_dur).abs() > 3.0);
+    if t == e.ped_t && a == e.ped_a && !mudou_dur {
         return;
     }
-    if t != e.ped_t || a != e.ped_a {
-        e.ped_t = t.into();
-        e.ped_a = a.into();
-        e.linhas.clear();
-        e.dur = 0.0;
-        e.carga_t.clear();
-        e.carga_a.clear();
-        e.acordar = true;
-        if !e.rodando {
-            e.rodando = true;
-            std::thread::spawn(thread);
-        }
+    e.ped_t = t.into();
+    e.ped_a = a.into();
+    e.ped_dur = dur;
+    e.linhas.clear();
+    e.dur = 0.0;
+    e.acordar = true;
+    if !e.rodando {
+        e.rodando = true;
+        std::thread::spawn(thread);
     }
     CV.notify_one();
 }

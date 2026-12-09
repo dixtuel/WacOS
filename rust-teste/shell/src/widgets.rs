@@ -1553,13 +1553,18 @@ unsafe fn paint_calendar(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
         br.SetColor(&WHITE);
         dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), widget_radius(), widget_radius()), br);
     }
+    paint_calendar_content(dc, br, w_, h, dark);
+}
+
+pub(crate) unsafe fn paint_calendar_content(dc: &Dc, br: &Br, w_: f32, h: f32, dark: bool) {
     const MONTHS: [&str; 12] = ["JANEIRO", "FEVEREIRO", "MARÇO", "ABRIL", "MAIO", "JUNHO", "JULHO", "AGOSTO", "SETEMBRO", "OUTUBRO", "NOVEMBRO", "DEZEMBRO"];
     let t = GetLocalTime();
     // médio: o dia da semana e o número grande à esquerda, o mês à direita; grande: o mês com tudo em dobro
     let k = if h > SMALL + 1.0 { 2.0 } else { 1.0 };
-    let ox = if w_ > SMALL + 1.0 && h < SMALL + 1.0 { w_ - SMALL } else { (w_ - SMALL * k) / 2.0 };
+    let wide = k == 1.0 && w_ > SMALL + 56.0 && h < SMALL + 1.0;
+    let ox = if wide { w_ - SMALL } else { (w_ - SMALL * k) / 2.0 };
     let ink = if dark { WHITE } else { c(0.0, 0.0, 0.0, 1.0) };
-    if k == 1.0 && w_ > SMALL + 1.0 {
+    if wide {
         txt(dc, br, &idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), 13.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(18.0, 16.0, ox, 34.0), RED, false);
         txt(dc, br, &t.wDay.to_string(), 72.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING, rf(14.0, 30.0, ox, 120.0), ink, true);
         br.SetColor(&if dark { c(1.0, 1.0, 1.0, 0.15) } else { c(0.0, 0.0, 0.0, 0.10) });

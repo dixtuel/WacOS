@@ -544,6 +544,11 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
+        // tema trocado nos Ajustes (comum::tema::avisar)
+            _ if comum::tema::mudou(m) => {
+                let _ = comum::windows::Win32::Graphics::Gdi::InvalidateRect(h, None, FALSE);
+                return LRESULT(0);
+            }
             _ => {}
         }
         DefWindowProcW(h, m, w_, l)

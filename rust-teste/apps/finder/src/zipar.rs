@@ -6,8 +6,12 @@
 
 use std::fs::{self, File};
 use std::io;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::path::Path;
+
+use comum::windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL};
+use comum::{pc, wz};
 
 use comum::windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
 use comum::windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
@@ -66,11 +70,23 @@ fn junta(w: &mut ZipWriter<File>, caminho: &Path, nome: &str, fora: &mut usize) 
     Ok(())
 }
 
+fn partial(zip: &str) -> io::Result<(String, File)> {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let tmp = format!("{zip}.{}-{}.parcial", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        match File::options().write(true).create_new(true).attributes(FILE_ATTRIBUTE_HIDDEN.0).open(&tmp) {
+            Ok(file) => return Ok((tmp, file)),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// comprime `paths` (itens da mesma pasta) em `zip`; Ok(quantos ficaram de fora)
 pub fn comprime(paths: &[String], zip: &str) -> Result<usize, String> {
-    let tmp = format!("{zip}.parcial");
+    let (tmp, file) = partial(zip).map_err(|e| e.to_string())?;
     let r = (|| -> zip::result::ZipResult<usize> {
-        let mut w = ZipWriter::new(File::create(&tmp)?);
+        let mut w = ZipWriter::new(file);
         let mut fora = 0;
         for p in paths {
             let nome = Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -82,7 +98,10 @@ pub fn comprime(paths: &[String], zip: &str) -> Result<usize, String> {
         Ok(fora)
     })();
     match r {
-        Ok(fora) => fs::rename(&tmp, zip).map(|_| fora).map_err(|e| {
+        Ok(fora) => fs::rename(&tmp, zip).and_then(|_| {
+            unsafe { SetFileAttributesW(pc(&wz(zip)), FILE_ATTRIBUTE_NORMAL) }.map_err(io::Error::from)?;
+            Ok(fora)
+        }).map_err(|e| {
             let _ = fs::remove_file(&tmp);
             e.to_string()
         }),
@@ -112,4 +131,45 @@ pub fn extrai(zip: &str, dest: &str) -> Result<(), String> {
         io::copy(&mut e, &mut out).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_is_hidden_and_finished_archive_is_visible() {
+        let dir = std::env::temp_dir().join(format!("wacos-zip-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let zip = dir.join("archive.zip").to_string_lossy().into_owned();
+        let source = dir.join("example.txt");
+        fs::write(&source, "round trip").unwrap();
+        let (tmp, file) = partial(&zip).unwrap();
+        assert_ne!(fs::metadata(&tmp).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN.0, 0);
+        drop(file);
+        assert_eq!(comprime(&[source.to_string_lossy().into_owned()], &zip).unwrap(), 0);
+        assert_eq!(fs::metadata(&zip).unwrap().file_attributes() & FILE_ATTRIBUTE_HIDDEN.0, 0);
+        let mut archive = ZipArchive::new(File::open(&zip).unwrap()).unwrap();
+        let mut contents = String::new();
+        io::Read::read_to_string(&mut archive.by_name("example.txt").unwrap(), &mut contents).unwrap();
+        assert_eq!(contents, "round trip");
+        drop(archive);
+        fs::remove_file(tmp).unwrap();
+        fs::remove_file(zip).unwrap();
+        fs::remove_file(source).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn failure_removes_only_its_own_partial() {
+        let dir = std::env::temp_dir().join(format!("wacos-zip-fail-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let target = dir.join("occupied.zip");
+        fs::create_dir(&target).unwrap();
+        assert!(comprime(&[], &target.to_string_lossy()).is_err());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir(target).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }

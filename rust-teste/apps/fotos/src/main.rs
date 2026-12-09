@@ -1317,7 +1317,7 @@ fn main() {
         t.insert(k, v);
     }
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("FotosJanela", &tr("Fotos"), proc_, if aq { 1222 } else { 1200 }, if aq { 720 } else { 800 }) else { std::process::exit(1) };
     if bar() > 0.0 {
         a().sb = 216.0;

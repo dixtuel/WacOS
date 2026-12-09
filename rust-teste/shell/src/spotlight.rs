@@ -44,6 +44,9 @@ use crate::launchpad;
 use crate::quicklook;
 use crate::{anim, apps, backdrop, dock, liquid, log, menubar, shell, ui, vidro};
 
+#[path = "apps_grade.rs"]
+mod grade;
+
 // ---- medidas (pt): Sequoia 720 × 60; Tahoe 640 × 56 (seções 39 e 56); Golden Gate barra de 520 × 85 e painel separado
 const RADIUS: f32 = 22.0;
 const PAD: f32 = 12.0;
@@ -303,6 +306,8 @@ struct IconJob {
     r: Res,
     key: String,
     px: i32,
+    /// ícone da grade de Apps: a medida e a chave de quem não tem ícone
+    grade: Option<(grade::Medida, String)>,
 }
 struct Icons {
     map: HashMap<String, Icon>,
@@ -393,6 +398,13 @@ struct S {
     bmp_rt: usize,
     uploads: i32,
     upload_frame: f64,
+    /// ícones da grade que faltavam num quadro já mostrado, e quando cada um chegou (aparecem aos poucos)
+    falta: BTreeSet<String>,
+    chegou: HashMap<String, f64>,
+    /// o último desenho foi dentro do vidro: abrindo e fechando, só a escala e a opacidade dele mudam
+    no_vidro: bool,
+    /// o último passo mexeu no conteúdo (e não só na abertura)
+    mexeu: bool,
     comp: Composicao,
     shown_sel: i32,
     shown_rows: usize,
@@ -473,6 +485,10 @@ fn s() -> &'static mut S {
         bmp_rt: 0,
         uploads: 0,
         upload_frame: 0.0,
+        falta: BTreeSet::new(),
+        chegou: HashMap::new(),
+        no_vidro: false,
+        mexeu: true,
         comp: Composicao::default(),
         shown_sel: -2,
         shown_rows: 0,
@@ -1268,6 +1284,7 @@ fn framed(sz: u32, px: &[u8]) -> bool {
     }
     edge as f32 > n as f32 * 4.0 * 0.85 && inn as f32 > (n - 2 * k as i32) as f32 * 4.0 * 0.6
 }
+static ICONES_VEM: AtomicBool = AtomicBool::new(false);
 fn icon_worker() {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1283,7 +1300,10 @@ fn icon_worker() {
                 g = ICON_CV.wait(g).unwrap();
             }
         };
-        load_icon(&j.r, &j.key, j.px);
+        match &j.grade {
+            Some((m, sem_icone)) => grade::guarda(&j.r, &j.key, sem_icone, grade::prepara(&j.r, m)),
+            None => load_icon(&j.r, &j.key, j.px),
+        }
     }
 }
 fn request_icon(r: &Res, px: i32) {
@@ -1307,7 +1327,15 @@ fn request_icon(r: &Res, px: i32) {
             return false;
         }
         ic.loading = true;
-        i.q.push_back(IconJob { r: r.clone(), key: key.clone(), px });
+        true
+    });
+    if novo {
+        enfileira(IconJob { r: r.clone(), key, px, grade: None });
+    }
+}
+fn enfileira(j: IconJob) {
+    with_icons(|i| {
+        i.q.push_back(j);
         while i.q.len() > 64 {
             // pedidos velhos demais saem da fila (voltam a ser pedidos se aparecerem)
             if let Some(o) = i.q.pop_front() {
@@ -1320,39 +1348,38 @@ fn request_icon(r: &Res, px: i32) {
             i.workers += 1;
             std::thread::spawn(icon_worker);
         }
-        true
     });
-    if novo {
-        ICON_CV.notify_one();
+    ICON_CV.notify_one();
+}
+/// a imagem de um app (o pacote do Mac ou a do Windows, sem as margens); true: só existe pequena
+fn imagem_do_app(r: &Res, px: i32) -> Option<(ui::Img, bool)> {
+    let exe = if r.target.to_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
+    let png = apps::pack_icon_by_name(&r.name, &exe);
+    if let Some(i) = if png.is_empty() { None } else { ui::load_png(&png) } {
+        return Some((i, false));
     }
+    let t = format!("shell:AppsFolder\\{}", r.target);
+    let mut i = ui::shell_image(&t, 256, true).or_else(|| ui::shell_image(&t, px, false)).or_else(|| if exe.is_empty() { None } else { ui::shell_image(&exe, 256, true) })?;
+    let before = i.w;
+    ui::trim_to_square(&mut i);
+    let mut lowres = i.w < 96 && i.w < before;
+    if !lowres && framed(i.w, &i.px) {
+        // só ícone pequeno: no tamanho grande o Windows põe uma moldura; vale o de 48 no quadrado cinza
+        if let Some(mut s48) = ui::shell_image(&t, 48, true) {
+            ui::trim_to_square(&mut s48);
+            i = s48;
+        }
+        lowres = true;
+    }
+    Some((i, lowres))
 }
 fn load_icon(r: &Res, key: &str, px: i32) {
     let mut got: Option<ui::Img> = None;
     let mut lowres = false;
     match r.kind {
         Kind::App => {
-            let exe = if r.target.to_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
-            let png = apps::pack_icon_by_name(&r.name, &exe);
-            if !png.is_empty() {
-                got = ui::load_png(&png);
-            }
-            if got.is_none() {
-                let t = format!("shell:AppsFolder\\{}", r.target);
-                got = ui::shell_image(&t, 256, true).or_else(|| ui::shell_image(&t, px, false)).or_else(|| if exe.is_empty() { None } else { ui::shell_image(&exe, 256, true) });
-                if let Some(mut i) = got.take() {
-                    let before = i.w;
-                    ui::trim_to_square(&mut i);
-                    lowres = i.w < 96 && i.w < before;
-                    if !lowres && framed(i.w, &i.px) {
-                        // só ícone pequeno: no tamanho grande o Windows põe uma moldura; vale o de 48 no quadrado cinza
-                        if let Some(mut s48) = ui::shell_image(&t, 48, true) {
-                            ui::trim_to_square(&mut s48);
-                            i = s48;
-                        }
-                        lowres = true;
-                    }
-                    got = Some(i);
-                }
+            if let Some((i, pequeno)) = imagem_do_app(r, px) {
+                (got, lowres) = (Some(i), pequeno);
             }
         }
         Kind::Setting if eh_win(&r.target) => {
@@ -1396,8 +1423,7 @@ fn icon_state(r: &Res) -> i32 {
         _ => 0,
     })
 }
-/// no máximo 3 ícones novos sobem para a GPU por quadro (cada um de 256 px custa ~1 ms)
-fn icon_for(rt: &ID2D1RenderTarget, r: &Res) -> Option<ID2D1Bitmap> {
+fn confere_alvo(rt: &ID2D1RenderTarget) {
     let st = s();
     // a chave é o dispositivo da GPU, não o contexto: a superfície do vidro devolve um contexto novo a cada BeginDraw,
     // e o cache era jogado fora a cada quadro (os ícones dos Apps piscavam recarregando, teste ao vivo de 27/11/2026);
@@ -1407,6 +1433,11 @@ fn icon_for(rt: &ID2D1RenderTarget, r: &Res) -> Option<ID2D1Bitmap> {
         st.bmps.clear();
         st.bmp_rt = k;
     }
+}
+/// no máximo 3 ícones novos sobem para a GPU por quadro (cada um de 256 px custa ~1 ms)
+fn icon_for(rt: &ID2D1RenderTarget, r: &Res) -> Option<ID2D1Bitmap> {
+    confere_alvo(rt);
+    let st = s();
     let key = icon_key(r);
     if let Some(b) = st.bmps.get(&key) {
         return b.clone();
@@ -1756,7 +1787,16 @@ fn build_mode() {
         _ => {}
     }
     st.sel = st.rows.iter().position(|r| r.res >= 0).map(|x| x as i32).unwrap_or(-1);
-    let pedidos: Vec<Res> = st.rows.iter().filter(|r| r.res >= 0).take(25).map(|r| st.res[r.res as usize].clone()).collect();
+    let na_grade = st.mode == 1 && !st.apps_list;
+    let pedidos: Vec<Res> = st.rows.iter().filter(|r| r.res >= 0).take(if na_grade { 35 } else { 25 }).map(|r| st.res[r.res as usize].clone()).collect();
+    if na_grade {
+        let m = grade::medida(sc());
+        // a fila serve o último pedido primeiro: de trás para a frente, a primeira fileira chega antes
+        for r in pedidos.iter().rev() {
+            grade::pede(r, &m);
+        }
+        return;
+    }
     for r in pedidos {
         request_icon(&r, 96);
     }
@@ -2459,6 +2499,7 @@ pub fn paint() {
     // desenho dentro do vidro (mesmo quadro que ele); a janela de cima fica vazia, só para o mouse e o teclado
     let mut dc = if st.glass && st.foto.is_none() { backdrop::content_begin(st.back, wpx, hpx, k) } else { None };
     let in_glass = dc.is_some();
+    st.no_vidro = in_glass;
     static SWAP_CLEARED: AtomicBool = AtomicBool::new(false);
     if in_glass && !SWAP_CLEARED.swap(true, Ordering::Relaxed) {
         if ui::gpu_begin(&mut st.s, wpx, hpx, k).is_some() {
@@ -2535,7 +2576,7 @@ pub fn paint() {
     backdrop::fade(st.back, fade, scale, st.w * k / 2.0, st.field_h * k / 2.0);
 }
 #[allow(clippy::too_many_lines)]
-unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f32, _k: f32, _pieces: &mut Vec<backdrop::Piece>) {
+unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f32, k_: f32, _pieces: &mut Vec<backdrop::Piece>) {
     let st = s();
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
     let p = colors();
@@ -2819,7 +2860,10 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 edge = true;
             }
         }
-        let oy = lt - st.scroll_now;
+        // no vidro a lista para sempre em pixel inteiro: ícones e nomes não ficam moles no meio da rolagem
+        let oy = lt - if liquid::on() { (st.scroll_now * k_).round() / k_ } else { st.scroll_now };
+        let (ai, at_) = (app_icon(), app_icon_top());
+        let med = if st.mode == 1 { Some(grade::medida(k_)) } else { None };
         // destaque que desliza entre as linhas
         if st.sel >= 0 && st.rows[st.sel as usize].ty == RowType::Row && st.sel_bot > st.sel_top {
             br.SetColor(&if gg {
@@ -2841,11 +2885,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             dc.FillRoundedRectangle(&comum::rr(rf(PAD, st.sel_top + oy, w_ - PAD, st.sel_bot + oy), hr, hr), &br);
         }
         for i in 0..st.rows.len() {
-            let rw = st.rows[i].clone();
-            let mut r = rf(rw.r.left, rw.r.top + oy, rw.r.right, rw.r.bottom + oy);
+            let r0 = st.rows[i].r;
+            let mut r = rf(r0.left, r0.top + oy, r0.right, r0.bottom + oy);
             if r.bottom < lt || r.top > h {
                 continue;
             }
+            let rw = st.rows[i].clone();
             let sel = i as i32 == st.sel;
             if rw.ty == RowType::Mode {
                 // macOS 27: símbolo de 24 a 36 da borda, nome de 17 a 70 e o atalho em cinza à direita
@@ -2896,8 +2941,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     dc.FillRoundedRectangle(&comum::rr(rf(r.left + 6.0, r.top + 4.0, r.right - 6.0, r.bottom - 4.0), 16.0, 16.0), &br);
                 }
                 let cx = (r.left + r.right) / 2.0;
-                let (ai, at) = (app_icon(), app_icon_top());
-                let ir = rf(cx - ai / 2.0, r.top + at, cx + ai / 2.0, r.top + at + ai);
+                let ir = rf(cx - ai / 2.0, r.top + at_, cx + ai / 2.0, r.top + at_ + ai);
                 let mut b0 = Matrix3x2::default();
                 dc.GetTransform(&mut b0);
                 if edit {
@@ -2906,10 +2950,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                     let ang = 2.0 * (tt * 6.2832 * 3.4 + i as f32 * 1.7).sin();
                     dc.SetTransform(&mat::mul(&mat::rot(ang, cx, (ir.top + ir.bottom) / 2.0), &b0));
                 }
-                if icon_for(&rt, &rs).is_none() {
-                    request_icon(&rs, 96);
+                if let Some(m) = &med {
+                    grade::desenha(dc, &br, &rs, ir, &p, m, k_, edit, i as i32 == st.press && !edit);
                 }
-                draw_icon(&rt, &br, &rs, ir, &p);
                 if edit {
                     let xc = pt(ir.left + 7.0, ir.top + 7.0);
                     br.SetColor(&col(0.30, 0.30, 0.32, 0.95));
@@ -3032,9 +3075,11 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
             }
         }
         if st.dragging && st.press >= 0 && (st.press as usize) < st.rows.len() && st.rows[st.press as usize].res >= 0 {
-            let kk = app_icon() * 1.12;
+            let kk = ai * 1.12;
             let rs = st.res[st.rows[st.press as usize].res as usize].clone();
-            draw_icon(&rt, &br, &rs, rf(st.drag_pt.x - kk / 2.0, st.drag_pt.y - kk / 2.0, st.drag_pt.x + kk / 2.0, st.drag_pt.y + kk / 2.0), &p);
+            if let Some(m) = &med {
+                grade::desenha(dc, &br, &rs, rf(st.drag_pt.x - kk / 2.0, st.drag_pt.y - kk / 2.0, st.drag_pt.x + kk / 2.0, st.drag_pt.y + kk / 2.0), &p, m, k_, true, false);
+            }
         }
         if edge {
             dc.PopLayer();
@@ -3142,7 +3187,8 @@ fn step() -> bool {
         *v += d * (1.0 - (-dt / tau).exp());
         true
     };
-    let mut moving = false;
+    let mut moving = grade::surgindo(now);
+    let mut roda = false;
     if let Some((alvo, ult)) = st.rola {
         if ult != st.scroll {
             st.rola = None; // outra parte mexeu na rolagem (teclado, abrir, busca): ela vale
@@ -3152,6 +3198,7 @@ fn step() -> bool {
             st.scroll = v;
             st.rola = if anda { Some((alvo, v)) } else { None };
             moving |= anda;
+            roda = true;
         }
     }
     let fh = st.field_h;
@@ -3226,11 +3273,19 @@ fn step() -> bool {
         st.sel_bot = -1.0;
     }
     let sct = st.scroll;
-    moving |= ease(&mut st.scroll_now, sct, 0.06);
+    if roda && st.scroll_now != sct {
+        // a roda já vem suavizada: suavizar de novo deixava a lista atrás do dedo
+        st.scroll_now = sct;
+        moving = true;
+    } else {
+        moving |= ease(&mut st.scroll_now, sct, 0.06);
+    }
+    st.mexeu = moving;
     if st.open {
         moving |= now - st.open_at < 520.0;
         if liquid::on() {
             moving |= goo_animating();
+            st.mexeu |= goo_animating();
         }
     } else if st.visible {
         if now - st.close_at >= 160.0 {
@@ -3302,6 +3357,7 @@ fn close(restore: bool) {
     st.dragging = false;
     st.press = -1;
     st.cell_at.clear();
+    st.falta.clear();
     unsafe {
         let _ = KillTimer(st.wnd, T_REGRAB);
         let _ = KillTimer(st.wnd, T_FRENTE);
@@ -3558,6 +3614,15 @@ fn row_at(p: Ponto) -> i32 {
     let y = p.y - list_top() + st.scroll;
     st.rows.iter().position(|r| r.res >= 0 && p.x >= r.r.left && p.x < r.r.right && y >= r.r.top && y < r.r.bottom).map(|x| x as i32).unwrap_or(-1)
 }
+/// Um clique abre o app, como no Mac (antes o primeiro só selecionava). Arquivos e pastas: o primeiro seleciona
+fn abre_ao_soltar(k: Kind, na_mesma: bool, ja_era: bool) -> bool {
+    na_mesma && (k == Kind::App || ja_era)
+}
+fn solta_abre(i: i32, p: Ponto) -> bool {
+    let st = s();
+    let Some(rw) = st.rows.get(i as usize).filter(|r| r.res >= 0) else { return false };
+    st.open && abre_ao_soltar(st.res[rw.res as usize].kind, row_at(p) == i, st.press_was_sel)
+}
 fn start_edit() {
     let st = s();
     st.edit = true;
@@ -3737,19 +3802,34 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             return LRESULT(0);
         }
         WM_SP_APPS => {
+            if AQUECER.load(Ordering::Relaxed) {
+                grade::aquece(); // app novo, ou a lista que ainda não estava pronta
+            }
             if st.open && (!st.query.is_empty() || mode_panel()) {
                 refresh();
             }
             return LRESULT(0);
         }
         WM_SP_ICON => {
-            SetTimer(h, T_ICONS, 24, None); // ícones chegam aos montes: um redesenho só para vários
+            // ícones chegam aos montes: um redesenho só para vários. O relógio não recomeça a cada um (com eles chegando
+            // sem parar, o redesenho ficava para o fim)
+            if st.visible && !ICONES_VEM.swap(true, Ordering::Relaxed) {
+                SetTimer(h, T_ICONS, 24, None);
+            }
             return LRESULT(0);
         }
         WM_SP_FRAME => {
             ui::frame_ack(h, WM_SP_FRAME);
+            let mexia = st.mexeu;
             if !step() {
                 ui::frame_clock(h, WM_SP_FRAME, false);
+            }
+            // abrindo ou fechando com o conteúdo parado: o compositor só muda a escala e a opacidade (o quadro logo
+            // depois de um movimento ainda é pintado, para o último passo aparecer)
+            if st.no_vidro && st.glass && mode_panel() && st.visible && !st.mexeu && !mexia {
+                let (f, e) = transition();
+                backdrop::fade(st.back, f, e, st.w * sc() / 2.0, st.field_h * sc() / 2.0);
+                return LRESULT(0);
             }
             paint();
             return LRESULT(0);
@@ -3839,6 +3919,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 }
                 T_ICONS => {
                     let _ = KillTimer(h, T_ICONS);
+                    ICONES_VEM.store(false, Ordering::Relaxed);
                     paint();
                 }
                 T_HOLD => {
@@ -4010,6 +4091,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             return LRESULT(0);
         }
+        // fechando: o segundo clique de quem clica duas vezes não abre o app de novo
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK if !st.open => return LRESULT(0),
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
             let p = lp_pt(l);
             if compact() && st.reveal {
@@ -4122,21 +4205,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 if st.edit {
                     return LRESULT(0);
                 }
-                if m == WM_LBUTTONDBLCLK {
-                    let _ = ReleaseCapture();
-                    st.press = -1;
-                    open_row(i, ctrl);
-                    return LRESULT(0);
-                }
                 SetTimer(h, T_HOLD, 550, None);
-                if st.sel != i {
-                    st.sel = i;
-                    paint();
-                }
+                st.sel = i;
+                paint(); // o ícone escurece
                 return LRESULT(0);
             }
-            if !row_path(i).is_empty() {
-                if m == WM_LBUTTONDBLCLK {
+            let app = st.rows[i as usize].res >= 0 && st.res[st.rows[i as usize].res as usize].kind == Kind::App;
+            if app || !row_path(i).is_empty() {
+                if m == WM_LBUTTONDBLCLK && !app {
                     open_row(i, ctrl);
                     return LRESULT(0);
                 }
@@ -4256,7 +4332,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 if GetCapture() == h {
                     let _ = ReleaseCapture();
                 }
-                if row_at(p) == i && st.press_was_sel {
+                if solta_abre(i, p) {
                     open_row(i, ctrl);
                 }
                 return LRESULT(0);
@@ -4289,8 +4365,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 }
                 return LRESULT(0);
             }
-            if row_at(p) == i && st.press_was_sel {
+            if solta_abre(i, p) {
                 open_row(i, ctrl);
+            } else {
+                paint(); // soltou fora: o ícone volta a clarear
             }
             return LRESULT(0);
         }
@@ -4316,8 +4394,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                 _ => st.scroll,
             };
             let alvo = (base - dz * ROW_H * 2.0).clamp(0.0, max);
+            if st.rola.is_none() {
+                st.scroll = st.scroll_now; // sai de onde a lista está na tela
+            }
             if anim::reduce_motion() {
                 st.scroll = alvo;
+                st.scroll_now = alvo;
                 st.rola = None;
             } else {
                 st.rola = Some((alvo, st.scroll));
@@ -4406,7 +4488,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
 /// fecha o Iniciar/Pesquisa do Windows que um Win não visto pelo gancho abriu por cima do nosso painel: Esc enquanto ele
 /// estiver na frente (o 1º Esc às vezes chega antes de ele aceitar teclas), por até ~1,5 s
 pub fn fecha_iniciar_windows() {
-    std::thread::spawn(|| unsafe {
+    fecha_iniciar_windows_e(|| {});
+}
+/// o mesmo, e faz `depois` só quando o do Windows saiu da frente: aberto junto, o Spotlight não ganhava o teclado e os
+/// dois fechavam
+pub fn fecha_iniciar_windows_e(depois: impl FnOnce() + Send + 'static) {
+    std::thread::spawn(move || unsafe {
+        let mut depois = Some(depois);
         let do_windows = || {
             let mut pid = 0u32;
             GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
@@ -4426,11 +4514,19 @@ pub fn fecha_iniciar_windows() {
                 std::thread::sleep(std::time::Duration::from_millis(250));
             } else {
                 fora += 1;
+                if fora == 2 {
+                    if let Some(f) = depois.take() {
+                        f();
+                    }
+                }
                 if fora >= 4 {
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
+        }
+        if let Some(f) = depois {
+            f(); // ele não saiu em ~1,5 s: faz mesmo assim
         }
     });
 }
@@ -4460,10 +4556,11 @@ fn formats() {
         let _ = tfs[TF_HEAD].SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
         let _ = tfs[TF_CHIP].SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
         let _ = tfs[TF_CHIP].SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-        // nome embaixo do ícone: até duas linhas, cortado com reticências
+        // nome embaixo do ícone: uma linha com reticências (só cabe uma: quebrando, "Ajustes do Sistema" virava "Ajustes do")
         let _ = tfs[TF_CELL].SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
-        let _ = tfs[TF_CELL].SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-        let _ = tfs[TF_CELL].SetTrimming(&t, None);
+        let _ = comum::cjk::quebrar(&tfs[TF_CELL], DWRITE_WORD_WRAPPING_NO_WRAP);
+        let pontos = ui::dw().CreateEllipsisTrimmingSign(&tfs[TF_CELL]).ok();
+        let _ = tfs[TF_CELL].SetTrimming(&t, pontos.as_ref());
     }
     s().tf = Some(tfs);
 }
@@ -4521,9 +4618,10 @@ pub fn rescan() {
 /// Ícone próprio escolhido ou restaurado: o "Apps" do Tahoe/Golden Gate (este painel) guardava o ícone velho para
 /// sempre, e só o Launchpad do Sequoia e o Dock trocavam (#397). Os dos apps saem do cache e são lidos de novo.
 pub fn icons_changed() {
-    with_icons(|i| i.map.retain(|k, ic| !k.starts_with("app:") || ic.loading));
+    let de_app = |k: &str| k.starts_with("app:") || k.starts_with("grade:");
+    with_icons(|i| i.map.retain(|k, ic| !de_app(k) || ic.loading));
     let st = s();
-    st.bmps.retain(|k, _| !k.starts_with("app:"));
+    st.bmps.retain(|k, _| !de_app(k));
     if st.open {
         post(WM_SP_ICON, 0, 0);
     }
@@ -4617,6 +4715,9 @@ fn open_with(mode: i32) {
         st.scroll_now = 0.0;
         st.pill = st.w;
         mode_changed();
+        if st.mode == 1 && !was_visible {
+            st.list_in = -1e9; // a grade cresce junto com o vidro (deslizava sozinha por 240 ms)
+        }
     }
     if st.foto.is_some() {
         return;
@@ -4643,7 +4744,16 @@ fn open_with(mode: i32) {
     grab(st.wnd);
     st.caret_on = true;
     unsafe { SetTimer(st.wnd, T_CARET, 530, None) };
+    if st.mode == 1 {
+        grade::aquece(); // o resto da lista, antes de alguém rolar até lá
+    }
 }
+/// depois de o Shell abrir: os ícones da grade de Apps ficam prontos antes do primeiro clique
+pub fn warm() {
+    AQUECER.store(true, Ordering::Relaxed);
+    grade::aquece();
+}
+static AQUECER: AtomicBool = AtomicBool::new(false);
 /// modo foto: o Spotlight aberto (Tahoe: `circulos` mostra a cápsula já com os quatro círculos), `busca` digitada, ou
 /// um modo (1 Aplicativos, 2 Arquivos, 3 Ações)
 pub fn foto(tela_w: f32, tela_h: f32, busca: &str, modo: i32, circulos: bool) {

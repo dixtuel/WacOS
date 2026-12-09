@@ -8,7 +8,7 @@
 //! A leitura vai numa thread com prazo (300 ms; mídia 800 ms): com o disco ocupado o menu abre sem esses itens.
 #![allow(dead_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::mpsc;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -534,8 +534,15 @@ pub fn run(it: &Item) {
     shell::abrir(Some("open"), &it.path, &it.args, &it.dir, SW_SHOWNORMAL);
     log!("atalhos: \"{}\" ({} {})", it.title, it.path, it.args);
 }
-/// a leitura vai numa thread, uma de cada vez, e o menu espera até 300 ms; passou disso, abre sem esses itens
-fn com_prazo(ler: impl FnOnce() -> Vec<Item> + Send + 'static) -> Vec<Item> {
+/// a última lista lida de cada app: o menu seguinte abre com ela na hora, mesmo se o disco demorar
+static GUARDADAS: Mutex<Option<HashMap<String, Vec<Item>>>> = Mutex::new(None);
+/// as leituras que estão em andamento (a do mouse em cima do ícone e a do menu não correm duas vezes)
+static EM_CURSO: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+/// lê numa thread, uma de cada vez, e guarda o resultado. None quando a mesma leitura já está em andamento
+fn em_fundo(chave: String, ler: impl FnOnce() -> Vec<Item> + Send + 'static) -> Option<mpsc::Receiver<Vec<Item>>> {
+    if !EM_CURSO.lock().unwrap().get_or_insert_with(HashSet::new).insert(chave.clone()) {
+        return None;
+    }
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
@@ -546,21 +553,64 @@ fn com_prazo(ler: impl FnOnce() -> Vec<Item> + Send + 'static) -> Vec<Item> {
         if hr.is_ok() {
             unsafe { CoUninitialize() };
         }
+        GUARDADAS.lock().unwrap().get_or_insert_with(HashMap::new).insert(chave.clone(), r.clone());
+        if let Some(c) = EM_CURSO.lock().unwrap().as_mut() {
+            c.remove(&chave);
+        }
         let _ = tx.send(r);
     });
-    match rx.recv_timeout(Duration::from_millis(300)) {
-        Ok(r) => r,
-        Err(_) => {
-            log!("atalhos: o disco demorou; o menu abre sem os itens do app");
-            Vec::new()
+    Some(rx)
+}
+fn guardada(chave: &str) -> Option<Vec<Item>> {
+    GUARDADAS.lock().unwrap().as_ref().and_then(|m| m.get(chave).cloned())
+}
+/// Na primeira vez de um app o menu espera até 400 ms (a primeira leitura do disco e do COM é lenta; esperar 1,5 s
+/// travava o clique direito); depois espera 300 ms e, passando disso, abre com o que já está pronto (a lista guardada,
+/// ou sem esses itens). A leitura que chega atrasada fica guardada e aparece no próximo menu.
+/// Como o Dock já pede a leitura quando o mouse passa pelo ícone (preparar), o primeiro clique quase sempre a acha pronta
+fn com_prazo(chave: String, ler: impl FnOnce() -> Vec<Item> + Send + 'static) -> Vec<Item> {
+    let velha = guardada(&chave);
+    let prazo = Duration::from_millis(if velha.is_some() { 300 } else { 400 });
+    match em_fundo(chave.clone(), ler) {
+        Some(rx) => {
+            if let Ok(r) = rx.recv_timeout(prazo) {
+                return r;
+            }
         }
+        None => {
+            // a leitura pedida pelo mouse ainda corre: espera por ela em vez de começar outra atrás dela
+            let fim = std::time::Instant::now() + prazo;
+            while std::time::Instant::now() < fim && EM_CURSO.lock().unwrap().as_ref().is_some_and(|c| c.contains(&chave)) {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+            if let Some(r) = guardada(&chave) {
+                return r;
+            }
+        }
+    }
+    log!("atalhos: o disco demorou; o menu abre com a lista guardada ({chave})");
+    velha.unwrap_or_default()
+}
+/// lê em segundo plano os recentes e as tarefas de um app que ainda não foram lidos, para o menu abrir na hora
+pub fn preparar(aumid: &str, exe: &str) {
+    if exe.is_empty() && aumid.is_empty() {
+        return;
+    }
+    let (kr, kt) = (format!("r|{aumid}|{exe}|8"), format!("t|{exe}"));
+    if guardada(&kr).is_none() {
+        let (a, e) = (aumid.to_string(), exe.to_string());
+        let _ = em_fundo(kr, move || recent_disco(&a, &e, 8));
+    }
+    if guardada(&kt).is_none() {
+        let e = exe.to_string();
+        let _ = em_fundo(kt, move || tasks_disco(&e));
     }
 }
 pub fn tasks(exe: &str) -> Vec<Item> {
     let e = exe.to_string();
-    com_prazo(move || tasks_disco(&e))
+    com_prazo(format!("t|{exe}"), move || tasks_disco(&e))
 }
 pub fn recent(aumid: &str, exe: &str, max: usize) -> Vec<Item> {
     let (a, e) = (aumid.to_string(), exe.to_string());
-    com_prazo(move || recent_disco(&a, &e, max))
+    com_prazo(format!("r|{aumid}|{exe}|{max}"), move || recent_disco(&a, &e, max))
 }

@@ -212,12 +212,31 @@ pub fn set_rotacao(r: i32) -> bool {
     }
 }
 
+/// as linhas da página Telas para a tela escolhida no cabeçalho (o nome GDI, \.\DISPLAY1): a escala, a rotação e o
+/// HDR seguem a mesma tela que a resolução, sem o popup "Tela" à parte
+pub fn linhas_da_tela(gdi: &str) -> Vec<Group> {
+    let cs = caminhos();
+    *TELA.get() = 0;
+    for (i, c) in cs.iter().enumerate() {
+        unsafe {
+            let mut s = DISPLAYCONFIG_SOURCE_DEVICE_NAME { header: DISPLAYCONFIG_DEVICE_INFO_HEADER { r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32, adapterId: c.0, id: c.1 }, ..Default::default() };
+            if DisplayConfigGetDeviceInfo(&mut s.header) == 0 && from_w(&s.viewGdiDeviceName).eq_ignore_ascii_case(gdi) {
+                *TELA.get() = i;
+                break;
+            }
+        }
+    }
+    linhas_com(false)
+}
 /// as linhas novas da página Telas (embaixo da resolução e do brilho)
 pub fn linhas() -> Vec<Group> {
+    linhas_com(true)
+}
+fn linhas_com(com_popup: bool) -> Vec<Group> {
     let mut gs = Vec::new();
     let mut rows = Vec::new();
     let cs = caminhos();
-    if cs.len() > 1 {
+    if com_popup && cs.len() > 1 {
         // mais de um monitor: a escala, a rotação, o HDR valem para a tela escolhida aqui
         let nomes: Vec<String> = cs.iter().enumerate().map(|(i, c)| format!("{}{}", nome_monitor(c.2, c.3), if i == 0 { tr(" (principal)") } else { String::new() })).collect();
         let mut t = popup_v("Tela", nomes, || *TELA.get() as i32, |i| {

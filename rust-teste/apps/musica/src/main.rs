@@ -77,6 +77,8 @@ struct App {
     art: HashMap<String, Option<ID2D1Bitmap>>,
     art_asked: BTreeSet<String>,
     volume: f32,
+    /// o controle que o mouse está arrastando (6: posição da música, 7: volume), enquanto a janela tem a captura
+    drag: i32,
     search: String,
     sort_by: i32,
     hits: Vec<Hit>,
@@ -729,6 +731,15 @@ fn set_volume(v: f32) {
     }
 }
 
+fn slide(kind: i32, r: &RectF, x: f32) {
+    if kind == 7 {
+        set_volume((x - r.left - 4.0) / (r.right - r.left - 8.0));
+    } else if len_secs() > 0.0 {
+        let f = ((x - r.left) / (r.right - r.left)) as f64;
+        seek(f.clamp(0.0, 1.0) * len_secs());
+    }
+}
+
 extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
         match m {
@@ -899,19 +910,28 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             3 => next(1),
                             _ => a.repeat = (a.repeat + 1) % 3,
                         },
-                        6 => {
-                            let len = len_secs();
-                            if len > 0.0 {
-                                let f = ((x - ht.r.left) / (ht.r.right - ht.r.left)) as f64;
-                                seek(f.clamp(0.0, 1.0) * len);
-                            }
+                        6 | 7 => {
+                            a.drag = ht.kind;
+                            SetCapture(h);
+                            slide(ht.kind, &ht.r, x);
                         }
-                        7 => set_volume((x - ht.r.left - 4.0) / (ht.r.right - ht.r.left - 8.0)),
                         _ => continue,
                     }
                     invalidate();
                     return LRESULT(0);
                 }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE if GetCapture() == h => {
+                let kind = a().drag;
+                if let Some(ht) = a().hits.iter().find(|ht| ht.kind == kind) {
+                    slide(kind, &ht.r, get_x_lparam(l) as f32 / sc());
+                    invalidate();
+                }
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP if GetCapture() == h => {
+                let _ = ReleaseCapture();
                 return LRESULT(0);
             }
             WM_KEYDOWN => {
@@ -1007,7 +1027,7 @@ fn main() {
         t.insert(k, v);
     }
     set_bar_wanted(52.0);
-    let aq = semaforo::aqua();
+    let aq = comum::tema::vidro(); // Tahoe e Golden Gate: o desenho novo (barra unificada)
     let Some(h) = create_main("MusicaJanela", &tr("Música"), proc_, if aq { 1145 } else { 1150 }, if aq { 735 } else { 760 }) else { std::process::exit(1) };
     if bar() > 0.0 {
         a().tb = 52.0;

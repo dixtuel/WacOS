@@ -406,6 +406,11 @@ pub struct GpuSurface {
     pub h: i32,
     /// modo foto: onde a janela estaria (px de tela)
     pub foto_pos: (f32, f32),
+    /// geração do dispositivo em que a swap chain foi criada (muda quando o dispositivo é recriado)
+    pub ger: u32,
+    /// quadros seguidos desta superfície em erro: o contador geral zera quando OUTRA superfície desenha, e uma que
+    /// ficou presa a um recurso do dispositivo morto nunca chegaria aos 30 do abort
+    pub falhas: u32,
 }
 unsafe fn bind_back(s: &mut GpuSurface, dc: &ID2D1DeviceContext) {
     let Some(sw) = &s.swap else { return };
@@ -425,6 +430,15 @@ pub fn gpu_begin(s: &mut GpuSurface, w: i32, h: i32, scale: f32) -> Option<ID2D1
         }
         diag::quadro_comeca();
         let g = gpu_init()?;
+        let ger = GPU_GER.load(Ordering::Relaxed);
+        if s.ger != ger {
+            // o dispositivo foi recriado: a swap chain, o alvo e o bitmap pertencem ao morto
+            s.swap = None;
+            s.target = None;
+            s.visual = None;
+            s.back = None;
+            s.ger = ger;
+        }
         if s.swap.is_none() {
             let fac: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0)).ok()?;
             let d = DXGI_SWAP_CHAIN_DESC1 {
@@ -507,10 +521,46 @@ pub fn gpu_end_sujo(s: &mut GpuSurface, sujo: Option<RECT>) {
 }
 /// EndDraw + Present (sem esperar a tela: o ritmo vem do FrameClock)
 /// Dispositivo gráfico caído (D2DERR_RECREATE_TARGET 8899000C, dispositivo removido 887A0005, reiniciado 887A0007):
-/// sem tratamento, TODO EndDraw falha para sempre e a UI fica branca até reiniciar o Shell na mão. Aqui: depois de
-/// 30 quadros seguidos em erro, o Shell sai com o código de abort; o vigia da mesa vê a queda e abre ele de novo
-/// com o dispositivo novo (o mesmo caminho de um pânico). Um erro isolado só é anotado.
+/// sem tratamento, TODO EndDraw falha para sempre e a UI fica branca até reiniciar o Shell na mão. Aqui: no 3º
+/// quadro seguido em erro (e de novo no 10º) o dispositivo é recriado no processo e cada superfície refaz a sua
+/// swap chain no quadro seguinte (a geração GPU_GER avisa as que ficaram com o dispositivo morto). Se mesmo assim
+/// chegar a 30 seguidos, o Shell sai com o código de abort e o vigia da mesa abre ele de novo (o mesmo caminho de
+/// um pânico). Um erro isolado só é anotado.
 static GPU_FALHAS: AtomicU32 = AtomicU32::new(0);
+/// geração do dispositivo: gpu_recria aumenta; as superfícies com geração velha refazem a swap chain
+static GPU_GER: AtomicU32 = AtomicU32::new(0);
+/// O dispositivo novo sem passar pelo compartilhado do processo (comum::gpu: quem registrou primeiro ficou com o
+/// morto). Volta false se nem a placa da tela, nem o padrão, nem o WARP criaram: aí o abort continua valendo.
+fn gpu_recria() -> bool {
+    unsafe {
+        let mut d3d: Option<ID3D11Device> = None;
+        if let Some(ad) = adaptador_da_tela() {
+            let _ = D3D11CreateDevice(&ad, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None);
+        }
+        if d3d.is_none() {
+            let _ = D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None);
+        }
+        if d3d.is_none() {
+            let _ = D3D11CreateDevice(None, D3D_DRIVER_TYPE_WARP, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None);
+        }
+        let Some(d3d) = d3d else { return false };
+        let Ok(dxgi) = d3d.cast::<IDXGIDevice>() else { return false };
+        if let Ok(mt) = d3d.cast::<ID3D11Multithread>() {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+        let Ok(f1) = d2d().cast::<ID2D1Factory1>() else { return false };
+        let Ok(dev) = f1.CreateDevice(&dxgi) else { return false };
+        let Ok(dc) = dev.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE) else { return false };
+        dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        let Ok(dcomp) = DCompositionCreateDevice(&dxgi) else { return false };
+        log!("GPU: dispositivo recriado ({})", nome_do_adaptador(&d3d));
+        // o dispositivo do processo (menus, vidro real, captura) passa a ser o novo
+        comum::gpu::trocar(d3d.clone());
+        *GPU.get() = Some(Gpu { d3d, dxgi, dc, dcomp });
+        GPU_GER.fetch_add(1, Ordering::Relaxed);
+        true
+    }
+}
 pub fn gpu_end(s: &mut GpuSurface) {
     unsafe {
         if let Some(f) = foto() {
@@ -525,9 +575,25 @@ pub fn gpu_end(s: &mut GpuSurface) {
             if n == 1 {
                 log!("erro: EndDraw {:08X}", codigo);
             }
-            caiu = n >= 30;
+            s.falhas += 1;
+            if n == 3 || n == 10 || s.falhas == 3 || s.falhas == 10 {
+                // o quadro se perde; no próximo, cada superfície refaz a sua swap chain no dispositivo novo
+                if gpu_recria() {
+                    // os bitmaps de ícone (Dock, Alt+Tab, Launchpad, Apps, notificações) eram do dispositivo morto:
+                    // usados no contexto novo, o EndDraw falharia para sempre. Os outros caches presos ao morto fazem
+                    // a superfície continuar em erro e caem no abort dos 30 quadros dela (o vigia reabre o Shell)
+                    // fora deste quadro (reload_icons repinta o Dock, que pode ser esta mesma superfície)
+                    unsafe extern "system" fn icones_de_novo(_: HWND, _: u32, id: usize, _: u32) {
+                        let _ = KillTimer(None, id);
+                        crate::apps::reload_icons();
+                    }
+                    let _ = SetTimer(None, 0, 0, Some(icones_de_novo));
+                }
+            }
+            caiu = n >= 30 || s.falhas >= 30;
         } else {
             GPU_FALHAS.store(0, Ordering::Relaxed);
+            s.falhas = 0;
         }
         if let Some(sw) = &s.swap {
             let hr = sw.Present(0, DXGI_PRESENT(0));
@@ -543,7 +609,7 @@ pub fn gpu_end(s: &mut GpuSurface) {
         ULTIMO_DESENHO.store(GetTickCount() | 1, Ordering::Relaxed);
         diag::quadro_termina(s.hwnd);
         if caiu {
-            let n = GPU_FALHAS.load(Ordering::Relaxed);
+            let n = GPU_FALHAS.load(Ordering::Relaxed).max(s.falhas);
             log!("erro: {n} quadros seguidos sem desenhar: o dispositivo gráfico caiu; o vigia abre o Shell de novo");
             crate::shell::log_descarrega();
             std::process::abort(); // código 3: o vigia da mesa reinicia o Shell sozinho
@@ -832,13 +898,35 @@ pub fn gpu_slide(s: &GpuSurface, fx: f32, fy: f32, tx: f32, ty: f32, ms: f32) {
         let _ = g.Commit();
     }
 }
+struct Soltavel {
+    s: *mut GpuSurface,
+    escondida: u64,
+}
+static LISTA_SOLTAVEL: Global<Vec<Soltavel>> = Global::new(Vec::new());
+/// modo jogo (Fortnite, 07/12/2026: a placa de 8 GB cheia fazia o jogo travar): solta já os buffers dos painéis de tela
+/// cheia escondidos (Mission Control, Launchpad, Espaços, Dashboard), sem esperar os 2 min. Chamar na thread da interface
+pub fn gpu_soltar_escondidas_agora() {
+    let mut n = 0;
+    for x in LISTA_SOLTAVEL.get().iter_mut() {
+        let s = unsafe { &mut *x.s };
+        if s.swap.is_none() || s.hwnd.0.is_null() || unsafe { IsWindowVisible(s.hwnd) }.as_bool() {
+            continue;
+        }
+        gpu_free(s);
+        x.escondida = 0;
+        n += 1;
+    }
+    if n > 0 {
+        if let Some(g) = comp() {
+            let _ = unsafe { g.Commit() };
+        }
+    }
+    soltar_gpu();
+    log!("GPU: modo jogo: {n} painéis escondidos soltos");
+}
 /// painéis de tela cheia: solta os buffers depois de 2 min escondidos (a próxima pintura cria de novo)
 pub fn gpu_soltar_escondida(s: *mut GpuSurface) {
-    struct Soltavel {
-        s: *mut GpuSurface,
-        escondida: u64,
-    }
-    static LISTA: Global<Vec<Soltavel>> = Global::new(Vec::new());
+    use LISTA_SOLTAVEL as LISTA;
     if LISTA.get().iter().any(|x| x.s == s) {
         return;
     }
@@ -1328,6 +1416,10 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
 }
 /// Escuro: o fundo claro do ícone vira grafite; Transparente e Tingido: o ícone vira vidro (glass_icon)
 pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
+    style_icon_com(w, h, px, style, dark());
+}
+/// o mesmo, com o claro/escuro já lido (a grade de Apps chama de uma thread)
+pub fn style_icon_com(w: u32, h: u32, px: &mut [u8], style: &str, dk: bool) {
     if style == "padrao" || style.is_empty() || px.len() < (w * h * 4) as usize {
         return;
     }
@@ -1338,7 +1430,6 @@ pub fn style_icon(w: u32, h: u32, px: &mut [u8], style: &str) {
         tg = ((c >> 8) & 255) as f32 / 255.0;
         tb = (c & 255) as f32 / 255.0;
     }
-    let dk = dark();
     if style == "transparente" || style == "tingido" {
         glass_icon(w, h, px, style == "tingido", tr, tg, tb, dk);
         return;
@@ -1616,7 +1707,7 @@ fn icone_do_atalho(lnk: &str) -> (Option<(String, i32)>, Option<String>) {
     }
 }
 /// só as letras e os números, em minúsculas ("Meu-Jogo" e "Meu Jogo" viram "meujogo")
-fn so_letras(s: &str) -> String {
+pub fn so_letras(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect()
 }
 /// os atalhos do menu Iniciar (do PC e do usuário) pelo nome, lidos uma vez
@@ -1686,9 +1777,47 @@ fn maior_quadro(arq: &str, idx: i32) -> Option<u32> {
         r
     }
 }
+/// O ícone grande de um item da pasta Aplicativos que só entrega um pequeno: o do programa por trás dele (fontes_do_icone
+/// não conhece os nomes dessa pasta). Só vale se for o mesmo desenho: um atalho de ícone próprio não vira o do programa
+pub fn icone_grande(alvo: &str, pequeno: &Img) -> Option<Img> {
+    let direto = alvo.as_bytes().get(1) == Some(&b':');
+    let prog = if direto {
+        alvo.to_string()
+    } else {
+        unsafe {
+            let n = wz(&format!("shell:AppsFolder\\{alvo}"));
+            let it: IShellItem2 = SHCreateItemFromParsingName(pc(&n), None).ok()?;
+            let t = it.GetString(&comum::windows::Win32::Storage::EnhancedStorage::PKEY_Link_TargetParsingPath).ok()?;
+            let r = from_w(t.as_wide());
+            comum::windows::Win32::System::Com::CoTaskMemFree(Some(t.0 as *const c_void));
+            r
+        }
+    };
+    maior_igual(fontes_do_icone(&prog), alvo, pequeno)
+}
+/// o primeiro ícone grande de `fontes` (arquivo, posição) que é o mesmo desenho do pequeno
+pub fn maior_igual(fontes: Vec<(String, i32)>, alvo: &str, pequeno: &Img) -> Option<Img> {
+    fontes.into_iter().find_map(|(arq, idx)| {
+        let mut g = icone_do_arquivo(&arq, idx)?;
+        trim_to_square(&mut g);
+        (g.w >= 128 && parecidos(pequeno, &g)).then(|| {
+            log!("ícone: {alvo} pequeno no Windows, tirado de {arq},{idx}");
+            g
+        })
+    })
+}
+/// o mesmo desenho em tamanhos diferentes? Compara os dois em 12 × 12 sobre um cinza médio
+pub fn parecidos(a: &Img, b: &Img) -> bool {
+    let mini = |i: &Img| {
+        let m = reduz(Img { w: i.w, h: i.h, px: i.px.clone() }, 12);
+        m.px.chunks_exact(4).flat_map(|p| [0, 1, 2].map(|c| p[c] as i32 + (255 - p[3] as i32) / 2)).collect::<Vec<_>>()
+    };
+    let (x, y) = (mini(a), mini(b));
+    x.len() == y.len() && x.iter().zip(&y).map(|(p, q)| (p - q).abs()).sum::<i32>() < 24 * x.len() as i32
+}
 /// o ícone tirado direto do arquivo (.ico, .exe, .dll) em 256 px, o maior quadro dele reduzido pelo próprio Windows;
 /// só vale se o desenho encher a imagem (um ícone que só existe pequeno fica com o pedido antigo)
-fn icone_do_arquivo(arq: &str, idx: i32) -> Option<Img> {
+pub fn icone_do_arquivo(arq: &str, idx: i32) -> Option<Img> {
     // um ícone que só existe em 48 o Windows amplia até 256 sem avisar: o cabeçalho diz o tamanho de verdade
     if maior_quadro(arq, idx).is_some_and(|m| m < 128) {
         return None;
@@ -1758,7 +1887,7 @@ unsafe fn bitmap_em_img(hb: HBITMAP) -> Option<Img> {
 }
 /// reduz a imagem (BGRA pré-multiplicado) para caber em lado × lado com o cúbico de alta qualidade do WIC, numa
 /// passada só; sem o WIC, fica como veio
-fn reduz(img: Img, lado: u32) -> Img {
+pub fn reduz(img: Img, lado: u32) -> Img {
     let k = lado as f64 / img.w.max(img.h) as f64;
     let (nw, nh) = (((img.w as f64 * k).round() as u32).max(1), ((img.h as f64 * k).round() as u32).max(1));
     let r = (|| unsafe {
@@ -1823,8 +1952,11 @@ fn logo_do_manifesto(man: &str, app_id: &str, dir: &str, px: i32) -> Option<Img>
     let mut opcoes: Vec<(i32, String)> = Vec::new();
     for e in std::fs::read_dir(&pasta).ok()?.flatten() {
         let f = e.file_name().to_string_lossy().to_lowercase();
-        let Some(resto) = f.strip_prefix(&format!("{base}.targetsize-")) else { continue };
-        let Some(n) = resto.strip_suffix("_altform-unplated.png") else { continue };
+        // as duas ordens valem no pacote: targetsize-256_altform-unplated e altform-unplated_targetsize-256 (o app de
+        // gráficos da Intel só tem o de 256 na segunda, e ficava com o de 24 px)
+        let Some(resto) = f.strip_prefix(&format!("{base}.")) else { continue };
+        let a = resto.strip_prefix("targetsize-").and_then(|r| r.strip_suffix("_altform-unplated.png"));
+        let Some(n) = a.or_else(|| resto.strip_prefix("altform-unplated_targetsize-").and_then(|r| r.strip_suffix(".png"))) else { continue };
         if let Ok(n) = n.parse::<i32>() {
             opcoes.push((n, e.path().to_string_lossy().to_string()));
         }

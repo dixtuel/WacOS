@@ -59,6 +59,7 @@ const WM_IL_PALAVRA: u32 = WM_APP + 9;
 const WM_IL_VOZ: u32 = WM_APP + 10;
 const WM_IL_IARESP: u32 = WM_APP + 11;
 const WM_IL_IADELTA: u32 = WM_APP + 12;
+const WM_IL_LETRA: u32 = WM_APP + 32;
 const TM_IA: usize = 15;
 const TM_IAFIM: usize = 16;
 const TM_IAMUSICA: usize = 17;
@@ -213,6 +214,7 @@ enum Hud {
     Copy,
     Shot,
     Bri,
+    Aviso,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Theme {
@@ -460,17 +462,18 @@ struct S {
     botao_em: POINT,
     full_checado: u64,
     full_pendente: bool,
+    /// 0 no lugar, 1 acima do topo da tela: sai e volta assim quando um vídeo entra e sai da tela cheia
+    sobe: Spr,
     s: ui::GpuSurface,
     on: bool,
     letra_on: bool,
-    letra_t: String,
-    letra_a: String,
     notes_on: bool,
     vol_on: bool,
     hover_open: bool,
     copy_on: bool,
     copy_files: bool,
     shot_clip: bool,
+    aviso_txt: String,
     copy_at: u32,
     style: Style,
     bar_pt: f32,
@@ -562,17 +565,17 @@ fn s() -> &'static mut S {
         botao_em: POINT::default(),
         full_checado: 0,
         full_pendente: false,
+        sobe: Spr::default(),
         s: ui::GpuSurface::default(),
         on: false,
         letra_on: false,
-        letra_t: String::new(),
-        letra_a: String::new(),
         notes_on: true,
         vol_on: true,
         hover_open: true,
         copy_on: true,
         copy_files: false,
         shot_clip: false,
+        aviso_txt: String::new(),
         copy_at: 0,
         style: Style::Notch,
         bar_pt: 24.0,
@@ -770,6 +773,8 @@ fn priv_efetivo(reg: i32) -> i32 {
 /// TM_PRIVSEM: com o filtro ligado e o WacOS usando o microfone, relê a cada meio segundo (o comando começa e acaba sem
 /// mexer no registro, porque o microfone continua aberto pela escuta do nome)
 const TM_PRIVSEM: usize = 148;
+/// a saída animada para um vídeo em tela cheia passou do tempo (o relógio de quadros parou): some de vez
+const TM_SOME: usize = 149;
 
 // ================= mídia (thread própria, por eventos)
 struct MediaShared {
@@ -1845,15 +1850,16 @@ fn head_h() -> f32 {
     }
 }
 fn top_off() -> f32 {
+    let sobe = s().sobe.x;
     if notch() {
-        0.0
+        -sobe * (s().bar_pt + 6.0)
     } else {
         let st = s();
         let base = ((st.bar_pt - PILL_H) / 2.0).max(0.0);
         // o painel grande no estilo Ilha desce para baixo da barra de menus (01/12/2026: em cima dela, a barra roubava os
         // cliques do trilho de ícones); a descida anda com a mola do painel
         let alvo = if ia().grande && st.mode == Mode::Open { st.bar_pt + 6.0 } else { base };
-        mola_k(K_TOPO, alvo, 0.42, 0.75, 0.05, None)
+        mola_k(K_TOPO, alvo, 0.42, 0.75, 0.05, None) - sobe * (base + PILL_H + 6.0)
     }
 }
 const K_TOPO: u64 = 0xA100_0000_0000_0040;
@@ -2138,10 +2144,12 @@ fn update() {
     fora_vigia();
     let mut m = want();
     // ia aparecer do nada: confere antes se não há algo em tela cheia
-    if m != Mode::Hidden && !st.shown && st.foto.is_none() && full_on_primary() {
-        st.full = true;
-        log!("ilha: tela cheia, some");
-        m = Mode::Hidden;
+    if m != Mode::Hidden && !st.shown && st.foto.is_none() {
+        if let Some(j) = janela_cheia() {
+            st.full = true;
+            log!("ilha: tela cheia, continua escondida ({})", shell::class_name(j));
+            m = Mode::Hidden;
+        }
     }
     let now = anim::now();
     if m != st.mode {
@@ -5827,8 +5835,7 @@ unsafe fn draw_lista(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, l: f32,
             br.SetColor(&tinta(&GREEN));
             dc.FillEllipse(&ell(cc, 6.0, 6.0), br);
             br.SetColor(&tinta(&col(0.0, 0.0, 0.0, 0.85)));
-            dc.DrawLine(pt(cc.x - 3.0, cc.y), pt(cc.x - 1.0, cc.y + 2.5), br, 1.5, None);
-            dc.DrawLine(pt(cc.x - 1.0, cc.y + 2.5), pt(cc.x + 3.2, cc.y - 2.5), br, 1.5, None);
+            draw_polyline(dc, br, &[pt(cc.x - 3.0, cc.y), pt(cc.x - 1.0, cc.y + 2.5), pt(cc.x + 3.2, cc.y - 2.5)], 1.5, false, None);
         } else {
             br.SetColor(&tinta(&if hover(HitId::IaItem, k as i32) { ac } else { GRAY }));
             dc.DrawEllipse(&ell(cc, 5.5, 5.5), br, 1.3, None);
@@ -6090,8 +6097,7 @@ unsafe fn draw_ia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, b: RectF) 
     let cx = (xr.left + xr.right) / 2.0;
     let k = 3.6;
     br.SetColor(&tinta(&if hover(HitId::IaX, 0) { WHITE } else { GRAY }));
-    dc.DrawLine(pt(cx - k, cy - k), pt(cx + k, cy + k), br, 1.6, None);
-    dc.DrawLine(pt(cx - k, cy + k), pt(cx + k, cy - k), br, 1.6, None);
+    draw_strokes(dc, br, &[(pt(cx - k, cy - k), pt(cx + k, cy + k)), (pt(cx - k, cy + k), pt(cx + k, cy - k))], 1.6, None);
     add_hit(HitId::IaX, xr, 0);
     let mut zr = xr.left - 10.0;
     if st.on {
@@ -8307,6 +8313,10 @@ unsafe fn draw_content(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, m: Mo
                     );
                     text(dc, br, &tr("Copiado"), &f.wing_r, rf(rr - 120.0, cy - 8.0, rr, cy + 8.0), WHITE);
                 }
+                Hud::Aviso => {
+                    sym(dc, br, "checkmark", rf(wing_l + 2.0, cy - 6.0, wing_l + 16.0, cy + 6.0), GREEN);
+                    text(dc, br, &st.aviso_txt, &f.wing_r, rf((rr - 140.0).max(wing_l + 22.0), cy - 8.0, rr, cy + 8.0), WHITE);
+                }
                 Hud::Bat => {
                     let c = if st.bat_ac {
                         GREEN
@@ -8751,7 +8761,10 @@ fn frame() {
     moving |= st.h.step(dt, resp, damp, 0.05);
     moving |= st.rt.step(dt, resp, damp, 0.05);
     moving |= st.rb.step(dt, resp, damp, 0.05);
-    moving |= st.a.step(dt, 0.25, 1.0, 0.004);
+    // saindo por cima, some um pouco depois de subir; voltando, desce com um quique leve
+    let saindo = st.sobe.t > 0.5;
+    moving |= st.a.step(dt, if saindo { 0.34 } else { 0.25 }, 1.0, 0.004);
+    moving |= if saindo { st.sobe.step(dt, 0.32, 1.0, 0.002) } else { st.sobe.step(dt, 0.45, 0.78, 0.002) };
     // o vidro entra junto com a forma abrindo e sai junto com ela fechando (sem quique: é só a troca do fundo)
     st.vid.t = vidro_alvo();
     moving |= st.vid.step(dt, if anim::reduce_motion() { 0.2 } else { 0.32 }, 1.0, 0.004);
@@ -9136,6 +9149,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             return LRESULT(0);
         }
+        WM_IL_LETRA => {
+            if st.letra_on {
+                update();
+                menubar::update();
+                if !st.running && st.shown {
+                    paint();
+                }
+            }
+            return LRESULT(0);
+        }
         WM_IL_MEDIA => {
             let was = st.m.playing;
             let md = with_m(|x| x.md.clone());
@@ -9146,10 +9169,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
             }
             let _ = KillTimer(h, TM_GONE);
             st.m = md;
-            // #342: faixa nova, letra nova. Só com a letra ligada: a busca manda o título e o artista para o NetEase
-            if st.letra_on && (st.m.title != st.letra_t || st.m.artist != st.letra_a) {
-                st.letra_t = st.m.title.clone();
-                st.letra_a = st.m.artist.clone();
+            // #342: faixa nova, letra nova. A busca online só é feita com a letra ligada.
+            if st.letra_on && st.m.has {
                 crate::letra::pedir(&st.m.title, &st.m.artist, if st.m.len > 1.0 { st.m.len } else { 0.0 });
             }
             if was && !st.m.playing && st.m.has {
@@ -9459,6 +9480,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESU
                     st.full_pendente = false;
                     st.full_checado = 0;
                     set_fullscreen(bloqueio::active());
+                }
+                TM_SOME => {
+                    let _ = KillTimer(h, TM_SOME);
+                    if st.full && st.shown {
+                        hide_now();
+                    }
                 }
                 TM_CLIP => {
                     let _ = KillTimer(h, TM_CLIP);
@@ -10482,18 +10509,23 @@ pub fn reload() {
     }
 }
 /// tela cheia no monitor principal: Direct3D exclusivo ou apresentação, ou a janela mais de cima daquele monitor
-/// cobrindo a tela inteira (pula as nossas, as escondidas, as transparentes ao clique e os avisos pequenos)
-fn full_on_primary() -> bool {
+/// cobrindo a tela inteira (pula as nossas, as escondidas, as transparentes ao clique e os avisos pequenos). Vale também
+/// a tela cheia que esconde o Dock e a barra: um app da Loja continua "maximizado com título" em tela cheia, e uma janela
+/// média por cima do vídeo fazia a Ilha ficar. Janela nula: Direct3D exclusivo ou apresentação
+fn janela_cheia() -> Option<HWND> {
     unsafe {
         if let Ok(q) = SHQueryUserNotificationState() {
             if q == QUNS_RUNNING_D3D_FULL_SCREEN || q == QUNS_PRESENTATION_MODE {
-                return true;
+                return Some(HWND::default());
             }
+        }
+        if let Some(j) = crate::principal::janela_cheia(mon_ilha()) {
+            return Some(j);
         }
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         // o monitor onde a ilha está (com ilha_monitor=todos pode não ser o principal)
         if !GetMonitorInfoW(mon_ilha(), &mut mi).as_bool() {
-            return false;
+            return None;
         }
         let m = mi.rcMonitor;
         let mon_area = (m.right - m.left) * (m.bottom - m.top);
@@ -10513,36 +10545,69 @@ fn full_on_primary() -> bool {
                     let cls = shell::class_name(h);
                     if cls != "Shell_TrayWnd" && cls != "Shell_SecondaryTrayWnd" {
                         if mesa::is_desk_class(&cls) {
-                            return false; // chegou na mesa: nada em tela cheia
+                            return None; // chegou na mesa: nada em tela cheia
                         }
                         if r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom {
-                            return !(IsZoomed(h).as_bool() && sty & WS_CAPTION.0 == WS_CAPTION.0);
-                            // maximizada com título não é
+                            return (!(IsZoomed(h).as_bool() && sty & WS_CAPTION.0 == WS_CAPTION.0)).then_some(h); // maximizada com título não é
                         }
                         if (x.right - x.left) * (x.bottom - x.top) >= mon_area / 4 {
-                            return false; // uma janela normal na frente
+                            return None; // uma janela normal na frente
                         }
                     }
                 }
             }
             h = next;
         }
-        false
+        None
     }
 }
-fn apply_full(on: bool) {
+/// a saída pode ser animada? Só por cima de vídeo, navegador e afins. Jogo: uma janela "sempre no topo" por cima dele pode
+/// tirá-lo da tela cheia. Janela que já é "sempre no topo" (captura de tela): a Ilha sairia na foto
+fn sai_animada(j: HWND) -> bool {
+    !j.0.is_null() && unsafe { GetWindowLongW(j, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 && !crate::menubar::janela_de_jogo(j)
+}
+/// `cheia`: a janela em tela cheia (nula: tela travada, Direct3D exclusivo ou apresentação)
+fn apply_full(cheia: Option<HWND>) {
     let st = s();
+    let on = cheia.is_some();
     if on == st.full {
+        // um jogo entrou (ou a tela travou) no meio da saída animada
+        if on && st.shown && !sai_animada(cheia.unwrap_or_default()) {
+            hide_now();
+        }
         return;
     }
     st.full = on;
     if st.wnd.0.is_null() {
         return;
     }
-    log!("ilha: {}", if on { "tela cheia, some" } else { "saiu da tela cheia" });
-    if on {
-        // some na hora, sem animar: uma janela "sempre no topo" por cima do jogo pode tirá-lo da tela cheia
-        hide_now();
+    if let Some(j) = cheia {
+        let anima = st.shown && sai_animada(j);
+        log!("ilha: tela cheia, some {} ({})", if anima { "animando" } else { "na hora" }, if j.0.is_null() { "sem janela".into() } else { shell::class_name(j) });
+        if anima {
+            escrita_fim();
+            st.open_on = false;
+            st.hover_in = false;
+            DE_PASSAGEM.store(false, Ordering::Relaxed);
+            unsafe {
+                let _ = KillTimer(st.wnd, TM_HOVER);
+                let _ = KillTimer(st.wnd, TM_LEAVE);
+                SetTimer(st.wnd, TM_SOME, 1200, None);
+            }
+            st.sobe.t = if anim::reduce_motion() { 0.0 } else { 1.0 };
+        } else {
+            hide_now();
+        }
+    } else {
+        log!("ilha: saiu da tela cheia");
+        unsafe {
+            let _ = KillTimer(st.wnd, TM_SOME);
+        }
+        // escondida: desce do topo; no meio da saída: volta de onde está
+        if !st.shown {
+            st.sobe = Spr { x: if anim::reduce_motion() { 0.0 } else { 1.0 }, v: 0.0, t: 0.0 };
+        }
+        st.sobe.t = 0.0;
     }
     update();
 }
@@ -10552,6 +10617,7 @@ fn hide_now() {
         let _ = KillTimer(st.wnd, TM_EQ);
         let _ = KillTimer(st.wnd, TM_HOVER);
         let _ = KillTimer(st.wnd, TM_LEAVE);
+        let _ = KillTimer(st.wnd, TM_SOME);
         if st.running {
             st.running = false;
             ui::frame_clock(st.wnd, WM_IL_FRAME, false);
@@ -10575,6 +10641,7 @@ fn hide_now() {
     st.rb = Spr { x: z.rb, v: 0.0, t: z.rb };
     st.a = Spr::default();
     st.vid = Spr::default();
+    st.sobe = Spr::default();
 }
 pub fn set_overview(open: bool) {
     let st = s();
@@ -10593,7 +10660,7 @@ pub fn set_overview(open: bool) {
 pub fn set_fullscreen(locked: bool) {
     let st = s();
     if locked {
-        apply_full(true);
+        apply_full(Some(HWND::default()));
         return;
     }
     if st.wnd.0.is_null() || !st.on {
@@ -10608,7 +10675,7 @@ pub fn set_fullscreen(locked: bool) {
         return;
     }
     st.full_checado = agora;
-    apply_full(full_on_primary());
+    apply_full(janela_cheia());
 }
 /// Discord (meedo, 07/12): o Launchpad abre TOPMOST por cima de tudo e a Ilha sumia atrás dele até a próxima
 /// atualização a pôr de volta em cima (o "notch" piscava). O Launchpad chama isto logo depois de aparecer
@@ -10679,6 +10746,15 @@ pub fn captura(copiada: bool) {
     st.copy_at = unsafe { GetTickCount() };
     show_hud(Hud::Shot, 1600);
 }
+/// aviso curto na Ilha, no mesmo formato do "Copiado"
+pub fn aviso(texto: &str) {
+    let st = s();
+    if st.wnd.0.is_null() || !st.on || st.full || st.peek_on || st.mode == Mode::Open {
+        return;
+    }
+    st.aviso_txt = texto.to_string();
+    show_hud(Hud::Aviso, 1400);
+}
 pub fn on() -> bool {
     s().on
 }
@@ -10715,11 +10791,7 @@ pub fn letra_toggle() {
     let st = s();
     st.letra_on = !st.letra_on;
     shell::set_setting("ilha_letra", if st.letra_on { "1" } else { "0" });
-    st.letra_t.clear(); // ligada agora: procura a letra da música que já está tocando
-    st.letra_a.clear();
     if st.letra_on && st.m.has {
-        st.letra_t = st.m.title.clone();
-        st.letra_a = st.m.artist.clone();
         crate::letra::pedir(&st.m.title, &st.m.artist, if st.m.len > 1.0 { st.m.len } else { 0.0 });
     }
     update();
@@ -10727,6 +10799,9 @@ pub fn letra_toggle() {
     if !st.running && st.shown {
         paint();
     }
+}
+pub fn letra_pronta() {
+    post(WM_IL_LETRA, 0, 0);
 }
 /// a linha da letra agora (vazio: sem faixa, sem letra ou desligada)
 pub fn letra_texto() -> String {

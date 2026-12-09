@@ -342,17 +342,21 @@ impl Endpoints::IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
 }
 impl IMMNotificationClient_Impl for VolCb_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
+        central::notify_bluetooth_change();
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
+        central::notify_bluetooth_change();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
+        central::notify_bluetooth_change();
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, f: EDataFlow, r: ERole, _: &PCWSTR) -> Result<()> {
         if f == eRender && r == eConsole {
             posta_vol_fora(1); // outra saída: registra de novo
+            central::notify_bluetooth_change();
         }
         Ok(())
     }
@@ -386,7 +390,7 @@ fn registra_volume() {
 /// relia tudo a cada passo).
 static VOL_WANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 pub(crate) static VOL_BUSY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static VOL_ULTIMO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+pub(crate) static VOL_ULTIMO: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 pub fn volume_pedir(v: f32) {
     use std::sync::atomic::Ordering::Relaxed;
     VOL_WANT.store(v.to_bits(), Relaxed);
@@ -437,6 +441,7 @@ fn set_volume(v: f32) {
     }
     st.vol = v;
     st.mute = v <= 0.001;
+    menubar::volume_agora(st.vol, st.mute);
     menubar::sound_changed(false);
 }
 fn set_mute(m: bool) {
@@ -446,6 +451,7 @@ fn set_mute(m: bool) {
         }
     }
     s().mute = m;
+    menubar::volume_agora(s().vol, m);
     menubar::sound_changed(false);
 }
 fn set_default(id: &str) {
@@ -820,7 +826,9 @@ fn paint_menu() {
     }
     let k = sc_menu();
     let (wpx, hpx) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
-    let mo = if st.foto { anim::Panel { fade: 1.0, scale: 1.0, done: true } } else { anim::panel_in(anim::now() - st.open_at) };
+    // aparece de uma vez, como os menus da bateria, da rede e a Central de Controle: a mola de crescer (96% -> passa de
+    // 100% -> volta) parecia o menu fechando e abrindo de novo
+    let mo = anim::Panel { fade: 1.0, scale: 1.0, done: true };
     let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx, hpx, k) else { return };
     unsafe { paint_menu_on(&dc, mo.fade) };
     ui::gpu_end(&mut st.m.s);
@@ -1369,6 +1377,9 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             }
             let (antes, mudo_antes) = (st.vol, st.mute);
             read(false);
+            if st.ok {
+                menubar::volume_agora(st.vol, st.mute); // o ícone da barra muda já, como o do Windows
+            }
             let em = VOL_REG.get().as_ref().map(|r| r.em).unwrap_or(0);
             if !st.ok || GetTickCount().wrapping_sub(em) < 1500 {
                 return LRESULT(0);
@@ -1478,8 +1489,14 @@ pub fn toggle(icon: RECT) {
     if menubar::embaixo() {
         y = mi.rcMonitor.top.max(icon.top - h - (6.0 * k).round() as i32); // abre para cima
     }
-    glass_place(&st.m, x, y, w_, h, true);
+    // o primeiro quadro (o começo da animação) é desenhado antes de a janela aparecer: ela guardava a imagem do menu
+    // aberto da última vez, que piscava inteira por um instante antes de a animação começar do pequeno
+    unsafe {
+        let _ = SetWindowPos(st.m.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.m.wnd, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE);
+    }
     paint_menu();
+    glass_place(&st.m, x, y, w_, h, true);
     unsafe {
         let _ = SetForegroundWindow(st.m.wnd);
         let _ = SetFocus(st.m.wnd);

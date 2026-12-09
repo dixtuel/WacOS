@@ -100,6 +100,8 @@ struct Item {
     loading: bool,
     stack: bool,
     kind: i32,
+    /// a parte vazia embaixo do desenho do ícone (fração da altura), medida quando o bitmap é criado
+    vazio_baixo: f32,
     /// disco na mesa (GitHub #10): 0 não é disco, 1 interno, 2 externo (USB, cartão), 3 CD/DVD
     disco: u8,
 }
@@ -1327,20 +1329,6 @@ fn queue_icons() {
     }
     // os discos (GitHub #10): o HD e o CD do pacote de ícones (o Leopard tem os dele; os outros temas, os do Sequoia)
     let (icone_hd, icone_cd) = if todo.iter().any(|t| t.1 > 0) { (ui::pack_icon("HD"), ui::pack_icon("CD")) } else { (String::new(), String::new()) };
-    // o desktop.ini só conta quando ele troca o ícone (muitos só traduzem o nome)
-    fn icone_proprio(pasta: &str) -> bool {
-        let ini = format!("{pasta}\\desktop.ini");
-        let Ok(t) = std::fs::read(&ini) else { return false };
-        let s = if t.len() >= 2 && t[0] == 0xFF && t[1] == 0xFE {
-            String::from_utf16_lossy(&t[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
-        } else {
-            String::from_utf8_lossy(&t).into_owned()
-        };
-        s.lines().any(|l| {
-            let l = l.trim().to_lowercase();
-            ["iconresource=", "iconfile=", "clsid="].iter().any(|k| l.starts_with(k) && l.len() > k.len())
-        })
-    }
     let job = move || {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
@@ -1418,6 +1406,18 @@ fn item_cell(it: &Item) -> RectF {
         c = rf(c.left + it.ox * k, c.top + it.oy * k, c.right + it.ox * k, c.bottom + it.oy * k);
     }
     c
+}
+/// a margem embaixo do desenho da pasta do Sequoia (fração da caixa do ícone): todo ícone termina nela
+const MARGEM_BAIXO: f32 = 0.09;
+/// a fração da altura sem nada desenhado embaixo do ícone (BGRA)
+fn vazio_embaixo(px: &[u8], w: u32, h: u32) -> f32 {
+    for y in (0..h).rev() {
+        let linha = &px[(y * w * 4) as usize..((y + 1) * w * 4) as usize];
+        if linha.chunks_exact(4).any(|p| p[3] > 24) {
+            return (h - 1 - y) as f32 / h as f32;
+        }
+    }
+    0.0
 }
 fn icon_box(it: &Item) -> RectF {
     let (c, k, ic) = (item_cell(it), sc(), s().m.icon);
@@ -1529,11 +1529,22 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             let it = &mut st.items[i];
             if it.bmp.is_none() && !it.px.is_empty() {
                 it.bmp = ui::bitmap(rt, it.iw, it.ih, &it.px);
+                it.vazio_baixo = vazio_embaixo(&it.px, it.iw, it.ih);
             }
             if let (Some(b), true) = (&it.bmp, it.iw > 0 && it.ih > 0) {
                 let f = ((ib.right - ib.left) / it.iw as f32).min((ib.bottom - ib.top) / it.ih as f32);
-                let (w, h) = (it.iw as f32 * f, it.ih as f32 * f);
-                let (x, y) = ((ib.left + ib.right - w) / 2.0, ib.bottom - h - (ib.bottom - ib.top - h) / 2.0);
+                let (mut w, mut h) = (it.iw as f32 * f, it.ih as f32 * f);
+                let (mut x, y) = ((ib.left + ib.right - w) / 2.0, ib.bottom - h - (ib.bottom - ib.top - h) / 2.0);
+                // como no Mac, o nome fica à mesma distância do desenho em pastas e arquivos: a pasta traz ~9% de margem
+                // embaixo, um arquivo (a folha, uma miniatura) costuma vir sem nenhuma e o nome ficava colado nele
+                let limite = ib.bottom - (ib.bottom - ib.top) * MARGEM_BAIXO;
+                let fim = y + h * (1.0 - it.vazio_baixo);
+                if fim > limite && it.vazio_baixo < 0.95 {
+                    let novo_h = (limite - y) / (1.0 - it.vazio_baixo);
+                    let k2 = (novo_h / h).clamp(0.5, 1.0);
+                    (w, h) = (w * k2, h * k2);
+                    x = (ib.left + ib.right - w) / 2.0;
+                }
                 rt.DrawBitmap(b, Some(&rf(x, y, x + w, y + h)), if it.hidden { 0.5 } else { 1.0 }, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
         }
@@ -1714,6 +1725,11 @@ static LS_THREAD: AtomicBool = AtomicBool::new(false);
 fn label_key(lb: &RectF) -> (i32, i32) {
     (lb.left.round() as i32, lb.top.round() as i32)
 }
+/// o nome está à vista? Com uma janela por cima, a cópia da tela mede a janela, e ao minimizá-la o nome piscava escuro
+fn a_vista(r: &RECT) -> bool {
+    let c = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+    class_of(unsafe { GetAncestor(WindowFromPoint(c), GA_ROOT) }) == "SequoiaMesa"
+}
 fn live_sampler() {
     unsafe {
         let dc = CreateCompatibleDC(None);
@@ -1747,6 +1763,7 @@ fn live_sampler() {
                     (bw, bh) = if bits.is_null() { (0, 0) } else { (w_, h) };
                 }
                 if !bits.is_null() {
+                    let antes: Vec<bool> = pedido.iter().map(|(_, r)| a_vista(r)).collect();
                     let scr = GetDC(None);
                     let ok = !scr.is_invalid() && BitBlt(dc, 0, 0, w_, h, scr, u.left, u.top, SRCCOPY).is_ok(); // sem CAPTUREBLT
                     if !scr.is_invalid() {
@@ -1756,7 +1773,11 @@ fn live_sampler() {
                         let _ = GdiFlush();
                         let px = std::slice::from_raw_parts(bits, (w_ * h * 4) as usize);
                         let mut res = BTreeMap::new();
-                        for (k, r) in &pedido {
+                        for ((k, r), antes) in pedido.iter().zip(antes) {
+                            // coberto antes ou depois da cópia: sem medida, o nome fica com a cor que tinha
+                            if !antes || !a_vista(r) {
+                                continue;
+                            }
                             let mut hist = [0u32; 256];
                             let mut n = 0u32;
                             for y in r.top.max(u.top)..r.bottom.min(u.bottom) {
@@ -2716,8 +2737,16 @@ fn item_menu(h: HWND, screen: POINT, idx: usize) {
     // issue #556: "Adicionar ao Dock" também para programas e atalhos (.exe, .lnk), não só pastas
     let progs = paths.iter().all(|p| apps::is_program_file(p));
     let pastas = paths.iter().all(|p| std::path::Path::new(p).is_dir());
+    let lp = paths.iter().all(|p| comum::novoarq::is_launchpad_item(p));
+    let mut extra_menu = Vec::new();
     if progs || pastas {
-        ctxmenu::extra_next(vec![MItem::new(tr("Adicionar ao Dock"), 1).icon(0xE718)]);
+        extra_menu.push(MItem::new(tr("Adicionar ao Dock"), 1).icon(0xE718));
+    }
+    if lp {
+        extra_menu.push(MItem::new(tr("Adicionar ao Launchpad"), 2).icon(0xE80A));
+    }
+    if !extra_menu.is_empty() {
+        ctxmenu::extra_next(extra_menu);
     }
     let r = ctxmenu::show(h, screen, &folder, &paths, shift);
     ctxmenu::extra_next(Vec::new());
@@ -2725,6 +2754,11 @@ fn item_menu(h: HWND, screen: POINT, idx: usize) {
         let n = if progs { paths.iter().filter(|p| apps::pin_path(p, -1)).count() } else { dock::fixar_pastas(&paths) };
         log!("mesa: {n} de {} itens adicionados ao Dock", paths.len());
         dock::update();
+        return;
+    }
+    if r.extra == 2 {
+        let n = comum::novoarq::fixar_no_launchpad(&paths);
+        log!("mesa: {n} de {} itens adicionados ao Launchpad", paths.len());
         return;
     }
     if r.chosen || r.rename {
@@ -2895,6 +2929,8 @@ pub fn focus_wallpaper_desktop() -> HWND {
     }
     host
 }
+/// a mesa não fecha com o Win (ver win_painel)
+fn sem_fechar() {}
 unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LRESULT {
     if matches!(m, WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR) {
         // o menu do shell (enviado para, novo...) precisa das mensagens do dono
@@ -3190,6 +3226,15 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             } else {
                 background_menu(h, sp);
             }
+            return LRESULT(0);
+        }
+        // o clique no vazio da mesa põe a mesa em foco e, com ela na frente, o gancho do teclado não vê o Win (como no
+        // Spotlight, Launchpad e Central): o Win ia inteiro para o Windows e abria o Iniciar junto com o Launchpad.
+        // Mesma saída dos painéis (win_painel): o gancho fica sabendo e a frente sai da mesa; a mesa não fecha nada
+        WM_KEYDOWN | WM_SYSKEYDOWN if crate::win_painel::tecla(h, wp.0 as u16, sem_fechar) => {
+            return LRESULT(0);
+        }
+        WM_TIMER if crate::win_painel::timer(h, wp.0) => {
             return LRESULT(0);
         }
         WM_KEYDOWN => {
@@ -3883,26 +3928,35 @@ fn show_desktop_toggle() {
                     let _ = ShowWindowAsync(*h, SW_RESTORE);
                 }
             }
-            st.shown.clear();
+            let todas: Vec<isize> = st.shown.drain(..).rev().map(|h| h.0 as isize).collect();
             // issue #297: cada ShowWindowAsync roda na thread do próprio app e a ordem de chegada não é garantida; uma
             // maximizada de outro app podia terminar na frente da janela pequena que estava ativa
             let f = std::mem::take(&mut st.frente_antes);
-            if f != 0 && IsWindow(HWND(f as _)).as_bool() {
-                std::thread::spawn(move || {
-                    let h = HWND(f as _);
-                    for _ in 0..10 {
-                        if !IsIconic(h).as_bool() {
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(50));
+            std::thread::spawn(move || {
+                for _ in 0..10 {
+                    if todas.iter().all(|h| !IsIconic(HWND(*h as _)).as_bool()) {
+                        break;
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(150));
-                    if IsWindow(h).as_bool() && !IsIconic(h).as_bool() && GetForegroundWindow() != h {
-                        let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                // o Windows restaura sem subir quem não tem a vez: sobe uma a uma, de trás para a frente, senão as
+                // outras ficavam embaixo da mesa (atrás dos ícones e widgets)
+                // a que estava ativa sobe por último (issue #297); travada fica de fora, senão o SetWindowPos síncrono prendia a thread
+                for h in todas.iter().map(|h| HWND(*h as _)).filter(|h| h.0 as isize != f) {
+                    if IsWindow(h).as_bool() && !IsIconic(h).as_bool() && !IsHungAppWindow(h).as_bool() {
+                        let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    }
+                }
+                let h = HWND(f as _);
+                if f != 0 && IsWindow(h).as_bool() && !IsIconic(h).as_bool() {
+                    // sobe mesmo se já for a ativa: as de cima acabaram de subir por cima dela
+                    let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                    if GetForegroundWindow() != h {
                         crate::shell::traz_pra_frente(h);
                     }
-                });
-            }
+                }
+            });
             return;
         }
         {
@@ -3920,7 +3974,9 @@ fn show_desktop_toggle() {
             if (ex & WS_EX_TOOLWINDOW.0 != 0 && ex & WS_EX_APPWINDOW.0 == 0) || (!GetWindow(h, GW_OWNER).unwrap_or_default().0.is_null() && ex & WS_EX_APPWINDOW.0 == 0) {
                 return TRUE;
             }
-            if GetWindowLongW(h, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 == 0 || GetWindowTextLengthW(h) == 0 {
+            // a barra do Mac tira o WS_MINIMIZEBOX da janela que enfeita: sem isto o Win+D a deixava na tela
+            let sem_botao = GetWindowLongW(h, GWL_STYLE) as u32 & WS_MINIMIZEBOX.0 == 0 && GetPropW(h, w!("MacJanela")).is_invalid();
+            if sem_botao || GetWindowTextLengthW(h) == 0 {
                 return TRUE;
             }
             let c = class_of(h);
@@ -4591,4 +4647,18 @@ pub fn papel(key: &mut usize) -> Option<(RECT, Option<(i32, i32, Vec<u8>)>)> {
         *key = p.wall.0 as usize;
         Some((tela, Some((bm.bmWidth, bm.bmHeight, px))))
     }
+}
+/// o desktop.ini só conta quando ele troca o ícone (muitos só traduzem o nome)
+pub(crate) fn icone_proprio(pasta: &str) -> bool {
+    let ini = format!("{pasta}\\desktop.ini");
+    let Ok(t) = std::fs::read(&ini) else { return false };
+    let s = if t.len() >= 2 && t[0] == 0xFF && t[1] == 0xFE {
+        String::from_utf16_lossy(&t[2..].chunks(2).map(|c| u16::from_le_bytes([c[0], *c.get(1).unwrap_or(&0)])).collect::<Vec<_>>())
+    } else {
+        String::from_utf8_lossy(&t).into_owned()
+    };
+    s.lines().any(|l| {
+        let l = l.trim().to_lowercase();
+        ["iconresource=", "iconfile=", "clsid="].iter().any(|k| l.starts_with(k) && l.len() > k.len())
+    })
 }
