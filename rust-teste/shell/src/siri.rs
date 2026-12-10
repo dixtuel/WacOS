@@ -301,9 +301,9 @@ fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) ->
     let _ = std::fs::remove_file(&ready);
     let _ = std::fs::remove_file(&approval);
     let mut env = serde_json::Map::new();
-    env.insert("WACOS_AGENT_MCP_READY_FILE".into(), serde_json::Value::String(ready.to_string_lossy().into_owned()));
-    env.insert("WACOS_AGENT_APPROVAL_FILE".into(), serde_json::Value::String(approval.to_string_lossy().into_owned()));
-    env.insert("WACOS_AGENT_ALLOW_INLINE_APPROVAL".into(), serde_json::Value::String("1".into()));
+    env.insert("WACOS_DESKTOP_MCP_READY_FILE".into(), serde_json::Value::String(ready.to_string_lossy().into_owned()));
+    env.insert("WACOS_DESKTOP_MCP_APPROVAL_FILE".into(), serde_json::Value::String(approval.to_string_lossy().into_owned()));
+    env.insert("WACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL".into(), serde_json::Value::String("1".into()));
     match provider {
         DesktopMcpProvider::Claude => {
             let value = serde_json::json!({
@@ -319,7 +319,7 @@ fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) ->
             std::fs::write(&config, serde_json::to_vec(&value).ok()?).ok()?;
         }
         DesktopMcpProvider::Codex => {
-            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_AGENT_MCP_READY_FILE = {}\nWACOS_AGENT_APPROVAL_FILE = {}\nWACOS_AGENT_ALLOW_INLINE_APPROVAL = \"1\"\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()),);
+            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_DESKTOP_MCP_READY_FILE = {}\nWACOS_DESKTOP_MCP_APPROVAL_FILE = {}\nWACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL = \"1\"\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()),);
             std::fs::write(&config, toml).ok()?;
         }
     }

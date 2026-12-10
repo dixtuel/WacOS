@@ -32,7 +32,7 @@ struct Request {
     session_id: Option<String>,
     agent_mode: bool,
     refresh: bool,
-    mcp_exe: PathBuf,
+    desktop_mcp_exe: PathBuf,
     approval_file: PathBuf,
     ready_file: PathBuf,
     permission_title: String,
@@ -128,13 +128,13 @@ fn mcp_servers(request: &Request) -> Vec<McpServer> {
     }
     let _ = std::fs::remove_file(&request.ready_file);
     vec![McpServer::Stdio(
-        McpServerStdio::new("wacos_agent_desktop", &request.mcp_exe).env(vec![
+        McpServerStdio::new("wacos_desktop", &request.desktop_mcp_exe).env(vec![
             EnvVariable::new(
-                "WACOS_AGENT_APPROVAL_FILE",
+                "WACOS_DESKTOP_MCP_APPROVAL_FILE",
                 request.approval_file.to_string_lossy(),
             ),
             EnvVariable::new(
-                "WACOS_AGENT_MCP_READY_FILE",
+                "WACOS_DESKTOP_MCP_READY_FILE",
                 request.ready_file.to_string_lossy(),
             ),
         ]),
@@ -475,7 +475,7 @@ mod tests {
         serde_json::from_value(json!({
             "agy":"agy.exe", "cwd":"C:/workspace", "prompt":null,
             "model":null, "thinking":null, "mode":null, "session_id":null,
-            "agent_mode":agent_mode, "auto_mode":false, "refresh":refresh, "mcp_exe":"WacOSDesktopMcp.exe",
+            "agent_mode":agent_mode, "auto_mode":false, "refresh":refresh, "desktop_mcp_exe":"WacOSDesktopMcp.exe",
             "approval_file":"approval.json", "ready_file":"ready",
             "permission_title":"Allow tool?", "permission_label":"Allow",
             "permission_question":"Allow this action?"

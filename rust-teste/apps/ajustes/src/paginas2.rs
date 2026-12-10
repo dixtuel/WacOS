@@ -459,7 +459,7 @@ fn siri_busca_antigravity() {
         "kind":"refresh", "agy":agy, "cwd":workspace, "prompt":null,
         "model":setting("siri_agy_modelo", ""), "thinking":setting("siri_agy_thinking", ""),
         "mode":setting("siri_agy_mode", "default"), "auto_mode":false, "session_id":null,
-        "agent_mode":false, "refresh":true, "mcp_exe":"", "approval_file":"", "ready_file":"",
+        "agent_mode":false, "refresh":true, "desktop_mcp_exe":"", "approval_file":"", "ready_file":"",
         "permission_title":"", "permission_label":"", "permission_question":""
     });
     let current_model = setting("siri_agy_modelo", "");

@@ -209,7 +209,7 @@ pub fn atualiza_modelos_antigravity() {
 }
 
 fn request_json(agy: PathBuf, cwd: PathBuf, prompt: Option<String>, agent_mode: bool, refresh: bool, session: Option<String>, approval_file: String) -> Value {
-    let mcp_exe = desktop_mcp().unwrap_or_default();
+    let desktop_mcp_exe = desktop_mcp().unwrap_or_default();
     let ready_file = cwd.join(".agents").join("desktop-mcp-ready");
     json!({
         "kind": if refresh { "refresh" } else { "request" }, "agy": agy, "cwd": cwd,
@@ -219,7 +219,7 @@ fn request_json(agy: PathBuf, cwd: PathBuf, prompt: Option<String>, agent_mode: 
         "session_id": session, "agent_mode": agent_mode,
         "auto_mode": !refresh && agent_mode && shell::setting("siri_agy_mode", "default").eq_ignore_ascii_case("auto"),
         "refresh": refresh,
-        "mcp_exe": mcp_exe, "approval_file": approval_file,
+        "desktop_mcp_exe": desktop_mcp_exe, "approval_file": approval_file,
         "ready_file": ready_file,
         "permission_title": tr("Permissão do Antigravity"),
         "permission_label": tr("O Antigravity quer executar esta ação:"),
@@ -443,7 +443,7 @@ fn pergunta_antigravity(q: &str, num: i32, proprio: Option<&str>) -> (String, bo
     let old = AGY_SESSION.lock().unwrap().iter().find(|(id, _, _, _)| id == &conversation).map(|(_, s, w, m)| (s.clone(), w.clone(), *m)).filter(|(_, w, m)| w == &cwd.to_string_lossy() && *m == agent_mode).map(|x| x.0);
     let prompt = match proprio {
         Some(s) if agent_mode => {
-            format!("{s}\n\nYou are running on the user's Windows PC in Agent Mode. Use Antigravity's native tools and the WacOS desktop MCP tools when relevant: `mcp_wacos_agent_desktop_wacos_windows_list`, `mcp_wacos_agent_desktop_wacos_window_activate`, `mcp_wacos_agent_desktop_wacos_screen_capture`, `mcp_wacos_agent_desktop_wacos_ui_inspect`, `mcp_wacos_agent_desktop_wacos_ui_invoke`, `mcp_wacos_agent_desktop_wacos_screen_click`, and `mcp_wacos_agent_desktop_wacos_type_text`. For a single action, perform it and check its result before replying. For multi-step requests, complete each step in this turn and wait for each tool result. Do not claim desktop access if the tool call fails. First list windows when app selection matters; prefer UI Automation invoke; capture a fresh screenshot before clicks or typing. Never switch to or operate over a full-screen app. Ask before destructive or hard-to-undo actions. Never enter passwords. Reply briefly in the user's language.\n\n{q}")
+            format!("{s}\n\nYou are running on the user's Windows PC in Agent Mode. Use Antigravity's native tools and the WacOS desktop MCP tools when relevant: `mcp_wacos_desktop_wacos_windows_list`, `mcp_wacos_desktop_wacos_window_activate`, `mcp_wacos_desktop_wacos_screen_capture`, `mcp_wacos_desktop_wacos_ui_inspect`, `mcp_wacos_desktop_wacos_ui_invoke`, `mcp_wacos_desktop_wacos_screen_click`, and `mcp_wacos_desktop_wacos_type_text`. For a single action, perform it and check its result before replying. For multi-step requests, complete each step in this turn and wait for each tool result. Do not claim desktop access if the tool call fails. First list windows when app selection matters; prefer UI Automation invoke; capture a fresh screenshot before clicks or typing. Never switch to or operate over a full-screen app. Ask before destructive or hard-to-undo actions. Never enter passwords. Reply briefly in the user's language.\n\n{q}")
         }
         Some(s) => format!("{s}\n\nDo not run tools or modify files. Answer normally.\n\n{q}"),
         None => format!("Answer briefly and clearly in the same language as the question. Do not run tools or modify files.\n\n{q}"),

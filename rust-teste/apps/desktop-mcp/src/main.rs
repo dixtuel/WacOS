@@ -1,5 +1,5 @@
-//! On-demand desktop tools exposed to Antigravity as a local stdio MCP server.
-//! The process is started by `agy` for an ACP session and exits with its stdin.
+//! Provider-neutral, on-demand WacOS desktop tools exposed through local stdio MCP.
+//! The selected local agent starts this process for an Agent Mode turn; it exits with stdin.
 //! It never polls the screen and never keeps a capture session or D3D device alive.
 
 use base64::Engine;
@@ -31,6 +31,39 @@ struct Ticket {
 }
 
 static TICKET: Mutex<Option<Ticket>> = Mutex::new(None);
+static LEGACY_PROTOCOL_VERSION: Mutex<Option<String>> = Mutex::new(None);
+
+const CURRENT_PROTOCOL_VERSION: &str = "2026-07-28";
+const HANDSHAKE_PROTOCOL_VERSIONS: &[&str] = &[
+    "2024-11-05",
+    "2025-03-26",
+    "2025-06-18",
+    "2025-11-25",
+];
+
+fn supported_protocol_versions() -> Value {
+    json!([CURRENT_PROTOCOL_VERSION, "2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"])
+}
+
+fn negotiate_handshake_version(requested: &str) -> &'static str {
+    HANDSHAKE_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|version| *version == requested)
+        .unwrap_or("2025-11-25")
+}
+
+fn unsupported_protocol_version_error(id: Value, requested: &str) -> Value {
+    json!({
+        "jsonrpc":"2.0",
+        "id":id,
+        "error":{
+            "code":-32022,
+            "message":"Unsupported protocol version",
+            "data":{"requested":requested,"supported":supported_protocol_versions()}
+        }
+    })
+}
 
 struct ComGuard(bool);
 impl ComGuard {
@@ -63,34 +96,60 @@ pub fn run() {
         let Ok(req) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let id = req.get("id").cloned();
         let method = req.get("method").and_then(Value::as_str).unwrap_or("");
         if method.starts_with("notifications/") {
             continue;
         }
+        let Some(id) = req.get("id").cloned() else { continue };
         let tools_list = method == "tools/list";
-        let result = match method {
-            "initialize" => json!({
-                "protocolVersion": req.pointer("/params/protocolVersion").cloned().unwrap_or(json!("2024-11-05")),
-                "capabilities": {"tools": {}},
-                "serverInfo": {"name":"wacos-desktop","version":"1.0.0"}
-            }),
-            "ping" => json!({}),
-            "tools/list" => json!({"tools": tool_defs()}),
-            "tools/call" => call_tool(req.pointer("/params/name").and_then(Value::as_str).unwrap_or(""), req.pointer("/params/arguments").unwrap_or(&Value::Null)),
-            _ => {
-                if let Some(id) = id {
-                    let _ = write_json(&mut stdout, json!({"jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not found"}}));
-                }
+        let version = request_protocol_version(&req);
+        let modern = version.as_deref() == Some(CURRENT_PROTOCOL_VERSION);
+        if method != "server/discover" && method != "initialize" {
+            let Some(version) = version.as_deref() else {
+                let error = json!({"jsonrpc":"2.0","id":id,"error":{"code":-32602,"message":"A protocol version is required"}});
+                if write_json(&mut stdout, error).is_err() { break; }
+                continue;
+            };
+            if version != CURRENT_PROTOCOL_VERSION && !HANDSHAKE_PROTOCOL_VERSIONS.contains(&version) {
+                let error = unsupported_protocol_version_error(id, version);
+                if write_json(&mut stdout, error).is_err() { break; }
                 continue;
             }
+        }
+        let response = match method {
+            "server/discover" => Some(json!({
+                "jsonrpc":"2.0", "id":id.clone(),
+                "result": {
+                    "resultType":"complete",
+                    "supportedVersions":supported_protocol_versions(),
+                    "capabilities":{"tools":{}},
+                    "_meta":{"io.modelcontextprotocol/serverInfo":server_info()},
+                    "instructions":"Provides guarded Windows desktop inspection and input for the active local Agent Mode turn. Capture a fresh frame before UI actions; actions over full-screen apps are refused."
+                }
+            })),
+            "initialize" => {
+                let Some(requested) = req.pointer("/params/protocolVersion").and_then(Value::as_str) else {
+                    let _ = write_json(&mut stdout, json!({"jsonrpc":"2.0","id":id.clone(),"error":{"code":-32602,"message":"initialize requires params.protocolVersion"}}));
+                    continue;
+                };
+                let selected = negotiate_handshake_version(requested);
+                *LEGACY_PROTOCOL_VERSION.lock().unwrap() = Some(selected.to_owned());
+                Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":{"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":server_info()}}))
+            }
+            "ping" => Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":complete_result(json!({}), modern)})),
+            "tools/list" => Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":complete_result(json!({"tools":tool_defs()}), modern)})),
+            "tools/call" => Some(json!({
+                "jsonrpc":"2.0", "id":id.clone(),
+                "result":complete_result(call_tool(req.pointer("/params/name").and_then(Value::as_str).unwrap_or(""), req.pointer("/params/arguments").unwrap_or(&Value::Null)), modern)
+            })),
+            _ => Some(json!({"jsonrpc":"2.0","id":id.clone(),"error":{"code":-32601,"message":"Method not found"}})),
         };
-        if let Some(id) = id {
-            if write_json(&mut stdout, json!({"jsonrpc":"2.0","id":id,"result":result})).is_err() {
+        if let Some(response) = response {
+            if write_json(&mut stdout, response).is_err() {
                 break;
             }
             if tools_list {
-                if let Some(path) = std::env::var_os("WACOS_AGENT_MCP_READY_FILE") {
+                if let Some(path) = std::env::var_os("WACOS_DESKTOP_MCP_READY_FILE") {
                     let path = std::path::PathBuf::from(path);
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
@@ -100,6 +159,31 @@ pub fn run() {
             }
         }
     }
+}
+
+fn main() {
+    run();
+}
+
+fn server_info() -> Value {
+    json!({"name":"wacos-desktop-mcp","version":env!("CARGO_PKG_VERSION")})
+}
+
+fn request_protocol_version(req: &Value) -> Option<String> {
+    req.pointer("/params/_meta/io.modelcontextprotocol~1protocolVersion")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .or_else(|| LEGACY_PROTOCOL_VERSION.lock().ok()?.clone())
+}
+
+fn complete_result(mut result: Value, modern: bool) -> Value {
+    if modern {
+        if let Some(object) = result.as_object_mut() {
+            object.insert("resultType".into(), json!("complete"));
+            object.insert("_meta".into(), json!({"io.modelcontextprotocol/serverInfo":server_info()}));
+        }
+    }
+    result
 }
 
 fn write_json(out: &mut impl Write, v: Value) -> std::io::Result<()> {
@@ -417,7 +501,7 @@ fn fresh_ticket(a: &Value, action: &str) -> std::result::Result<Ticket, String> 
 }
 
 fn inline_permission(ticket: &Ticket, action: &str) -> bool {
-    if std::env::var("WACOS_AGENT_ALLOW_INLINE_APPROVAL").as_deref() != Ok("1") {
+    if std::env::var("WACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL").as_deref() != Ok("1") {
         return false;
     }
     unsafe {
@@ -440,7 +524,7 @@ fn windows_wide(value: &str) -> Vec<u16> {
 }
 
 fn consume_permission_approval(ticket: &Ticket, current_input: Option<u32>) -> bool {
-    let Some(path) = std::env::var_os("WACOS_AGENT_APPROVAL_FILE").map(std::path::PathBuf::from) else {
+    let Some(path) = std::env::var_os("WACOS_DESKTOP_MCP_APPROVAL_FILE").map(std::path::PathBuf::from) else {
         return false;
     };
     let Ok(bytes) = std::fs::read(&path) else {
@@ -704,5 +788,44 @@ fn ui_invoke(a: &Value) -> Value {
             Ok(()) => text_result("UI Automation invoked the identified foreground control."),
             Err(_) => err("The app rejected the UI Automation action"),
         }
+    }
+}
+
+#[cfg(test)]
+mod mcp_protocol_tests {
+    use super::*;
+
+    #[test]
+    fn advertises_current_and_legacy_protocol_versions() {
+        let versions = supported_protocol_versions();
+        let versions = versions.as_array().unwrap();
+        assert_eq!(versions.first().and_then(Value::as_str), Some(CURRENT_PROTOCOL_VERSION));
+        assert!(HANDSHAKE_PROTOCOL_VERSIONS.iter().all(|v| versions.iter().any(|x| x.as_str() == Some(v))));
+        assert_eq!(negotiate_handshake_version("2025-06-18"), "2025-06-18");
+        assert_eq!(negotiate_handshake_version("unknown"), "2025-11-25");
+    }
+
+    #[test]
+    fn only_modern_results_get_stateless_envelope_fields() {
+        let legacy = complete_result(json!({"tools": []}), false);
+        assert!(legacy.get("resultType").is_none());
+        let modern = complete_result(json!({"tools": []}), true);
+        assert_eq!(modern.get("resultType").and_then(Value::as_str), Some("complete"));
+        assert_eq!(modern.pointer("/_meta/io.modelcontextprotocol~1serverInfo/name").and_then(Value::as_str), Some("wacos-desktop-mcp"));
+    }
+
+    #[test]
+    fn reads_protocol_version_from_modern_request_metadata() {
+        let request = json!({"params":{"_meta":{"io.modelcontextprotocol/protocolVersion":CURRENT_PROTOCOL_VERSION}}});
+        assert_eq!(request_protocol_version(&request).as_deref(), Some(CURRENT_PROTOCOL_VERSION));
+    }
+
+    #[test]
+    fn unsupported_version_error_uses_protocol_fields() {
+        let error = unsupported_protocol_version_error(json!(7), "2099-01-01");
+        assert_eq!(error.pointer("/error/code").and_then(Value::as_i64), Some(-32022));
+        assert_eq!(error.pointer("/error/data/requested").and_then(Value::as_str), Some("2099-01-01"));
+        assert!(error.pointer("/error/data/supported").is_some());
+        assert!(error.pointer("/error/data/supportedVersions").is_none());
     }
 }
