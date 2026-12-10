@@ -246,6 +246,7 @@ pub fn personalizar_mesa() -> Page {
         txt,
         flag1("Alinhar à grade", "mesa_grade", "0"),
         toggle("Usar Pilhas", || setting("mesa_pilhas", "0") == "1", |on| set_setting("mesa_pilhas", if on { "1" } else { "0" }), "Agrupa os arquivos da mesa por tipo."),
+        flag("Nome escuro em papel de parede claro", "mesa_nome_escuro", "1", "Desligado, o nome fica sempre branco com sombra, como no Mac."),
     ], "Ícones da Mesa", ""));
     // GitHub #10: como no Finder do Mac (Ajustes > Geral > Mostrar estes itens na mesa)
     p.groups.push(g(vec![
@@ -354,6 +355,13 @@ pub fn mesa_dock() -> Page {
     // Discord (Mahdi): "Minimizar janelas usando" do Mac: o gênio ou a escala (a janela encolhe sem deformar)
     let mut min_efeito = popup("Minimizar janelas usando", &["Efeito gênio", "Efeito escala"], || if setting("minimizar_efeito", "genio") == "escala" { 1 } else { 0 }, |i| set_setting("minimizar_efeito", if i == 1 { "escala" } else { "genio" }));
     min_efeito.enabled = setting("genio", "1") == "1";
+    // como o macOS: o que o duplo clique na barra de título faz (titulo_duplo; o padrão é o zoom de sempre)
+    let titulo_duplo = popup("Clicar duas vezes na barra de título de uma janela para", &["Preencher", "Zoom", "Minimizar", "Não Fazer Nada"], || match setting("titulo_duplo", "zoom").as_str() {
+        "preencher" => 0,
+        "minimizar" => 2,
+        "nada" => 3,
+        _ => 1,
+    }, |i| set_setting("titulo_duplo", ["preencher", "zoom", "minimizar", "nada"][i.min(3) as usize]));
     // Discord (Mahdi): a duração do gênio/escala e de abrir, fechar e ampliar janelas (em %: 100 = normal, 200 = o dobro)
     let mut velocidade = def(slider("Velocidade das animações", 50.0, 200.0, || num_setting("anim_velocidade", 100.0), set_num("anim_velocidade"), "Rápida", "Lenta"), 100.0);
     velocidade.enabled = setting("reduzir_movimento", "0") != "1";
@@ -379,7 +387,7 @@ pub fn mesa_dock() -> Page {
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
     let mut linhas = vec![dock];
     if dock_on {
-        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_icon, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, titulo_duplo, min_icon, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
     }
     p.groups.push(g(linhas, "Dock", ""));
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
@@ -734,6 +742,7 @@ fn add_photo() {
 struct Item {
     path: String,
     label: String,
+    dark: Option<String>, // par claro/escuro: path = versão clara, dark = escura (papel de parede dinâmico)
 }
 #[derive(Clone)]
 struct Sec {
@@ -756,6 +765,55 @@ fn list_images(dir: &str) -> Vec<String> {
     v.sort();
     v
 }
+// tira "light"/"dark"/"white" do nome: devolve (nome base, é_escuro) se o nome tem a marca
+fn variant_of(stem: &str) -> Option<(String, bool)> {
+    let low = stem.to_lowercase();
+    for (tok, dark) in [("dark", true), ("light", false), ("white", false)] {
+        if let Some(i) = low.find(tok) {
+            let base = format!("{}{}", &low[..i], &low[i + tok.len()..]);
+            let base: String = base.chars().filter(|c| c.is_alphanumeric()).collect();
+            return Some((base, dark));
+        }
+    }
+    None
+}
+// duas imagens do mesmo nome, uma clara e uma escura, viram um só quadro (papel de parede dinâmico)
+fn pair_up(items: Vec<Item>) -> Vec<Item> {
+    let mut out: Vec<Item> = Vec::new();
+    let mut used = vec![false; items.len()];
+    for i in 0..items.len() {
+        if used[i] || items[i].path.starts_with('*') {
+            continue;
+        }
+        let v = variant_of(&file_stem(&items[i].path));
+        let mut item = items[i].clone();
+        if let Some((base, dark)) = v {
+            if let Some(j) = (0..items.len()).find(|&j| j != i && !used[j] && matches!(variant_of(&file_stem(&items[j].path)), Some((b, d)) if b == base && d != dark)) {
+                used[j] = true;
+                let (l, d) = if dark { (&items[j], &items[i]) } else { (&items[i], &items[j]) };
+                item = Item { path: l.path.clone(), label: file_stem(&l.path).to_string(), dark: Some(d.path.clone()) };
+                let lab = file_stem(&l.path);
+                let lw = lab.to_lowercase();
+                let t = ["light", "white"].iter().find_map(|k| lw.find(k).map(|i| (i, k.len())));
+                if let Some((i, n)) = t {
+                    let r = format!("{}{}", &lab[..i], &lab[i + n..]);
+                    let r = r.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+                    if !r.is_empty() {
+                        item.label = r;
+                    }
+                }
+            }
+        }
+        used[i] = true;
+        out.push(item);
+    }
+    for (i, it) in items.iter().enumerate() {
+        if it.path.starts_with('*') && !used[i] {
+            out.insert(0, it.clone());
+        }
+    }
+    out
+}
 fn build_secs() -> Vec<Sec> {
     // na pasta Pictures do perfil (fora do OneDrive); se não existir, na pasta Imagens do Windows
     let mut mac_dir = std::env::var("USERPROFILE").map(|p| format!("{p}\\Pictures\\Wallpapers macOS")).unwrap_or_default();
@@ -768,7 +826,7 @@ fn build_secs() -> Vec<Sec> {
     let (mut dyn_, mut rest) = (Vec::new(), Vec::new());
     for v in VERS {
         for (k, f) in list_images(&format!("{mac_dir}\\{v}")).into_iter().enumerate() {
-            let it = Item { path: f, label: v.into() };
+            let it = Item { path: f, label: v.into(), dark: None };
             if k == 0 {
                 dyn_.push(it);
             } else {
@@ -781,16 +839,16 @@ fn build_secs() -> Vec<Sec> {
         secs.push(Sec { title: "Papéis de Parede Dinâmicos".into(), items: Rc::new(dyn_) });
     }
     // suas fotos: as outras pastas de papel de parede (sem as do macOS); "Adicionar Foto…" é o primeiro quadro
-    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into() }];
+    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into(), dark: None }];
     let md = mac_dir.to_lowercase();
     for f in sys::wallpaper_choices() {
         if mac_dir.is_empty() || !f.to_lowercase().starts_with(&md) {
-            mine.push(Item { label: file_stem(&f), path: f });
+            mine.push(Item { label: file_stem(&f), path: f, dark: None });
         }
     }
-    secs.push(Sec { title: "Suas Fotos".into(), items: Rc::new(mine) });
+    secs.push(Sec { title: "Suas Fotos".into(), items: Rc::new(pair_up(mine)) });
     for c in ["Paisagem", "Cidades", "Debaixo d'Água", "Terra"] {
-        let a: Vec<Item> = list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f }).collect();
+        let a: Vec<Item> = pair_up(list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f, dark: None }).collect());
         if !a.is_empty() {
             secs.push(Sec { title: c.into(), items: Rc::new(a) });
         }
@@ -813,7 +871,7 @@ fn build_secs() -> Vec<Sec> {
                 _ => idioma::cap(w2),
             })
             .collect();
-        mac.push(Item { path: f, label: nice.join(" ") });
+        mac.push(Item { path: f, label: nice.join(" "), dark: None });
     }
     if !mac.is_empty() {
         secs.push(Sec { title: "Mac".into(), items: Rc::new(mac) });
@@ -876,6 +934,7 @@ pub fn fundo() -> Page {
         }
     });
     p.groups.push(plain(head));
+    p.groups.push(g(vec![note("Dica: adicione 2 papéis de parede com o mesmo nome, um escuro e um claro (com \"dark\" e \"light\" ou \"white\" no nome, por exemplo praia-dark.jpg e praia-light.jpg). Eles viram um papel de parede dinâmico, que muda sozinho com o tema Claro ou Escuro.")], "", ""));
     if mons.len() > 1 {
         let mut opts = vec![tr("Todos os monitores")];
         for (i, m) in mons.iter().enumerate() {
@@ -934,8 +993,15 @@ pub fn fundo() -> Page {
                 if let Some(b) = bitmap_from_file(&it.path, 256) {
                     draw_cover(c, &b, t, 6.0);
                 }
-                if it.path.eq_ignore_ascii_case(&cur2) {
+                if it.path.eq_ignore_ascii_case(&cur2) || it.dark.as_deref().map(|d| d.eq_ignore_ascii_case(&cur2)).unwrap_or(false) {
                     stroke_rr(c, inflate(t, 2.5), 8.0, c.accent, 2.5);
+                }
+                if it.dark.is_some() {
+                    // selo de dinâmico como no macOS: círculo meio cheio no canto de baixo à esquerda
+                    let (bx, by) = (t.left + 11.0, t.bottom - 11.0);
+                    fill_ellipse(c, pt(bx, by), 7.5, col(0.0, 0.0, 0.0, 0.45));
+                    stroke_rr(c, rf(bx - 5.0, by - 5.0, bx + 5.0, by + 5.0), 5.0, col(1.0, 1.0, 1.0, 0.95), 1.2);
+                    fill_rr(c, rf(bx - 5.0, by - 5.0, bx, by + 5.0), 2.5, col(1.0, 1.0, 1.0, 0.95));
                 }
                 text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
             }
@@ -959,7 +1025,15 @@ pub fn fundo() -> Page {
                 add_photo();
                 return;
             }
-            sys::set_wallpaper(&items[i].path);
+            let it = &items[i];
+            if let Some(d) = &it.dark {
+                let claro = sys::theme_is_light();
+                sys::set_wallpaper(if claro { &it.path } else { d });
+                set_setting("fundo_dinamico", &format!("{}|{}", it.path, d));
+                set_setting("fundo_dyn_tema", if claro { "1" } else { "0" });
+            } else {
+                sys::set_wallpaper(&it.path);
+            }
             rebuild();
         });
         p.groups.push(Group { rows: vec![grid], boxed: false, ..Default::default() });
@@ -1437,7 +1511,15 @@ pub fn experimental() -> Page {
         }
         rebuild();
     }, "O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.");
-    p.groups.push(g(vec![tit, propria, direita, cantos, crate::excluidas::linha()], "Janelas", ""));
+    // 10/12: as maximizadas também arredondadas (o ajudante tira o teste do DWM que zera o raio delas); só com os cantos ligados
+    let mut maxi = flag1("Arredondar também as janelas maximizadas", "cantos_maximizada", "1");
+    maxi.detail = "Como no Mac, a janela que ocupa a tela toda continua com os cantos arredondados.".into();
+    let mut linhas = vec![tit, propria, direita, cantos];
+    if setting("cantos_dwm", "0") == "1" {
+        linhas.push(maxi);
+    }
+    linhas.push(crate::excluidas::linha());
+    p.groups.push(g(linhas, "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
     let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
     no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();

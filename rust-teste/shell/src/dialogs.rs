@@ -928,6 +928,11 @@ unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: 
     if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || hwnd.0.is_null() || class_of(hwnd) != "#32770" {
         return;
     }
+    // só janelas de cima: um #32770 filho (página do Painel de Controle NVIDIA, abas de propriedades) nunca é a janela de
+    // arquivos, e o véu deixava a página em camadas e invisível
+    if GetAncestor(hwnd, GA_ROOT) != hwnd {
+        return;
+    }
     let mut pid = 0u32;
     GetWindowThreadProcessId(hwnd, Some(&mut pid));
     if pid == SELF_PID.load(Ordering::Relaxed) {

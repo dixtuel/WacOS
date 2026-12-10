@@ -49,6 +49,37 @@ pub fn cantos_ao_maximizar() -> bool {
         .is_some_and(|m| crate::ajustes::valor(&m, CANTOS_AO_MAXIMIZAR, "0") == "1")
 }
 
+/// Mesa e Dock > "Clicar duas vezes na barra de título de uma janela para" (como no macOS): zoom (o padrão: amplia e
+/// volta, como sempre), preencher (maximiza e volta), minimizar ou nada. Lido a cada duplo clique, como o
+/// cantos_ao_maximizar.
+pub const TITULO_DUPLO: &str = "titulo_duplo";
+pub fn acao_duplo_clique() -> String {
+    crate::ajustes::caminho_padrao()
+        .and_then(|p| crate::ajustes::ler(&p).ok())
+        .map(|m| crate::ajustes::valor(&m, TITULO_DUPLO, "zoom").to_string())
+        .unwrap_or_else(|| "zoom".to_string())
+}
+/// faz a ação escolhida para o duplo clique na barra de título; false = "zoom", o caminho de sempre de quem chamou
+pub fn duplo_clique_barra(h: HWND, estilo: u32) -> bool {
+    let cmd = match acao_duplo_clique().as_str() {
+        "nada" => return true,
+        "minimizar" if estilo & WS_MINIMIZEBOX.0 != 0 => SC_MINIMIZE,
+        "preencher" if estilo & WS_MAXIMIZEBOX.0 != 0 => {
+            if unsafe { IsZoomed(h).as_bool() } {
+                SC_RESTORE
+            } else {
+                SC_MAXIMIZE
+            }
+        }
+        "minimizar" | "preencher" => return true, // a janela não tem o botão: nada, como no Mac
+        _ => return false,
+    };
+    unsafe {
+        let _ = PostMessageW(h, WM_SYSCOMMAND, WPARAM(cmd as usize), LPARAM(0));
+    }
+    true
+}
+
 pub fn esquecer_cantos(h: HWND) {
     if let Some(zoom) = CANTOS.with(|janelas| janelas.borrow_mut().remove(&(h.0 as usize))) {
         unsafe { aplicar_canto(h, zoom.canto); }

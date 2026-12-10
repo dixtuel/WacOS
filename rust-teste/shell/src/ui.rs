@@ -1163,7 +1163,8 @@ fn icon_style_key_calc() -> String {
     if st == "padrao" {
         st
     } else {
-        format!("{st}/{}{}", shell::setting("destaque", "azul"), if dark() { "/e" } else { "/c" })
+        // "/g": com o vidro pela GPU o corpo do ícone de vidro fica quase transparente (a lente do shader faz o vidro)
+        format!("{st}/{}{}{}", shell::setting("destaque", "azul"), if dark() { "/e" } else { "/c" }, if crate::backdrop::vidro_gpu() { "/g" } else { "" })
     }
 }
 /// padrao | escuro | transparente | tingido (só com o Liquid Glass)
@@ -1188,6 +1189,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
     let n = w_ * h_;
     // 1) cor de fundo do ícone: a média numa faixa a ~14 % da borda do desenho
     let (mut sr, mut sg, mut sb, mut cnt) = (0f64, 0f64, 0f64, 0);
+    let mut amostras: Vec<(f32, f32, f32)> = Vec::new();
     let mut at = |x: usize, y: usize| {
         let q = &px[(y * w_ + x) * 4..(y * w_ + x) * 4 + 4];
         if q[3] < 200 {
@@ -1197,6 +1199,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
         sb += q[0] as f64 / 255.0 / a;
         sg += q[1] as f64 / 255.0 / a;
         sr += q[2] as f64 / 255.0 / a;
+        amostras.push(((q[2] as f64 / 255.0 / a) as f32, (q[1] as f64 / 255.0 / a) as f32, (q[0] as f64 / 255.0 / a) as f32));
         cnt += 1;
     };
     let m = (w_ * 14 / 100).max(2);
@@ -1214,6 +1217,9 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
     }
     let (br_, bg_, bb_) = if cnt > 0 { ((sr / cnt as f64) as f32, (sg / cnt as f64) as f32, (sb / cnt as f64) as f32) } else { (1.0, 1.0, 1.0) };
     let bg_l = 0.2126 * br_ + 0.7152 * bg_ + 0.0722 * bb_;
+    // o quanto a borda do ícone varia de cor: num fundo de várias cores (o Mapas: ruas, verde, bege) a média não é
+    // "o fundo" e quase tudo virava desenho branco
+    let espalho = if amostras.is_empty() { 0.0 } else { amostras.iter().map(|&(r, g, b)| ((r - br_).powi(2) + (g - bg_).powi(2) + (b - bb_).powi(2)).sqrt()).sum::<f32>() / amostras.len() as f32 };
     // 2) distância até a borda do formato (chamfer, duas passadas)
     let inf = 1e9f32;
     let mut dist: Vec<f32> = (0..n).map(|i| if px[i * 4 + 3] >= 128 { inf } else { 0.0 }).collect();
@@ -1269,7 +1275,16 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
     }
     let s = w as f32 / 128.0;
     let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
-    let body_a = if tinted {
+    // vidro pela GPU: o shader desenha a lente atrás do ícone; o corpo daqui vira só um véu e o desenho fica branco
+    // translúcido, como o Clear do macOS 26 (com o corpo cheio os ícones ficavam escuros e pesados)
+    let lente = crate::backdrop::vidro_gpu() && !tinted;
+    let body_a = if lente {
+        if dark {
+            0.05
+        } else {
+            0.07
+        }
+    } else if tinted {
         if dark {
             0.30
         } else {
@@ -1299,6 +1314,31 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             fm[i] = fm[i].max(((lm[i] - 0.62) / 0.22).clamp(0.0, 1.0));
         }
     }
+    if espalho > 0.25 {
+        // fundo de muitas cores: o desenho é só o que é branco ou cinza-claro (no macOS 26 o Mapas Transparente fica
+        // com o círculo, a seta e as ruas em branco e o resto de vidro); vale se isso pinta menos que a regra da cor
+        let mut claro = vec![0f32; n];
+        let (mut so, mut sc, mut nb) = (0f32, 0f32, 0f32);
+        for i in 0..n {
+            let p = &px[i * 4..i * 4 + 4];
+            let a = p[3] as f32 / 255.0;
+            if a <= 0.004 {
+                continue;
+            }
+            let (b, g, r) = (p[0] as f32 / 255.0 / a, p[1] as f32 / 255.0 / a, p[2] as f32 / 255.0 / a);
+            let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+            let sat = if mx > 1e-3 { (mx - mn) / mx } else { 0.0 };
+            claro[i] = ((lm[i] - 0.70) / 0.15).clamp(0.0, 1.0) * (1.0 - (sat - 0.15) / 0.25).clamp(0.0, 1.0);
+            if p[3] >= 128 {
+                so += fm[i];
+                sc += claro[i];
+                nb += 1.0;
+            }
+        }
+        if nb > 0.0 && sc < so {
+            fm = claro;
+        }
+    }
     if dark {
         // escuro: peça de vidro grafite com o desenho em cinza-claro em degradê vertical
         for i in 0..n {
@@ -1308,8 +1348,10 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
                 continue;
             }
             if dist[i] == 0.0 {
-                let k = if a > 0.25 { a * 0.35 } else { 0.0 }; // serrilhado fora do formato: fio cinza fraco
-                let v = lr(k * 0.8);
+                // serrilhado fora do formato: fio cinza fraco (com a lente, o mesmo tom do fio de luz e mais fraco: o
+                // cinza ficava como rebarba em volta do ícone)
+                let k = if lente { if a > 0.4 { a * 0.16 } else { 0.0 } } else if a > 0.25 { a * 0.35 } else { 0.0 };
+                let v = lr(k * if lente { 0.9 } else { 0.8 });
                 p[0] = v;
                 p[1] = v;
                 p[2] = v;
@@ -1318,7 +1360,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             }
             let (x, y) = ((i % w_) as f32, (i / w_) as f32);
             let (yy, l, f, d) = (y / h as f32, lm[i], fm[i], dist[i]);
-            let (mut o_r, mut o_g, mut o_b, mut oa) = (0.06f32, 0.06f32, 0.065f32, 0.24f32);
+            let (mut o_r, mut o_g, mut o_b, mut oa) = if lente { (1.0f32, 1.0f32, 1.0f32, body_a) } else { (0.06f32, 0.06f32, 0.065f32, 0.24f32) };
             if tinted {
                 o_r = tr * 0.30;
                 o_g = tg * 0.30;
@@ -1330,7 +1372,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             o_g += (1.0 - o_g) * top;
             o_b += (1.0 - o_b) * top;
             let grad = 0.93 - 0.27 * yy;
-            let gv = (grad * (0.58 + 0.48 * l)).clamp(0.30, 0.97);
+            let gv = if lente { (0.80 + 0.20 * l).clamp(0.0, 1.0) * (1.0 - 0.10 * yy) } else { (grad * (0.58 + 0.48 * l)).clamp(0.30, 0.97) };
             let (mut g_r, mut g_g, mut g_b) = (gv, gv, (gv + 0.01).min(1.0));
             if tinted {
                 g_r = gv * (0.62 + 0.38 * tr);
@@ -1340,7 +1382,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             o_r += (g_r - o_r) * f;
             o_g += (g_g - o_g) * f;
             o_b += (g_b - o_b) * f;
-            oa += (0.96 - oa) * f;
+            oa += (if lente { 0.86 } else { 0.96 } - oa) * f;
             let (mut nx, mut ny) = (x + 0.5 - cx, y + 0.5 - cy);
             let nl = (nx * nx + ny * ny).sqrt();
             if nl > 0.0 {
@@ -1370,7 +1412,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
             continue;
         }
         if dist[i] == 0.0 {
-            let k = if a > 0.25 { a * 0.6 } else { 0.0 };
+            let k = if lente { if a > 0.4 { a * 0.30 } else { 0.0 } } else if a > 0.25 { a * 0.6 } else { 0.0 };
             let v = lr(k);
             px[i * 4..i * 4 + 4].copy_from_slice(&[v, v, v, v]);
             continue;
@@ -1390,7 +1432,7 @@ fn glass_icon(w: u32, h: u32, px: &mut [u8], tinted: bool, tr: f32, tg: f32, tb:
         let edge = (-(d - 1.0).max(0.0) / (2.2 * s)).exp();
         let rim = ((if d <= 1.3 * s { 0.70 } else { 0.0 }) + edge * (0.30 + 0.70 * (key + fill).powf(1.5))).clamp(0.0, 1.0);
         let yy = y as f32 / h as f32;
-        let top = 0.16 * (1.0 - yy / 0.55).clamp(0.0, 1.0);
+        let top = if lente { 0.06 } else { 0.16 } * (1.0 - yy / 0.55).clamp(0.0, 1.0);
         let mut oa = body_a + top;
         let (mut o_r, mut o_g, mut o_b) = (b_r, b_g, b_b);
         o_r *= 1.0 - 0.55 * shadow;

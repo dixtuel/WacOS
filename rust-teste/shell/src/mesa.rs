@@ -9,7 +9,7 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use comum::ctxmenu::{self, Item as MItem};
@@ -735,6 +735,7 @@ fn load_wallpapers() {
         }
         m.wall = nb;
         invalidate(m);
+        crate::backdrop::rg::papel_novo(); // idem: o papel da mesa chegou depois da montagem
     }
     log!("mesa: papel de parede {} (estilo {}{})", wl.path, wl.style, if wl.tile { ", lado a lado" } else { "" });
     menubar::apply_theme(); // a barra (transparente no Tahoe) refaz a cor do texto
@@ -1554,7 +1555,7 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
         let it = &st.items[i];
         let lb = label_box(it);
         let Ok(lay) = ui::dw().CreateTextLayout(&w(&it.name), &tf, lb.right - lb.left, lb.bottom - lb.top) else { continue };
-        let claro = !it.sel && label_on_light(&lb);
+        let claro = !it.sel && nome_escuro() && label_on_light(&lb);
         let la = if it.hidden { if it.sel { 0.85 } else { 0.55 } } else { 1.0 };
         if it.sel {
             let mut tm = DWRITE_TEXT_METRICS::default();
@@ -1587,6 +1588,12 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
 /// Papel de parede claro (branco, por exemplo): o nome branco do ícone sumia (issue #161). Mede o brilho médio do papel
 /// de parede atrás do nome: se for claro, o nome sai escuro. No papel de parede animado a mesa é transparente e o
 /// papel não está aqui; fica o nome branco.
+/// Ajustes > Mesa > "Nome escuro em papel de parede claro": desligado, o nome fica sempre branco com a sombra, como
+/// no Finder do Mac (que não troca a cor do nome)
+fn nome_escuro() -> bool {
+    shell::setting("mesa_nome_escuro", "1") != "0"
+}
+static NOME_ESCURO: AtomicU8 = AtomicU8::new(2); // 2: ainda não lido
 fn label_on_light(lb: &D2D_RECT_F) -> bool {
     struct Px {
         dc: HDC,
@@ -1831,7 +1838,8 @@ fn live_sampler() {
 fn refresh_live_labels() {
     let st = s();
     let Some(p) = primary() else { return };
-    if !st.live {
+    // sem o nome escuro não há o que medir: a thread para e nenhuma cópia da tela é feita
+    if !st.live || !nome_escuro() {
         LS_RODANDO.store(false, Ordering::SeqCst);
         LIVE_LIGHT.get().clear();
         if let Ok(mut g) = LS_PEDIDO.lock() {
@@ -2700,6 +2708,31 @@ impl IDropTarget_Impl for DeskDrop_Impl {
         Ok(())
     }
 }
+/// GitHub #165: sem imagem no arraste, o Windows montava a dele (o ícone do sistema num quadro branco e o "Mover").
+/// Vai o ícone que a mesa já desenhou (BGRA pré-multiplicado, o que o IDragSourceHelper espera), preso no ponto onde
+/// foi pego. Sem o DSH_ALLOWDROPDESCRIPTIONTEXT o Windows também não escreve o "Mover" embaixo, como no Mac.
+unsafe fn imagem_do_arraste(obj: &IDataObject, it: &Item, grab: POINT, lado: f32) {
+    let (w, h) = (it.iw as i32, it.ih as i32);
+    if w <= 0 || h <= 0 || it.px.len() < (w * h * 4) as usize {
+        return; // o ícone ainda não carregou: fica a imagem do Windows
+    }
+    let Ok(helper) = CoCreateInstance::<_, IDragSourceHelper>(&CLSID_DragDropHelper, None, CLSCTX_INPROC_SERVER) else { return };
+    let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+    let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
+    let Ok(hb) = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
+    if bits.is_null() {
+        let _ = DeleteObject(hb);
+        return;
+    }
+    std::ptr::copy_nonoverlapping(it.px.as_ptr(), bits as *mut u8, (w * h * 4) as usize);
+    // o ponto pego vem na caixa do ícone (lado x lado na tela); o desenho tem w x h
+    let f = if lado > 0.0 { w as f32 / lado } else { 1.0 };
+    let off = POINT { x: ((grab.x as f32 * f) as i32).clamp(0, w - 1), y: ((grab.y as f32 * f) as i32).clamp(0, h - 1) };
+    let di = SHDRAGIMAGE { sizeDragImage: SIZE { cx: w, cy: h }, ptOffset: off, hbmpDragImage: hb, crColorKey: COLORREF(0xFFFFFFFF) };
+    if helper.InitializeFromBitmap(&di, obj).is_err() {
+        let _ = DeleteObject(hb); // o helper só fica com o bitmap se aceitar
+    }
+}
 fn start_drag(idx: usize) {
     let st = s();
     let Some(p) = primary() else { return };
@@ -2715,6 +2748,7 @@ fn start_drag(idx: usize) {
         let _ = GetCursorPos(&mut c);
         let ib = icon_box(&st.items[idx]);
         st.grab = POINT { x: c.x - p.r.left - ib.left as i32, y: c.y - p.r.top - ib.top as i32 };
+        imagem_do_arraste(&obj, &st.items[idx], st.grab, ib.right - ib.left);
         let _ = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
     }
     st.drag_src = false;
@@ -4150,6 +4184,10 @@ pub fn settings_changed() {
         DISCOS_SUJO.store(true, Ordering::Relaxed);
         reload();
     }
+    let ne = nome_escuro() as u8;
+    if NOME_ESCURO.swap(ne, Ordering::Relaxed) != ne && primary().is_some() {
+        redraw();
+    }
     if (shell::setting("mesa_pilhas", "0") == "1") != st.stacks && primary().is_some() {
         st.open_stacks.clear();
         for it in st.items.iter_mut() {
@@ -4616,6 +4654,7 @@ fn papel_do_windows(key: &mut usize) -> Option<(RECT, Option<(i32, i32, Vec<u8>)
                     (p.w, p.h) = (ww, hh);
                     p.ver += 1;
                     p.sinal = sinal;
+                    crate::backdrop::rg::papel_novo(); // o vidro real remonta o fundo com o papel novo
                 }
                 p.montando = false;
                 drop(p);

@@ -280,6 +280,9 @@ pub unsafe extern "system" fn overlay_proc(h: HWND, m: u32, w_: WPARAM, l: LPARA
                         let duplo = agora.wrapping_sub(ultimo) <= GetDoubleClickTime() && (sp.x - onde.x).abs() <= GetSystemMetrics(SM_CXDOUBLECLK) && (sp.y - onde.y).abs() <= GetSystemMetrics(SM_CYDOUBLECLK);
                         *G_DUPLO.get() = (if duplo { 0 } else { agora }, sp);
                         if duplo {
+                            if comum::ampliacao::duplo_clique_barra(i.owner, i.style as u32) {
+                                return LRESULT(0); // Mesa e Dock: preencher, minimizar ou nada
+                            }
                             if i.style as u32 & WS_MAXIMIZEBOX.0 != 0 && !comum::ampliacao::alternar_cantos(i.owner, false) {
                                 let _ = ShowWindow(i.owner, if zoomed(i.owner) { SW_RESTORE } else { SW_MAXIMIZE });
                             }

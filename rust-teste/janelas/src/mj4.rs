@@ -421,7 +421,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         // a barra do próprio app (recusa). Linhas quase inteiras de desenho são traços e não contam.
         let pl = x1.min(x0 + lights);
         let sw = pl - (x0 + 2);
-        let (mut px1, mut py1, mut sobra) = (0, 0, false);
+        let (mut px1, mut py1, mut sobra, mut cobre) = (0, 0, false, false);
         // várias linhas cheias seguidas não são traço: é um bloco do app (a 1ª aba do Brave maximizado, Mahdi: os botões
         // do Mac ficavam em cima dela, e só restaurada a janela recusava). Uma faixa que atravessa a barra inteira
         // (degradê, fundo de outra cor) continua não contando
@@ -447,7 +447,9 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
             if fora > 0 && n * 10 < sw * 8 {
-                sobra = true;
+                // resto pequeno no canto (o alto da lista de servidores do Discord com a barra mais alta, SirGG 10/12:
+                // a recusa deixava a janela sem os botões do Mac até redimensionar): coberto pela faixa da esquerda
+                cobre = true;
             } else if fora > 0 && i.chunk_w == 0 {
                 // linha cheia debaixo dos botões: atravessa a barra toda (faixa de fundo) ou só este pedaço (bloco)?
                 let (mut tot, mut tinta) = (0, 0);
@@ -532,6 +534,11 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         if sobra && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
+        }
+        // o resto pequeno fica atrás da faixa da esquerda, que já pinta a cor da barra ali
+        if cobre && !recusa && !i.sobra_avisada {
+            conta(h, "o que está à esquerda não anda: coberto pelos botões");
+            i.sobra_avisada = true;
         }
     }
     if congelado {

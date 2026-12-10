@@ -49,10 +49,12 @@ pub struct Style {
     pub tint_k: f32,
     /// vidro_real: Liquid Glass com refração de verdade (backdrop_rg.rs)
     pub real: bool,
+    /// vidro_gpu (com o vidro real): o vidro desenhado pelo shader do Direct3D 11 (backdrop_gpu.rs)
+    pub gpu: bool,
 }
 impl Default for Style {
     fn default() -> Self {
-        Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false }
+        Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false }
     }
 }
 /// peça de vidro (px, nas coordenadas da janela); goo: a cápsula `cap` unida aos círculos `circ` (o Spotlight)
@@ -69,7 +71,7 @@ pub struct Piece {
     /// deles apaga o que está atrás; com a transparência no mínimo eles ficavam quase invisíveis). 0 = só o ajuste
     pub piso: f32,
 }
-static STYLE: Global<Style> = Global::new(Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false });
+static STYLE: Global<Style> = Global::new(Style { liquid: false, golden: false, leopard: false, tinted: false, refraction: 0.6, reduce: false, tint_k: 0.5, real: false, gpu: false });
 /// a opacidade da tinta dos menus de contexto conforme Ajustes > Transparência e Efeitos (backdrop.cpp, mg.alpha)
 fn menu_alpha(a: f32) -> f32 {
     let st = *STYLE.get();
@@ -184,6 +186,9 @@ struct Entry {
     has_set: bool,
     pieces: Vec<Piece>,
     pecas_fosco: Vec<SpriteVisual>,
+    /// vidro pela GPU: lentes extras (retângulo arredondado, px da janela) desenhadas por cima da peça principal; o
+    /// Dock põe uma atrás de cada ícone no estilo Transparente/Tingido (set_lentes)
+    lentes: Vec<(RectF, f32)>,
     piece_tint: Cor,
     piece_frost: f32,
     content: Option<SpriteVisual>,
@@ -386,7 +391,12 @@ fn apply(e: &mut Entry) -> Result<()> {
     let dark = ui::dark();
     e.geo.SetSize(v2(w, hgt))?;
     e.geo.SetCornerRadius(v2(radius, radius))?;
-    let t = adjust_tint(e.tint_in);
+    let mut t = adjust_tint(e.tint_in);
+    // vidro pela GPU no claro (Nítido): o material do shader já é o do Dock da Apple; a tinta cinza por cima virava um
+    // véu leitoso (medido contra um print do macOS 26 no mesmo papel). Fica só um resto dela
+    if s.gpu && s.real && !dark && !s.tinted && rg::active() {
+        t.a *= rg::gpu::tinta_claro();
+    }
     e.tint_brush.SetColor(ucol(t.r, t.g, t.b, t.a))?;
     let liq = s.liquid && !s.reduce;
     pecas_sem_real(e, false)?;
@@ -498,6 +508,11 @@ fn apply(e: &mut Entry) -> Result<()> {
         let r = (radius - inset).max(0.0);
         g.SetCornerRadius(v2(r, r))?;
     }
+    // vidro pela GPU: o shader desenha o fio de luz da Apple (1 px, luz no alto à esquerda e embaixo à direita); o
+    // contorno da Composição por cima virava uma moldura cinza de 2-3 px com uma linha escura por fora
+    if let Some(x) = &e.rim {
+        x.SetIsVisible(!(e.real && rg::gpu::ligado()))?;
+    }
     Ok(())
 }
 /// HKCU\...\Themes\Personalize\EnableTransparency = 0
@@ -544,6 +559,10 @@ pub fn reload() {
         s.real = false;
     }
     rg::set_sem_ritmo(set("vidro_ritmo", "1") == "0");
+    s.gpu = s.real && set("vidro_gpu", "0") == "1";
+    if s.gpu && !STYLE.get().gpu {
+        rg::gpu::reiniciar(); // religado nos Ajustes: tenta o shader de novo mesmo se falhou antes
+    }
     {
         // issues #138 e #140: com "Efeitos de transparência" do Windows desligado, o desfoque do DWM (HostBackdropBrush)
         // vira uma cor sólida: o fosco do Dock, da barra, das notificações e dos painéis fica sólido, e parecia defeito
@@ -603,7 +622,7 @@ pub fn reload() {
             log!("vidro: erro ao reaplicar ({:08X} {})", x.code().0 as u32, x.message());
         }
     }
-    log!("vidro: liquid={} estilo={} refração={:.2} reduzir={} tinta={:.2} real={} ({} janelas)", s.liquid as i32, if s.tinted { "tingido" } else { "nítido" }, s.refraction, s.reduce as i32, s.tint_k, s.real as i32, st().entries.len());
+    log!("vidro: liquid={} estilo={} refração={:.2} reduzir={} tinta={:.2} real={} gpu={} ({} janelas)", s.liquid as i32, if s.tinted { "tingido" } else { "nítido" }, s.refraction, s.reduce as i32, s.tint_k, s.real as i32, s.gpu as i32, st().entries.len());
 }
 /// opacidade da tinta conforme os ajustes
 pub fn adjust_alpha(mut a: f32) -> f32 {
@@ -691,6 +710,7 @@ pub fn attach(h: HWND) -> bool {
             has_set: false,
             pieces: Vec::new(),
             pecas_fosco: Vec::new(),
+            lentes: Vec::new(),
             piece_tint: col(0.0, 0.0, 0.0, 0.0),
             piece_frost: 0.0,
             content: None,
@@ -896,6 +916,23 @@ pub fn set_pieces(h: HWND, w: f32, hgt: f32, pieces: &[Piece], tint: Cor, min_fr
     e.piece_tint = tint;
     e.piece_frost = min_frost;
     let _ = apply(e);
+}
+/// o vidro pela GPU (shader do Direct3D 11) está desenhando agora (ligado e sem falha)
+pub fn vidro_gpu() -> bool {
+    rg::gpu::ligado()
+}
+/// lentes de vidro por cima da peça da janela (só com o vidro pela GPU: sem ele a lista fica guardada e não aparece).
+/// O Dock chama a cada quadro com os ícones de vidro; redesenha só se mudou
+pub fn set_lentes(h: HWND, lentes: &[(RectF, f32)]) {
+    let Some(e) = entry(h) else { return };
+    let igual = e.lentes.len() == lentes.len() && e.lentes.iter().zip(lentes).all(|(a, b)| a.0.left == b.0.left && a.0.top == b.0.top && a.0.right == b.0.right && a.0.bottom == b.0.bottom && a.1 == b.1);
+    if igual {
+        return;
+    }
+    e.lentes = lentes.to_vec();
+    if e.real && e.has_set && rg::gpu::ligado() {
+        rg::redraw(e);
+    }
 }
 /// avisa (PostMessage(to, msg)) quando o que foi desenhado no vidro já chegou à tela (commit do compositor)
 pub fn after_commit(to: HWND, msg: u32) {

@@ -107,6 +107,9 @@ struct Alvo {
     disp_orig: [u8; 4], // o deslocamento original
     cave: usize,        // onde fica o nosso float (enchimento int3)
     aplicado: f32,
+    /// o byte 0x20 ("maximizada") do teste que zera o raio das janelas maximizadas; 0 = não achado
+    maxi: usize,
+    maxi_aplicado: Option<bool>,
 }
 impl Drop for Alvo {
     fn drop(&mut self) {
@@ -151,6 +154,38 @@ fn movss_rip(t: &[u8], i: usize) -> bool {
 fn estado_arq() -> PathBuf {
     cantos_dwm::pasta().join("estado.txt")
 }
+/// Janelas maximizadas: CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle devolve 0 quando a janela está
+/// maximizada (`test byte [rcx+X], 0x20 / xorps xmm0,xmm0 / jne fim / mov rax,[rcx+Y] / test dword [rax+Z], imm / jne
+/// fim / call GetRadiusFromCornerStyle`). Trocando o 0x20 do primeiro teste por 0 a maximizada ganha o mesmo raio das
+/// outras, como no Mac. Só aceita se a chamada do fim cai na função que tem o movss do raio (`ins`).
+fn achar_maxi(t: &[u8], trva: usize, base: usize, ins: usize) -> Option<usize> {
+    let mut achados = Vec::new();
+    let mut i = 0;
+    while i + 33 < t.len() {
+        if t[i] == 0xF6
+            && t[i + 1] == 0x81
+            && t[i + 4] == 0
+            && t[i + 5] == 0
+            && (t[i + 6] == 0x20 || t[i + 6] == 0)
+            && t[i + 7..i + 10] == [0x0F, 0x57, 0xC0]
+            && t[i + 10] == 0x75
+            && t[i + 12..i + 15] == [0x48, 0x8B, 0x81]
+            && t[i + 17] == 0
+            && t[i + 18] == 0
+            && t[i + 19..i + 21] == [0xF7, 0x40]
+            && t[i + 26] == 0x75
+            && t[i + 28] == 0xE8
+        {
+            let dest = (base + trva + i + 33).wrapping_add(i32_de(t, i + 29) as isize as usize);
+            if ins >= dest && ins - dest < 0x80 {
+                achados.push(i);
+            }
+        }
+        i += 1;
+    }
+    (achados.len() == 1).then(|| base + trva + achados[0] + 6)
+}
+
 fn gravar_estado(a: &Alvo) {
     let _ = std::fs::write(estado_arq(), format!("{} {} {} {}", a.pid, a.ins, u32::from_le_bytes(a.disp_orig), a.cave));
 }
@@ -180,21 +215,6 @@ fn abrir(pid: u32) -> Option<Alvo> {
         if base == 0 {
             return fechar("uDWM.dll ainda não está no DWM");
         }
-        // estado de um vigia anterior para este mesmo dwm
-        if let Ok(s) = std::fs::read_to_string(estado_arq()) {
-            let v: Vec<u64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
-            if v.len() == 4 && v[0] as u32 == pid {
-                let a = Alvo { h, pid, ins: v[1] as usize, disp_orig: (v[2] as u32).to_le_bytes(), cave: v[3] as usize, aplicado: 0.0 };
-                if let Some(atual) = ler(h, a.ins, 8) {
-                    if movss_rip(&atual, 0) {
-                        log(&format!("dwm {pid}: retomado do estado gravado"));
-                        let mut a = a;
-                        a.aplicado = if atual[4..8] == a.disp_orig { 8.0 } else { -1.0 };
-                        return Some(a);
-                    }
-                }
-            }
-        }
         // o .text pelos cabeçalhos na memória
         let cab = ler(h, base, 0x1000)?;
         let pe = i32_de(&cab, 0x3C) as usize;
@@ -214,6 +234,22 @@ fn abrir(pid: u32) -> Option<Alvo> {
         }
         let Some(&(_, trva, tsz)) = secs.iter().find(|s| s.0 == ".text") else { return fechar("sem .text") };
         let Some(t) = ler(h, base + trva, tsz) else { return fechar("não leu o .text") };
+        // estado de um vigia anterior para este mesmo dwm
+        if let Ok(s) = std::fs::read_to_string(estado_arq()) {
+            let v: Vec<u64> = s.split_whitespace().filter_map(|x| x.parse().ok()).collect();
+            if v.len() == 4 && v[0] as u32 == pid {
+                let a = Alvo { h, pid, ins: v[1] as usize, disp_orig: (v[2] as u32).to_le_bytes(), cave: v[3] as usize, aplicado: 0.0, maxi: 0, maxi_aplicado: None };
+                if let Some(atual) = ler(h, a.ins, 8) {
+                    if movss_rip(&atual, 0) {
+                        log(&format!("dwm {pid}: retomado do estado gravado"));
+                        let mut a = a;
+                        a.aplicado = if atual[4..8] == a.disp_orig { 8.0 } else { -1.0 };
+                        a.maxi = achar_maxi(&t, trva, base, a.ins).unwrap_or(0);
+                        return Some(a);
+                    }
+                }
+            }
+        }
         // o float de um endereço (rva) em qualquer seção legível
         let float_em = |rva: usize| -> Option<f32> {
             secs.iter().find(|s| rva >= s.1 && rva + 4 <= s.1 + s.2)?;
@@ -247,8 +283,9 @@ fn abrir(pid: u32) -> Option<Alvo> {
             j += 1;
         }
         let Some(c) = cave else { return fechar("sem enchimento livre perto da função") };
-        let a = Alvo { h, pid, ins: base + trva + i, disp_orig: [t[i + 4], t[i + 5], t[i + 6], t[i + 7]], cave: base + trva + c, aplicado: 8.0 };
-        log(&format!("dwm {pid}: raio em uDWM+{:#x}, cave uDWM+{:#x}", trva + i, trva + c));
+        let mut a = Alvo { h, pid, ins: base + trva + i, disp_orig: [t[i + 4], t[i + 5], t[i + 6], t[i + 7]], cave: base + trva + c, aplicado: 8.0, maxi: 0, maxi_aplicado: None };
+        a.maxi = achar_maxi(&t, trva, base, a.ins).unwrap_or(0);
+        log(&format!("dwm {pid}: raio em uDWM+{:#x}, cave uDWM+{:#x}, maximizada {}", trva + i, trva + c, if a.maxi != 0 { format!("uDWM+{:#x}", a.maxi - base) } else { "não achada".into() }));
         gravar_estado(&a);
         Some(a)
     }
@@ -266,6 +303,21 @@ fn aplicar(a: &mut Alvo, raio: f32) -> bool {
         a.aplicado = raio;
     }
     ok
+}
+/// liga/desliga o canto nas janelas maximizadas (o byte do teste: 0 = arredonda, 0x20 = o do Windows)
+fn aplicar_maxi(a: &mut Alvo, ligar: bool) {
+    if a.maxi == 0 || a.maxi_aplicado == Some(ligar) {
+        return;
+    }
+    let atual = ler(a.h, a.maxi, 1).map(|b| b[0]);
+    if !matches!(atual, Some(0x20) | Some(0)) {
+        log(&format!("dwm {}: byte da maximizada inesperado ({atual:?}): não mexe", a.pid));
+        a.maxi = 0;
+        return;
+    }
+    let ok = escrever(a.h, a.maxi, &[if ligar { 0 } else { 0x20 }]);
+    log(&format!("dwm {}: maximizada {} {}", a.pid, if ligar { "arredondada" } else { "como no Windows" }, if ok { "ok" } else { "FALHOU" }));
+    a.maxi_aplicado = if ok { Some(ligar) } else { None };
 }
 fn morto(a: &Alvo) -> bool {
     unsafe { WaitForSingleObject(a.h, 0) != WAIT_TIMEOUT }
@@ -312,11 +364,12 @@ fn vigiar() {
         }
         let sem_shell = sem_shell_desde.is_some_and(|t| t.elapsed() > Duration::from_secs(20));
         let raio = if sem_shell { 8.0 } else { cantos_dwm::raio_do_tema(&ajustes) };
+        let maxi = !sem_shell && cantos_dwm::maximizada(&ajustes);
         if alvo.as_ref().is_some_and(morto) {
             log("o DWM reiniciou");
             alvo = None;
         }
-        if alvo.is_none() && raio != 8.0 && tentou_em.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+        if alvo.is_none() && (raio != 8.0 || maxi) && tentou_em.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
             tentou_em = Some(Instant::now());
             alvo = dwm_pid().and_then(abrir);
         }
@@ -324,6 +377,7 @@ fn vigiar() {
             if a.aplicado != raio {
                 aplicar(a, raio);
             }
+            aplicar_maxi(a, maxi);
         }
         if conferiu_wacos.elapsed() > Duration::from_secs(60) {
             conferiu_wacos = Instant::now();
@@ -331,6 +385,7 @@ fn vigiar() {
                 log("WacOS desinstalado: o vigia sai e se remove");
                 if let Some(a) = alvo.as_mut() {
                     aplicar(a, 8.0);
+                    aplicar_maxi(a, false);
                 }
                 remover_tarefa_e_pasta();
                 return;
@@ -442,6 +497,8 @@ fn remover() {
     privilegio_depuracao();
     if let Some(mut a) = dwm_pid().and_then(abrir) {
         aplicar(&mut a, 8.0);
+        a.maxi_aplicado = None;
+        aplicar_maxi(&mut a, false);
     }
     remover_tarefa_e_pasta();
 }

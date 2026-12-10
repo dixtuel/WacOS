@@ -411,8 +411,11 @@ pub fn end_rename(commit: bool) {
     let mut nn = s().rename.string().trim().to_string();
     if commit && i < s().items.len() && !nn.is_empty() && nn != s().items[i].label {
         let e = s().items[i].clone();
-        if e.label != e.name {
-            nn += &e.name[e.label.len()..]; // devolve o ".lnk"
+        // devolve o ".lnk" (ou a extensão escondida), mas só quando o nome mostrado é o começo do nome de verdade: numa
+        // pasta com nome traduzido ("Músicas" para "Music") o corte pelo tamanho caía fora do nome (o Finder fechava) ou
+        // grudava um pedaço dele no nome novo
+        if let Some(fim) = e.name.strip_prefix(e.label.as_str()) {
+            nn += fim;
         }
         if nn.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
             flash(&tr("Um nome não pode conter \\ / : * ? \" < > |"));

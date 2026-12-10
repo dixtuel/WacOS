@@ -236,8 +236,16 @@ pub mod rg {
     pub fn sem_captura() -> bool {
         rg().sem_captura
     }
+    /// o papel de parede terminou de carregar: monta o fundo de novo. No arranque do PC a montagem podia sair
+    /// sem papel (fundo preto) e, com a mesa parada, nenhum quadro ou evento pedia outra montagem
+    pub fn papel_novo() {
+        ALL_DIRTY.store(true, Ordering::SeqCst);
+        CAP_DIRTY.store(true, Ordering::SeqCst);
+        post_frame(0);
+    }
     /// backdrop::restart (issue #140): as recusas guardadas saem junto, senão o vidro desistia de novo em 3 s
     pub fn reiniciar() {
+        gpu::reiniciar();
         let r = rg();
         log!("vidro real: reiniciado pelo usuário (estava {}{})", if r.active { "ligado" } else { "desligado" }, if r.sem_captura { ", desistido" } else { "" });
         r.sem_captura = false;
@@ -371,6 +379,9 @@ pub mod rg {
             CAP_DIRTY.store(true, Ordering::SeqCst);
             return LRESULT(1);
         }
+        if m == WM_DISPLAYCHANGE {
+            conferir_tela();
+        }
         if m == WM_RG_FRAME {
             // quadro novo, ou janela apareceu/sumiu/mudou de ordem: monta o fundo já (até 60 por segundo)
             POSTED.store(false, Ordering::SeqCst);
@@ -447,6 +458,10 @@ pub mod rg {
                 );
                 r.ms_soma = 0.0;
                 r.ms_max = 0.0;
+                let (gn, gus) = (gpu::N.swap(0, Ordering::Relaxed), gpu::US.swap(0, Ordering::Relaxed));
+                if gn > 0 {
+                    log!("vidro GPU: 10 s: {gn} peças pelo shader (média {:.2} ms de CPU cada)", gus as f64 / 1000.0 / gn as f64);
+                }
                 if r.tick % 240 == 0 {
                     let (n, mb) = capturas_mb();
                     log!("vidro real: {n} capturas segurando ~{mb:.0} MB");
@@ -984,7 +999,37 @@ pub mod rg {
     /// Monta o fundo em tex: o papel de parede, a mesa e as janelas na ordem (só na área das peças)
     /// muda a cada montagem do fundo (e quando a tela montada é recriada): o desenho de uma peça só muda com ela
     static MONTAGEM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    /// A tela montada tem o tamanho do monitor principal de quando o vidro ligou. Logo depois de ligar o PC o Windows às
+    /// vezes ainda está em 1024x768 (antes do driver da placa); quando a tela vira 3440x1440 a montagem ficava pequena e o
+    /// vidro sumia até reiniciar o Shell. Monitor mudou: refaz a tela montada no tamanho novo
+    fn conferir_tela() {
+        let r = rg();
+        if !r.ok {
+            return;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            if !GetMonitorInfoW(MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY), &mut mi).as_bool() {
+                return;
+            }
+        }
+        let m = mi.rcMonitor;
+        if (m.left, m.top, m.right, m.bottom) == (r.mon.left, r.mon.top, r.mon.right, r.mon.bottom) {
+            return;
+        }
+        log!("vidro real: a tela mudou ({}x{} -> {}x{}), refazendo a montagem", r.tex_w, r.tex_h, m.right - m.left, m.bottom - m.top);
+        r.ok = false;
+        r.tried = false;
+        r.screen = None;
+        r.target = None;
+        r.tex = None;
+        if init() {
+            ALL_DIRTY.store(true, Ordering::SeqCst);
+            CAP_DIRTY.store(true, Ordering::SeqCst);
+        }
+    }
     fn compose() {
+        conferir_tela();
         MONTAGEM.fetch_add(1, Ordering::SeqCst);
         let r = rg();
         let (Some(target), Some(util)) = (r.target.clone(), r.util.clone()) else { return };
@@ -1609,8 +1654,18 @@ pub mod rg {
         let (mw, mh) = (w.ceil() as i32, h.ceil() as i32);
         let qw = if mw > 2 * STEP { (mw + STEP - 1) / STEP * STEP } else { mw };
         let qh = if mh > 2 * STEP { (mh + STEP - 1) / STEP * STEP } else { mh };
-        let map = map_for(qw, qh, rad, bezel, dmax, scale);
-        let (crop, blur, sat, disp, map_t) = (fx(dc, 0, &CLSID_D2D1Crop), fx(dc, 1, &CLSID_D2D1GaussianBlur), fx(dc, 2, &CLSID_D2D1Saturation), fx(dc, 3, &CLSID_D2D1DisplacementMap), fx(dc, 4, &CLSID_D2D12DAffineTransform));
+        if r.cromatico < 0 {
+            r.cromatico = (shell::setting("vidro_cromatico", "1") != "0") as i32;
+        }
+        // vidro_gpu=1: o shader do Direct3D 11 (backdrop_gpu.rs) faz o fundo, a lente, a dispersão e o brilho da borda
+        // numa passada; se não der, segue pela cadeia do D2D abaixo
+        let pela_gpu = gpu::desenhar(dc, ox, oy, sx, sy, w, h, rad, px, sigma, bezel, dmax, !with_tint, r.cromatico == 1);
+        let map = if pela_gpu { None } else { map_for(qw, qh, rad, bezel, dmax, scale) };
+        let (crop, blur, sat, disp, map_t) = if pela_gpu {
+            (None, None, None, None, None)
+        } else {
+            (fx(dc, 0, &CLSID_D2D1Crop), fx(dc, 1, &CLSID_D2D1GaussianBlur), fx(dc, 2, &CLSID_D2D1Saturation), fx(dc, 3, &CLSID_D2D1DisplacementMap), fx(dc, 4, &CLSID_D2D12DAffineTransform))
+        };
         if let (Some(crop), Some(blur), Some(sat), Some(disp), Some(map_t), Some(map), Some(screen)) = (crop, blur, sat, disp, map_t, map, r.screen.clone()) {
             crop.SetInput(0, &screen.cast::<ID2D1Image>().unwrap(), true);
             set_floats(&crop, D2D1_CROP_PROP_RECT.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &[sx - m, sy - m, sx + w + m, sy + h + m]);
@@ -1630,9 +1685,6 @@ pub mod rg {
             set_u32(&disp, D2D1_DISPLACEMENTMAP_PROP_Y_CHANNEL_SELECT.0 as u32, D2D1_CHANNEL_SELECTOR_G.0 as u32);
             // Aberração cromática: na borda da lente cada cor dobra um pouco diferente (vermelho mais forte, azul mais
             // fraco); três deslocamentos, cada um só com o seu canal, somados. vidro_cromatico=0 desliga
-            if r.cromatico < 0 {
-                r.cromatico = (shell::setting("vidro_cromatico", "1") != "0") as i32;
-            }
             let pt0 = pt(ox, oy);
             let src = rf(sx, sy, sx + w, sy + h);
             let extra = if r.cromatico == 1 {
@@ -1676,6 +1728,11 @@ pub mod rg {
         };
         if with_tint {
             let mut t = adjust_tint(tint);
+            // vidro pela GPU no claro (Nítido): o material do shader já é o do Dock da Apple; a tinta cinza por cima virava
+            // um véu leitoso (medido contra um print do macOS 26 no mesmo papel). Fica só um resto dela
+            if pela_gpu && !ui::dark() && !s.tinted && min_frost <= 0.0 {
+                t.a *= gpu::tinta_claro();
+            }
             // peças com texto (Spotlight, Central): no mínimo 70 % da tinta normal; daí para cima segue o slider
             if min_frost > 0.0 {
                 t.a = t.a.max(tint.a * (0.70 + 0.6 * s.tint_k).min(1.0));
@@ -1694,8 +1751,8 @@ pub mod rg {
                 dc.FillRectangle(&rf(ox, oy, ox + w, oy + h), &nb);
             }
         }
-        if !with_tint {
-            // brilho especular da borda (as peças: quem desenha por cima faz o contorno)
+        if !with_tint && !pela_gpu {
+            // brilho especular da borda (as peças: quem desenha por cima faz o contorno; o shader já desenhou o dele)
             if let Some(sp) = spec_for(w.ceil() as i32, h.ceil() as i32, rad, px, ui::dark()) {
                 dc.DrawBitmap(&sp, Some(&rf(ox, oy, ox + w.ceil(), oy + h.ceil())), 1.0, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, None, None);
             }
@@ -1745,6 +1802,28 @@ pub mod rg {
             let (ox, oy) = (off.x as f32, off.y as f32);
             if e.pieces.is_empty() {
                 draw_piece(&dc, ox, oy, wx, wy, e.w, e.h, e.radius, px, e.tint_in, false, 0.0, 0.0);
+                // ícones de vidro (Dock, estilo Transparente/Tingido): uma lente do shader atrás de cada um, lendo a
+                // mesma tela de fundo, com a borda mais grossa que a do Dock (peça pequena e funda, como no macOS 26)
+                if !e.lentes.is_empty() && gpu::ligado() {
+                    let s = current();
+                    let k = s.refraction.clamp(0.0, 1.0);
+                    let sigma = (0.6 + 11.0 * s.tint_k).max(4.0) * px;
+                    // a lente tem a forma do ícone (superelipse do macOS, gpu::ICONE) e fica meio px por dentro, embaixo do
+                    // fio do próprio ícone: com o retângulo arredondado ela aparecia como um quadrado/segundo contorno
+                    gpu::ICONE.store(true, Ordering::Relaxed);
+                    for (l, lr) in &e.lentes {
+                        let d = 0.5 * px;
+                        let l = rf(l.left + d, l.top + d, l.right - d, l.bottom - d);
+                        let (lw, lh) = (l.right - l.left, l.bottom - l.top);
+                        if lw < 4.0 || lh < 4.0 {
+                            continue;
+                        }
+                        let hh = lw.min(lh);
+                        let rad = (*lr).min(hh / 2.0);
+                        gpu::desenhar(&dc, ox + l.left, oy + l.top, wx + l.left, wy + l.top, lw, lh, rad, px, sigma, hh * 0.50, hh * 1.30 * (0.4 + k), false, r.cromatico == 1);
+                    }
+                    gpu::ICONE.store(false, Ordering::Relaxed);
+                }
             } else if let Ok(f) = dc.GetFactory() {
                 for p in &e.pieces {
                     let (pw, ph) = (p.r.right - p.r.left, p.r.bottom - p.r.top);
@@ -1830,4 +1909,6 @@ pub mod rg {
         }
         e.real = false;
     }
+
+    include!("backdrop_gpu.rs");
 }

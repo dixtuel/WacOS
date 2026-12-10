@@ -1829,6 +1829,25 @@ fn changed() {
     menubar::update();
 }
 /// Aparência "Automático": claro das 7h às 19h, escuro no resto do dia
+// papel de parede dinâmico: par claro|escuro escolhido na página Papel de Parede; segue o tema Claro/Escuro
+pub(crate) fn dynamic_wallpaper() {
+    let din = shell::setting("fundo_dinamico", "");
+    let Some((l, d)) = din.split_once('|') else { return };
+    let key = "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize";
+    let claro = reg_dword(key, "AppsUseLightTheme").unwrap_or(1).to_string();
+    if shell::setting("fundo_dyn_tema", "") == claro {
+        return;
+    }
+    let f = if claro == "1" { l } else { d };
+    if std::path::Path::new(f).exists() {
+        let w = wz(f);
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(w.as_ptr() as *mut _), SPIF_UPDATEINIFILE);
+        }
+        mesa::wallpaper_now(f);
+        shell::set_setting("fundo_dyn_tema", &claro);
+    }
+}
 fn auto_appearance() {
     if shell::setting("aparencia_auto", "0") != "1" {
         return;
@@ -2486,6 +2505,7 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     static TICKS: AtomicU32 = AtomicU32::new(0);
                     if TICKS.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
                         auto_appearance();
+                        dynamic_wallpaper();
                     }
                     changed();
                     check_fullscreen();
@@ -2868,6 +2888,7 @@ pub fn rodar(args: &[String]) -> i32 {
         if !so_dock {
             sombras::start();
         }
+        crate::fixas::start();
         hide_taskbars();
         SetWinEventHook(
             EVENT_OBJECT_SHOW,

@@ -184,6 +184,9 @@ pub fn transparencia_efeitos() -> Page {
         "Nenhum",
         "Forte",
     );
+    // o vidro real desenhado por um shader do Direct3D 11 (backdrop_gpu.rs no Shell); falhou, volta sozinho ao de sempre
+    let mut gpu = toggle("Vidro pela GPU (DirectX)", is1("vidro_gpu", "0"), flag_set_rb("vidro_gpu"), "Desenha o vidro real com um shader do Direct3D: a lente é calculada em cada ponto da borda, as cores se separam na beirada e o brilho ganha reflexo. Se a placa de vídeo recusar, volta sozinho ao vidro de sempre.");
+    gpu.enabled = liquid && !reduce && !leve_on && setting("vidro_real", "1") == "1";
     refr.enabled = liquid && !reduce;
     refr.has_def = true;
     refr.def = 0.6;
@@ -285,6 +288,7 @@ pub fn transparencia_efeitos() -> Page {
                 mat,
                 lg,
                 real,
+                gpu,
                 note("O Modo leve está ligado e deixa o vidro fosco. Para usar o vidro real, mude o Modo leve para Desligado, em Desempenho, mais abaixo."),
                 refr,
                 fio,
@@ -301,6 +305,7 @@ pub fn transparencia_efeitos() -> Page {
                 lg,
                 note("\"Reduzir transparência\" está ligado, mais abaixo: ele deixa o vidro quase opaco e trava o Liquid Glass e o vidro real. Desligue para mudar estas opções."),
                 real,
+                gpu,
                 refr,
                 fio,
                 redo,
@@ -309,7 +314,7 @@ pub fn transparencia_efeitos() -> Page {
             sub,
         ));
     } else {
-        p.groups.push(g(vec![mat, lg, real, refr, fio, redo], "Vidro", sub));
+        p.groups.push(g(vec![mat, lg, real, gpu, refr, fio, redo], "Vidro", sub));
     }
     let red = toggle(
         "Reduzir transparência",
@@ -1351,9 +1356,10 @@ fn barra_menus() -> Page {
             uso("GPU", "barra_gpu", 0xE7F4),
             uso("Memória", "barra_memoria", 0xE964),
             uso("Disco", "barra_disco", 0xEDA2),
+            uso("Rede", "barra_rede", 0xE968),
         ],
         "Uso do Sistema",
-        "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. Clique para abrir o Monitor de Atividade.",
+        "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.",
     ));
     // o tempo na barra de menus (pedido do Discord; desligado por padrão), com os dados do widget Tempo
     p.groups.push(g(

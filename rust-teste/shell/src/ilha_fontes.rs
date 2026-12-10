@@ -13,7 +13,9 @@ pub fn limpa_fala(t: &str) -> String {
 fn fontes(t: &str) -> (String, Vec<(String, String)>) {
     let mut links: Vec<(String, String)> = Vec::new();
     // o bloco "Sources:" / "Fontes:" no fim sai inteiro
-    let baixo = t.to_lowercase();
+    // só ASCII em minúsculas: o to_lowercase muda o tamanho em bytes ("İ" vira "i̇", um byte a mais) e a posição achada
+    // em `baixo` deixava de valer em `t` (cortava no lugar errado ou derrubava o Shell no meio de uma letra)
+    let baixo = t.to_ascii_lowercase();
     let mut corpo = t.to_string();
     for chave in ["sources:", "fontes:", "fuentes:", "sources :", "quellen:"] {
         if let Some(k) = baixo.rfind(chave) {
@@ -182,8 +184,11 @@ fn mini_pede(url: &str) {
                     let fim = k + h[k..].find('>').unwrap_or(0);
                     let tag = &h[ini..fim];
                     if let Some(c) = tag.find("content=") {
-                        let q = tag[c + 8..].chars().next().unwrap_or('"');
-                        let v: String = tag[c + 9..].chars().take_while(|ch| *ch != q).collect();
+                        // a aspa de abertura e o valor; sem nada depois do "content=", ou com outra coisa no lugar da
+                        // aspa, o corte em c + 9 caía fora do texto ou no meio de uma letra
+                        let mut resto = tag[c + 8..].chars();
+                        let q = resto.next().unwrap_or('"');
+                        let v: String = resto.take_while(|ch| *ch != q).collect();
                         if v.starts_with("http") {
                             img = Some(v.replace("&amp;", "&"));
                             break;

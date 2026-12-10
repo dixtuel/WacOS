@@ -3283,7 +3283,21 @@ fn is_toast(h: HWND) -> bool {
         return false;
     }
     st.toast = h;
+    gancho_do_toast(pid);
     true
+}
+/// 10/12/2026 (WhatsApp por cima do Hogwarts Legacy): no modo jogo o gancho de posição geral fica desligado (jogo.rs), e a
+/// animação de entrada do Windows trazia o toast de volta para a tela depois de ele ser jogado para fora. Este gancho só
+/// escuta o processo que mostra o toast, então é barato e continua valendo no modo jogo.
+static TOAST_PID: AtomicU32 = AtomicU32::new(0);
+fn gancho_do_toast(pid: u32) {
+    if pid == 0 || TOAST_PID.swap(pid, Ordering::Relaxed) == pid {
+        return;
+    }
+    unsafe {
+        let _ = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(on_toast), pid, 0, WINEVENT_OUTOFCONTEXT);
+    }
+    log!("notificações: gancho de posição no processo do toast do Windows (pid {pid})");
 }
 unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     if obj != OBJID_WINDOW.0 || h.0.is_null() || !is_toast(h) || !(banners_on() || avisos_na_ilha()) {

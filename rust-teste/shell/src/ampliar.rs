@@ -428,6 +428,15 @@ unsafe fn draw_chrome(dc: &ID2D1DeviceContext, h: HWND, w: u32, px: &[u8], flags
         rt.DrawText(&tw, &tf, &rf(m, 0.0, w as f32 - m, cap), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
     }
 }
+/// a janela maximizada também tem canto (cantos do Mac pelo DWM com "Arredondar também as janelas maximizadas"):
+/// a foto da animação usa o mesmo canto, senão ela aparece reta e a janela de verdade troca para redonda no fim
+fn canto_na_maximizada() -> bool {
+    shell::setting("cantos_dwm", "0") == "1" && shell::setting("cantos_maximizada", "1") != "0" && comum::cantos_dwm::instalado()
+}
+/// o raio que o DWM dá às janelas (o mesmo de comum::cantos_dwm::raio_do_tema), em pixels
+fn raio_janela(h: HWND) -> f32 {
+    (if liquid::on() { 16.0 } else { 12.0 }) * dpi_of(h) / 96.0
+}
 /// Foto da janela no retângulo `vis` (tela), com os botões e o título, numa camada nova (ainda sem movimento).
 /// bar: cor da barra a usar (a segunda foto, da janela escondida, vem com a barra preta); a == 0: lê da foto
 fn make_layer(l: &mut Layer, h: HWND, vis: RECT, flags: i32, w: &mut u32, hh: &mut u32, bar: &mut Cor, keep: Option<&mut Vec<u8>>) -> bool {
@@ -435,7 +444,7 @@ fn make_layer(l: &mut Layer, h: HWND, vis: RECT, flags: i32, w: &mut u32, hh: &m
     let wr = win_rect(h);
     let src = RECT { left: vis.left - wr.left, top: vis.top - wr.top, right: vis.right - wr.left, bottom: vis.bottom - wr.top };
     let dpi = dpi_of(h);
-    let zoomed = unsafe { IsZoomed(h).as_bool() };
+    let zoomed = unsafe { IsZoomed(h).as_bool() } && !canto_na_maximizada();
     let Some((mut px, fw, fh)) = fotojanela::window(h, src, if zoomed { 0.0 } else { 12.0 * dpi / 96.0 }) else { return false };
     if fw == 0 || fh == 0 {
         return false;
@@ -640,7 +649,8 @@ fn animate_clip(which_b: bool, an: &mut Anim, dur: f32) -> bool {
     }
     let wk = mi.rcWork;
     let full = |r: &RECT| r.left <= wk.left && r.top <= wk.top && r.right >= wk.right && r.bottom >= wk.bottom;
-    let (r0, r1) = (if full(&from) { 0.0 } else { rad }, if full(&to) { 0.0 } else { rad });
+    let canto = canto_na_maximizada();
+    let (r0, r1) = (if full(&from) && !canto { 0.0 } else { rad }, if full(&to) && !canto { 0.0 } else { rad });
     const K: usize = 30;
     let (mut ox, mut oy, mut cw, mut ch, mut rr_) = (vec![0f32; K], vec![0f32; K], vec![0f32; K], vec![0f32; K], vec![0f32; K]);
     let tmp = Anim { from, to, ..Default::default() };
@@ -716,7 +726,7 @@ pub fn start(h: HWND, from: RECT, to: RECT, flags: i32, bar: u32) -> bool {
     an.a = layer;
     an.bar = bar_c;
     an.px = keep;
-    an.rad = 13.0 * dpi_of(h) / 96.0;
+    an.rad = if canto_na_maximizada() { raio_janela(h) } else { 13.0 * dpi_of(h) / 96.0 };
     // parada no lugar de agora até a foto nova chegar (a janela muda de tamanho escondida)
     let (vx, vy) = virt();
     unsafe {
@@ -793,7 +803,7 @@ pub fn fechar(h: HWND, bar: isize) -> bool {
     }
     // o mesmo canto das molduras das janelas (corner_radius da DLL): 16 pt no Tahoe e no Golden Gate, 12 pt no Sequoia;
     // maximizada não tem canto. Se o recorte não der certo, a animação segue sem ele
-    let radius = if unsafe { IsZoomed(h).as_bool() } { 0.0 } else { (if liquid::on() { 16.0 } else { 12.0 }) * dpi_of(h) / 96.0 };
+    let radius = if unsafe { IsZoomed(h).as_bool() } && !canto_na_maximizada() { 0.0 } else { raio_janela(h) };
     if radius > 0.0 {
         unsafe {
             if let (Some(clip), Some(visual)) = (ui::comp().and_then(|dev| dev.CreateRectangleClip().ok()), layer.v.as_ref()) {

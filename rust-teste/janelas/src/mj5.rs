@@ -579,6 +579,8 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 }
                 r
             }
+            // Mesa e Dock: preencher, minimizar ou nada no lugar do zoom (o padrão continua o zoom abaixo)
+            WM_NCLBUTTONDBLCLK if w_.0 as u32 == HTCAPTION && !i.custom && comum::ampliacao::duplo_clique_barra(i.owner, i.style as u32) => LRESULT(0),
             WM_NCLBUTTONDBLCLK if w_.0 as u32 == HTCAPTION && i.style as u32 & WS_MAXIMIZEBOX.0 != 0 && !i.custom => {
                 // sem o botão de maximizar do Windows: o duplo clique na barra continua maximizando
                 toggle_zoom(i);

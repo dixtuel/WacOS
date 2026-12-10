@@ -7,7 +7,7 @@
 use std::fs::{self, File};
 use std::io;
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::path::Path;
 
 use comum::windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL};
@@ -18,6 +18,79 @@ use comum::windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSp
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipArchive, ZipWriter};
 
 const REPARSE: u32 = 0x400;
+
+// progresso do Comprimir/Expandir (GitLab #29): a thread soma os bytes já feitos, a janela lê para a barra do rodapé
+pub const MODO_NADA: u8 = 0;
+pub const MODO_COMPRIME: u8 = 1;
+pub const MODO_EXPANDE: u8 = 2;
+static MODO: AtomicU8 = AtomicU8::new(MODO_NADA);
+static FEITO: AtomicU64 = AtomicU64::new(0);
+static TOTAL: AtomicU64 = AtomicU64::new(0);
+static CANCELA: AtomicBool = AtomicBool::new(false);
+
+/// (modo, fração 0..1) enquanto um Comprimir/Expandir roda
+pub fn progresso() -> Option<(u8, f32)> {
+    let m = MODO.load(Ordering::Relaxed);
+    if m == MODO_NADA {
+        return None;
+    }
+    let t = TOTAL.load(Ordering::Relaxed);
+    let f = if t == 0 { 0.0 } else { (FEITO.load(Ordering::Relaxed) as f64 / t as f64).min(1.0) as f32 };
+    Some((m, f))
+}
+/// pede para parar (Esc); a thread larga o que fez e apaga o arquivo parcial
+pub fn cancela() {
+    if MODO.load(Ordering::Relaxed) != MODO_NADA {
+        CANCELA.store(true, Ordering::Relaxed);
+    }
+}
+pub fn cancelado() -> bool {
+    CANCELA.load(Ordering::Relaxed)
+}
+/// marca o começo; ao sair de escopo (também em erro) o progresso some
+struct Tarefa;
+impl Tarefa {
+    fn nova(modo: u8) -> Tarefa {
+        FEITO.store(0, Ordering::Relaxed);
+        TOTAL.store(0, Ordering::Relaxed);
+        CANCELA.store(false, Ordering::Relaxed);
+        MODO.store(modo, Ordering::Relaxed);
+        Tarefa
+    }
+}
+impl Drop for Tarefa {
+    fn drop(&mut self) {
+        MODO.store(MODO_NADA, Ordering::Relaxed);
+    }
+}
+/// io::copy que conta os bytes e para quando pedem para cancelar
+fn copia(r: &mut impl io::Read, w: &mut impl io::Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        if CANCELA.load(Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "cancelado"));
+        }
+        let n = match r.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        w.write_all(&buf[..n])?;
+        FEITO.fetch_add(n as u64, Ordering::Relaxed);
+    }
+}
+/// soma dos bytes dos arquivos (como `junta` anda: sem entrar em junções)
+fn bytes_de(caminho: &Path) -> u64 {
+    let Ok(md) = fs::symlink_metadata(caminho) else { return 0 };
+    if md.is_dir() || (md.file_attributes() & REPARSE != 0 && caminho.is_dir()) {
+        if md.file_attributes() & REPARSE != 0 {
+            return 0;
+        }
+        return fs::read_dir(caminho).map(|rd| rd.flatten().map(|e| bytes_de(&e.path())).sum()).unwrap_or(0);
+    }
+    md.len()
+}
 
 fn hora_local(ticks: u64) -> Option<zip::DateTime> {
     let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
@@ -66,7 +139,7 @@ fn junta(w: &mut ZipWriter<File>, caminho: &Path, nome: &str, fora: &mut usize) 
     };
     let md = f.metadata().unwrap_or(md);
     w.start_file(nome, opcoes(&md))?;
-    io::copy(&mut f, w)?;
+    copia(&mut f, w)?;
     Ok(())
 }
 
@@ -84,6 +157,8 @@ fn partial(zip: &str) -> io::Result<(String, File)> {
 
 /// comprime `paths` (itens da mesma pasta) em `zip`; Ok(quantos ficaram de fora)
 pub fn comprime(paths: &[String], zip: &str) -> Result<usize, String> {
+    let _tarefa = Tarefa::nova(MODO_COMPRIME);
+    TOTAL.store(paths.iter().map(|p| bytes_de(Path::new(p))).sum(), Ordering::Relaxed);
     let (tmp, file) = partial(zip).map_err(|e| e.to_string())?;
     let r = (|| -> zip::result::ZipResult<usize> {
         let mut w = ZipWriter::new(file);
@@ -114,8 +189,10 @@ pub fn comprime(paths: &[String], zip: &str) -> Result<usize, String> {
 
 /// extrai `zip` dentro da pasta `dest` (que já existe); nomes perigosos (".." ou caminho absoluto) são ignorados
 pub fn extrai(zip: &str, dest: &str) -> Result<(), String> {
+    let _tarefa = Tarefa::nova(MODO_EXPANDE);
     let f = File::open(zip).map_err(|e| e.to_string())?;
     let mut a = ZipArchive::new(f).map_err(|e| e.to_string())?;
+    TOTAL.store((0..a.len()).map(|i| a.by_index_raw(i).map(|e| e.size()).unwrap_or(0)).sum(), Ordering::Relaxed);
     for i in 0..a.len() {
         let mut e = a.by_index(i).map_err(|e| e.to_string())?;
         let Some(rel) = e.enclosed_name() else { continue };
@@ -128,7 +205,7 @@ pub fn extrai(zip: &str, dest: &str) -> Result<(), String> {
             fs::create_dir_all(p).map_err(|e| e.to_string())?;
         }
         let mut out = File::create(&alvo).map_err(|e| e.to_string())?;
-        io::copy(&mut e, &mut out).map_err(|e| e.to_string())?;
+        copia(&mut e, &mut out).map_err(|e| e.to_string())?;
     }
     Ok(())
 }

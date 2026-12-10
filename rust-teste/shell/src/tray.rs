@@ -419,6 +419,11 @@ pub fn start(changed: Box<dyn Fn()>) {
         s().tray = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), w!(""), WS_POPUP, tb.left, tb.top, tb.right - tb.left, tb.bottom - tb.top, None, None, shell::inst(), None).unwrap_or_default();
         let _ = CreateWindowExW(WINDOW_EX_STYLE(0), w!("TrayNotifyWnd"), PCWSTR::null(), WS_CHILD, 0, 0, 1, 1, s().tray, None, shell::inst(), None);
     }
+    // o Shell roda elevado: sem isto o UIPI derruba o WM_COPYDATA (o Shell_NotifyIcon) dos apps comuns, de nível médio
+    // (OpenVPN GUI, ShareX, UniKey), e o ícone deles nunca chegava na barra; só os apps de administrador apareciam
+    unsafe {
+        let _ = ChangeWindowMessageFilterEx(s().tray, WM_COPYDATA, MSGFLT_ALLOW, None);
+    }
     crate::apps::ours().push(s().tray);
     copia_taskband();
     if outro_shell_com_bandeja() {

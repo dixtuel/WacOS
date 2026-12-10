@@ -92,6 +92,7 @@ pub const T_WARMUP: usize = 9;
 pub const T_TAHOE: usize = 10;
 pub const T_DRIVES: usize = 11;
 pub const T_FRENTE: usize = 12;
+pub const T_ZIP: usize = 13; // redesenha o progresso do Comprimir/Expandir
 pub const WM_APP_THUMB: u32 = WM_APP + 1;
 pub const WM_APP_CHANGE: u32 = WM_APP + 2;
 pub const WM_APP_SEARCH: u32 = WM_APP + 3;
@@ -554,6 +555,7 @@ unsafe fn render_gfx(dc: &ID2D1DeviceContext) {
     } else {
         b.SetColor(&pal.text2);
         text(&rt, &rodape::status_text(), &s().f.status.clone(), rf(sw, h - s().lay.status_h, w_, h), &bb);
+        rodape::draw_zip_progress(&rt, &pal, &b, sw, w_, h);
     }
     rodape::draw_path_bar(&rt, &pal, &b);
     if s().view == View::Icons && !s().pick.on {
@@ -667,6 +669,7 @@ unsafe fn render(rt: &ID2D1RenderTarget) {
     } else {
         b.SetColor(&pal.text2);
         text(rt, &rodape::status_text(), &s().f.status.clone(), rf(sw, h - s().lay.status_h, w_, h), &bb);
+        rodape::draw_zip_progress(rt, &pal, &b, sw, w_, h);
     }
     rodape::draw_path_bar(rt, &pal, &b);
     if s().view == View::Icons && !s().pick.on {
@@ -949,6 +952,10 @@ fn handle_key(mut vk: u16, lparam: isize) -> bool {
             return true;
         }
         return false;
+    }
+    if v == VK_ESCAPE && zipar::progresso().is_some() && !s().ql && !s().view_opts && !s().searching && s().rename_idx < 0 {
+        zipar::cancela(); // Esc cancela o Comprimir/Expandir em andamento (GitLab #29)
+        return true;
     }
     if v == VK_ESCAPE && s().ql {
         quicklook::ql_close();
@@ -2066,6 +2073,12 @@ unsafe fn on_wheel(h: HWND, w: WPARAM, l: LPARAM) {
 }
 unsafe fn on_timer(h: HWND, id: usize) {
     match id {
+        T_ZIP => {
+            if zipar::progresso().is_none() {
+                let _ = KillTimer(h, T_ZIP);
+            }
+            invalidate();
+        }
         T_DRIVES => {
             let _ = KillTimer(h, T_DRIVES);
             lateral::build_sidebar();

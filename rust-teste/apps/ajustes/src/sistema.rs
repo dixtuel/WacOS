@@ -975,7 +975,11 @@ fn set_wallpaper_monitor(p: &str, idx: usize) -> bool {
         ok
     }
 }
+pub fn theme_is_light() -> bool {
+    reg_dword(HKEY_CURRENT_USER, PERSONALIZE, "AppsUseLightTheme", 1) != 0
+}
 pub fn set_wallpaper(p: &str) -> bool {
+    crate::set_setting("fundo_dinamico", ""); // escolha comum desliga o par claro/escuro (o quadro dinâmico liga de novo depois)
     let alvo = WALL_ALVO.load(Ordering::Relaxed);
     if alvo > 0 && wall_monitors().len() > 1 {
         return set_wallpaper_monitor(p, alvo as usize - 1);

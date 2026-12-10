@@ -158,6 +158,7 @@ fn compress_items(paths: &[String]) {
     let zip = join(&folder, &free_name(&folder, &base, ".zip"));
     let paths = paths.to_vec();
     flash(&tr("Comprimindo…"));
+    crate::set_timer(crate::T_ZIP, 150);
     let h = s().hwnd.0 as isize;
     std::thread::spawn(move || unsafe {
         // code: bit 0 = deu certo; do bit 8 em diante, quantos itens ficaram de fora (em uso, sem permissão)
@@ -226,6 +227,10 @@ pub fn expand_one(z: &str) -> Option<String> {
         // GitLab #11: pelo zip do próprio Finder (o tar.exe caía com emoji no nome); o tar fica de reserva
         let code = match crate::zipar::extrai(z, &tmp) {
             Ok(()) => 0,
+            Err(_) if crate::zipar::cancelado() => {
+                let _ = std::fs::remove_dir_all(&tmp);
+                return None; // a pessoa cancelou: não tenta de novo pelo tar.exe
+            }
             Err(e) => {
                 eprintln!("finder: expandir pelo zip falhou ({e}); tenta o tar.exe");
                 let _ = std::fs::remove_dir_all(&tmp);
@@ -268,6 +273,7 @@ fn expand_items(paths: &[String]) {
         return;
     }
     flash(&tr("Expandindo…"));
+    crate::set_timer(crate::T_ZIP, 150);
     let h = s().hwnd.0 as isize;
     std::thread::spawn(move || unsafe {
         let mut ultimo = String::new();
@@ -289,6 +295,12 @@ fn expand_items(paths: &[String]) {
 pub fn on_zip_done(code: usize, z: String) {
     let ok = code & 1 != 0;
     let fora = code >> 8;
+    crate::kill_timer(crate::T_ZIP);
+    if !ok && crate::zipar::cancelado() {
+        flash(&tr("Cancelado"));
+        crate::invalidate();
+        return;
+    }
     if code & 2 == 0 && ok && fora > 0 {
         flash(&tr_pick("Comprimido; {} itens em uso ou sem permissão ficaram de fora", "Compressed; {} items in use or without permission were left out").replace("{}", &fora.to_string()));
     }

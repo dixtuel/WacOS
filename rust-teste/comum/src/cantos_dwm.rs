@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 /// muda quando o ajudante muda: o Shell/Ajustes pedem a instalação de novo (UAC) só quando não bate
-pub const VERSAO: &str = "1";
+pub const VERSAO: &str = "2";
 /// na raiz do Agendador (numa pasta própria o schtasks /Create falhou com "caminho não encontrado")
 pub const TAREFA: &str = "WacOS Cantos";
 
@@ -29,6 +29,10 @@ pub fn raio_do_tema(ajustes: &std::collections::BTreeMap<String, String>) -> f32
     } else {
         12.0
     }
+}
+/// janelas maximizadas também arredondadas, como no Mac (`cantos_maximizada`, ligado por padrão junto com os cantos)
+pub fn maximizada(ajustes: &std::collections::BTreeMap<String, String>) -> bool {
+    ajustes.get("cantos_dwm").map(|s| s.as_str()) == Some("1") && ajustes.get("cantos_maximizada").map(|s| s.as_str()) != Some("0")
 }
 /// pede a instalação (UAC) quando ligado e o ajudante instalado não é o desta versão. Devolve false se o usuário
 /// recusou o UAC ou o ajudante não está ao lado deste programa

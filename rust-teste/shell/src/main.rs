@@ -33,6 +33,7 @@ mod dialogs;
 mod dica;
 mod dock;
 mod encaixe;
+mod fixas; // a barra de menus, o Dock e a mesa voltam na hora se alguém minimizar tudo
 mod espacos;
 mod espectro; // o espectro da música para o visualizador da Ilha
 mod executar; // a Executar (Win+R) do Windows no visual do Mac (executar_mac=1)

@@ -616,6 +616,9 @@ struct Status {
     gpu: i32,
     ram: i32,
     disk: i32,
+    /// rede: bytes por segundo de entrada (↓) e saída (↑) (-1 = não lido; barra_rede)
+    net_down: f64,
+    net_up: f64,
 }
 /// o Wi-Fi está conectado? (o nome da rede só sai com a permissão de localização; issue #40)
 fn wifi_name() -> Option<String> {
@@ -650,14 +653,29 @@ fn wifi_name() -> Option<String> {
         ok
     }
 }
-/// o que a barra mostra do uso do sistema (bits: 1 CPU, 2 GPU, 4 memória, 8 disco)
+/// velocidade de rede para a barra: "512K", "1.2M", "3.4G" ("–" = ainda não lida)
+fn taxa(bytes_s: f64) -> String {
+    if bytes_s < 0.0 {
+        "–".to_string()
+    } else if bytes_s < 1024.0 * 1024.0 {
+        format!("{:.0}K", bytes_s / 1024.0)
+    } else if bytes_s < 1024.0 * 1024.0 * 1024.0 {
+        format!("{:.1}M", bytes_s / (1024.0 * 1024.0))
+    } else {
+        format!("{:.1}G", bytes_s / (1024.0 * 1024.0 * 1024.0))
+    }
+}
+/// o que a barra mostra do uso do sistema (bits: 1 CPU, 2 GPU, 4 memória, 8 disco, 16 rede)
 static USO_QUER: AtomicI32 = AtomicI32::new(0);
+#[derive(Default)]
 struct Uso {
     ocioso0: u64,
     total0: u64,
     pdh: Option<(isize, isize)>,
     pdh_tentou: bool,
     disco_at: u32,
+    /// rede: contadores da última leitura e a hora (ms) dela
+    rede_last: Option<(u64, u64, u32)>,
 }
 fn ler_uso(st: &mut Status, u: &mut Uso) {
     let q = USO_QUER.load(Ordering::Relaxed);
@@ -737,6 +755,38 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
         } else {
             st.disk = -1;
             u.disco_at = 0;
+        }
+        // rede: bytes por segundo das placas físicas ligadas (como o Monitor de Atividade; barra_rede)
+        if q & 16 != 0 {
+            let (mut entrada, mut saida) = (0u64, 0u64);
+            let mut t: *mut MIB_IF_TABLE2 = std::ptr::null_mut();
+            if GetIfTable2(&mut t).is_ok() && !t.is_null() {
+                let tb = &*t;
+                for r in std::slice::from_raw_parts(tb.Table.as_ptr(), tb.NumEntries as usize) {
+                    let ligada = r.InterfaceAndOperStatusFlags._bitfield & 1 != 0;
+                    if r.Type == IF_TYPE_SOFTWARE_LOOPBACK || r.OperStatus != comum::windows::Win32::NetworkManagement::Ndis::IfOperStatusUp || !ligada {
+                        continue;
+                    }
+                    entrada += r.InOctets;
+                    saida += r.OutOctets;
+                }
+                FreeMibTable(t as *const c_void);
+            }
+            let agora = GetTickCount();
+            st.net_down = -1.0;
+            st.net_up = -1.0;
+            if let Some((e0, s0, t0)) = u.rede_last {
+                let segs = agora.wrapping_sub(t0) as f64 / 1000.0;
+                if segs > 0.0 && entrada >= e0 && saida >= s0 {
+                    st.net_down = (entrada - e0) as f64 / segs;
+                    st.net_up = (saida - s0) as f64 / segs;
+                }
+            }
+            u.rede_last = Some((entrada, saida, agora));
+        } else {
+            st.net_down = -1.0;
+            st.net_up = -1.0;
+            u.rede_last = None;
         }
     }
 }
@@ -877,8 +927,8 @@ static PEDIDO: AtomicIsize = AtomicIsize::new(0);
 fn pede_status() {
     if shell::foto() {
         // a foto lê na hora (sem a thread)
-        let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso { ocioso0: 0, total0: 0, pdh: None, pdh_tentou: false, disco_at: 0 } };
-        let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, ..Default::default() };
+        let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso::default() };
+        let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, net_down: -1.0, net_up: -1.0, ..Default::default() };
         ler_status(&mut st, &mut l);
         *ST_LIDO.lock().unwrap() = Some(st);
         return;
@@ -890,8 +940,8 @@ fn pede_status() {
         let bar = s().bar.0 as isize;
         std::thread::spawn(move || {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso { ocioso0: 0, total0: 0, pdh: None, pdh_tentou: false, disco_at: 0 } };
-            let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, ..Default::default() };
+            let mut l = Leitor { wifi_at: 0, audio_at: 0, bt_at: 0, vol: None, uso: Uso::default() };
+            let mut st = Status { cpu: -1, gpu: -1, ram: -1, disk: -1, net_down: -1.0, net_up: -1.0, ..Default::default() };
             let ev = HANDLE(PEDIDO.load(Ordering::Relaxed) as *mut c_void);
             while WaitForSingleObject(ev, INFINITE) == WAIT_OBJECT_0 {
                 ler_status(&mut st, &mut l);
@@ -909,7 +959,7 @@ fn pede_status() {
     });
     // issue #44: o que ler do uso do sistema (os ajustes só são lidos aqui, na thread da interface)
     let b = |k: &str, v: i32| if shell::setting(k, "0") == "1" { v } else { 0 };
-    USO_QUER.store(b("barra_cpu", 1) | b("barra_gpu", 2) | b("barra_memoria", 4) | b("barra_disco", 8), Ordering::Relaxed);
+    USO_QUER.store(b("barra_cpu", 1) | b("barra_gpu", 2) | b("barra_memoria", 4) | b("barra_disco", 8) | b("barra_rede", 16), Ordering::Relaxed);
     unsafe {
         let _ = SetEvent(HANDLE(PEDIDO.load(Ordering::Relaxed) as *mut c_void));
     }
@@ -1908,17 +1958,32 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     // issue #44: uso do sistema, como os apps de monitor do Mac (o nome pequeno em cima e a porcentagem embaixo)
     {
         let usos = [("barra_cpu", "CPU", st.cpu), ("barra_gpu", "GPU", st.gpu), ("barra_memoria", "MEM", st.ram), ("barra_disco", "SSD", st.disk)];
-        let n = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").count();
-        if n > 0 {
-            let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-            let (cw, gap) = (30.0f32, 4.0f32);
-            let bx = slot(n as f32 * cw + (n - 1) as f32 * gap, Kind::Stats, 0, &mut r);
+        let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        // rede: as duas linhas (↓ e ↑) em 9 pt, para caber na altura da barra; a largura vem do maior texto possível
+        let tf_rede = ui::format(9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let mut ligados: Vec<(f32, Option<(&str, i32)>)> = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").map(|u| (30.0f32, Some((u.1, u.2)))).collect();
+        // rede: uma célula com a entrada (↓) em cima e a saída (↑) embaixo
+        if shell::setting("barra_rede", "0") == "1" {
+            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None));
+        }
+        if !ligados.is_empty() {
+            let gap = 4.0f32;
+            let total: f32 = ligados.iter().map(|l| l.0).sum::<f32>() + gap * (ligados.len() - 1) as f32;
+            let bx = slot(total, Kind::Stats, 0, &mut r);
             let (mut ux, cy) = (bx.left, hh / 2.0);
-            for u in usos.iter().filter(|u| shell::setting(u.0, "0") == "1") {
-                let val = if u.2 < 0 { "–".to_string() } else { format!("{}%", u.2) };
-                txt(rt, &tr(u.1), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
-                txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
+            for (cw, uso) in &ligados {
+                match uso {
+                    Some((nome, pct)) => {
+                        let val = if *pct < 0 { "–".to_string() } else { format!("{}%", pct) };
+                        txt(rt, &tr(nome), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
+                        txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
+                    }
+                    None => {
+                        txt(rt, &format!("↓ {}", taxa(st.net_down)), &tf_rede, rf(ux - 4.0, cy - 12.0, ux + cw + 4.0, cy), &br);
+                        txt(rt, &format!("↑ {}", taxa(st.net_up)), &tf_rede, rf(ux - 4.0, cy, ux + cw + 4.0, cy + 12.0), &br);
+                    }
+                }
                 ux += cw + gap;
             }
         }
@@ -3087,8 +3152,26 @@ fn lp_dip(h: HWND, l: LPARAM) -> Ponto {
     let sc = ui::scale(h);
     pt(get_x_lparam(l) as f32 / sc, get_y_lparam(l) as f32 / sc)
 }
+/// imersivo com a barra revelada por cima da maximizada (issue #254): o que não é item da barra deixa o clique
+/// chegar na barra de título do app embaixo, em vez de o vazio da barra engolir o clique
+fn clique_passa(h: HWND, l: LPARAM) -> bool {
+    if !imersivo() || !s().revelada || s().open >= 0 || ctxmenu::is_open() {
+        return false;
+    }
+    if s().max_mon != unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) } {
+        return false;
+    }
+    let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+    unsafe {
+        let _ = ScreenToClient(h, &mut sp);
+    }
+    let sc = ui::scale(h);
+    let p = pt(sp.x as f32 / sc, sp.y as f32 / sc);
+    !s().state.get(&(h.0 as isize)).is_some_and(|b| b.hits.iter().any(|t| p.x >= t.r.left && p.x < t.r.right && p.y >= t.r.top && p.y < t.r.bottom))
+}
 unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     match m {
+        WM_NCHITTEST if clique_passa(h, l) => return LRESULT(HTTRANSPARENT as isize),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             BeginPaint(h, &mut ps);
@@ -3358,6 +3441,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             if l.0 != 0 && PCWSTR(l.0 as *const u16).to_string().unwrap_or_default().eq_ignore_ascii_case("ImmersiveColorSet") {
                 apply_theme();
                 crate::dock::apply_theme();
+                crate::principal::dynamic_wallpaper(); // papel de parede dinâmico segue o tema na hora
             }
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
@@ -3506,6 +3590,7 @@ pub fn set_maximizada(fg: HWND) {
             return;
         }
         s().max_mon = mon;
+        crate::apply_work_area(); // a reserva do topo muda com a barra aparecendo/sumindo neste monitor
         if !s().fs_on {
             revela_agora(mon.0.is_null());
         }
@@ -3720,7 +3805,12 @@ fn all_monitors() -> bool {
 pub fn reserved_on(mon: HMONITOR) -> i32 {
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     let prim = unsafe { GetMonitorInfoW(mon, &mut mi).as_bool() } && mi.dwFlags & MONITORINFOF_PRIMARY != 0;
-    if desligada() || embaixo() || ocultar() || imersivo() {
+    if desligada() || embaixo() || ocultar() {
+        return 0;
+    }
+    // modo imersivo (issue #254): a barra só está escondida no monitor da janela maximizada na frente. Sem ela
+    // (mesa, outros monitores) a barra aparece e o topo continua reservado, senão widgets e ícones sobem por baixo dela
+    if imersivo() && !s().max_mon.0.is_null() && s().max_mon == mon {
         return 0;
     }
     if prim {

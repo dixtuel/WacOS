@@ -41,6 +41,13 @@ const FAN_MAX: usize = 10;
 const FAN_LEFT: f32 = 390.0;
 /// a pasta muda com o leque aberto (download terminando, arquivo apagado): relê a cada segundo
 const TIMER_PASTA: usize = 7;
+/// enquanto aberta: um clique fora ou outra janela na frente fecha a pilha, como no Mac. O WM_ACTIVATE sozinho não
+/// basta: quando o Windows recusa o foco à pilha, ela nunca fica ativa e por isso nunca recebe o "perdeu o foco"
+const TIMER_FORA: usize = 8;
+/// a janela da frente logo depois de abrir (a pilha, ou o app que o Windows deixou na frente)
+static FRENTE_AO_ABRIR: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// botão do mouse apertado na última olhada (para contar só o clique novo)
+static BOTAO_ANTES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// arquivos de download ainda em andamento: some quando terminam e o nome definitivo aparece
 const PARCIAIS: [&str; 7] = [".crdownload", ".part", ".partial", ".download", ".opdownload", ".tmp", ".!ut"];
 const FAN_ITEM: f32 = 56.0;
@@ -247,6 +254,7 @@ fn hide_now() {
     ui::frame_clock(st.wnd, WM_PL_FRAME, false);
     unsafe {
         let _ = KillTimer(st.wnd, TIMER_PASTA);
+        let _ = KillTimer(st.wnd, TIMER_FORA);
         let _ = ShowWindow(st.wnd, SW_HIDE);
         let _ = ShowWindow(st.back, SW_HIDE);
     }
@@ -630,6 +638,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_TIMER if w_.0 == TIMER_PASTA => {
             rele_pasta();
+            LRESULT(0)
+        }
+        WM_TIMER if w_.0 == TIMER_FORA => {
+            if fora_fecha() {
+                hide(false);
+            }
             LRESULT(0)
         }
         WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR => match ctxmenu::forward_owner_msg(m, w_, l) {
@@ -1120,11 +1134,49 @@ fn show_stack(anchor: POINT, apps_: bool) {
         let _ = ShowWindow(st.wnd, SW_SHOW);
     }
     pega_foco();
+    unsafe {
+        FRENTE_AO_ABRIR.store(GetForegroundWindow().0 as isize, Ordering::Relaxed);
+        BOTAO_ANTES.store(GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0, Ordering::Relaxed);
+        let _ = SetTimer(st.wnd, TIMER_FORA, 50, None);
+    }
     ui::frame_clock(st.wnd, WM_PL_FRAME, true);
     if !st.apps {
         unsafe {
             let _ = SetTimer(st.wnd, TIMER_PASTA, 1000, None);
         }
+    }
+}
+/// a pilha deve fechar? Um clique novo fora dela e fora do Dock (o clique no ícone do Dock já abre e fecha), ou outra
+/// janela que não é nossa veio para a frente depois de abrir. Os primeiros 300 ms não contam (o próprio clique de abrir)
+fn fora_fecha() -> bool {
+    let st = s();
+    if !st.open || st.closing || anim::now() - st.open_at < 300.0 {
+        return false;
+    }
+    unsafe {
+        let botao = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
+        let novo = botao && !BOTAO_ANTES.swap(botao, Ordering::Relaxed);
+        if !botao {
+            BOTAO_ANTES.store(false, Ordering::Relaxed);
+        }
+        let nossa = |w: HWND| {
+            if w.0.is_null() {
+                return true;
+            }
+            let r = GetAncestor(w, GA_ROOT);
+            let r = if r.0.is_null() { w } else { r };
+            let c = shell::class_name(r);
+            r == st.wnd || r == st.back || c == "ShellDock" || c == "ShellDockFundo" || c == "#32768"
+        };
+        if novo {
+            let mut p = POINT::default();
+            let _ = GetCursorPos(&mut p);
+            if !nossa(WindowFromPoint(p)) {
+                return true;
+            }
+        }
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && fg.0 as isize != FRENTE_AO_ABRIR.load(Ordering::Relaxed) && !nossa(fg)
     }
 }
 fn pega_foco() {

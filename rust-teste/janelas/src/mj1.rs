@@ -572,6 +572,11 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     if st & WS_CHILD.0 != 0 {
         return 0;
     }
+    // o Ableton Live pinta a própria barra no topo (menus, transporte, nome do set): a faixa a cobria e ficava com
+    // os cliques dela, nas janelas, nos diálogos e nos plug-ins (Ether, 10/12/2026). Fica tudo do Windows
+    if exe_name().starts_with("ableton live") {
+        return 0;
+    }
     // diálogo de progresso (WinRAR, 7-Zip, instaladores: issue #491, a extração congelava): fica o do Windows
     if class_name(h) == "#32770" && unsafe { FindWindowExW(h, None, w!("msctls_progress32"), None) }.is_ok_and(|c| !c.0.is_null()) {
         return 0;

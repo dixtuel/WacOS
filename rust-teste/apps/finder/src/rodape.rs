@@ -102,7 +102,22 @@ pub unsafe fn draw_slider(rt: &ID2D1RenderTarget, _pal: &Palette, b: &ID2D1Solid
     b.SetColor(&if dark { col(0.85, 0.85, 0.86, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
     rt.FillEllipse(&ell(pt(kx, cy), 6.2, 6.2), b);
 }
+/// barra fina de progresso à direita do rodapé enquanto o Finder comprime/expande (GitLab #29)
+pub unsafe fn draw_zip_progress(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush, _sw: f32, w_: f32, h: f32) {
+    let Some((_, f)) = crate::zipar::progresso() else { return };
+    let (bw, bh) = (150.0f32, 5.0f32);
+    let cy = h - s().lay.status_h / 2.0;
+    let r = rf(w_ - 16.0 - bw, cy - bh / 2.0, w_ - 16.0, cy + bh / 2.0);
+    fill_rr(rt, b, r, bh / 2.0, if s().dark { col(1.0, 1.0, 1.0, 0.16) } else { col(0.0, 0.0, 0.0, 0.10) });
+    if f > 0.0 {
+        fill_rr(rt, b, rf(r.left, r.top, r.left + (bw * f).max(bh), r.bottom), bh / 2.0, pal.accent);
+    }
+}
 pub fn status_text() -> String {
+    if let Some((m, f)) = crate::zipar::progresso() {
+        let nome = if m == crate::zipar::MODO_COMPRIME { tr("Comprimindo…") } else { tr("Expandindo…") };
+        return format!("{nome} {}%  ({})", (f * 100.0) as u32, tr("Esc cancela"));
+    }
     if !s().flash.is_empty() && unsafe { GetTickCount() }.wrapping_sub(s().flash_at) < 4000 && !crate::modo_foto() {
         return s().flash.clone();
     }
