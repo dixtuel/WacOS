@@ -1146,3 +1146,8 @@
 { L"Limpar Cache", L"清除缓存" },
 { L"Cantos do Mac em todos os apps", L"所有应用使用 Mac 圆角" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Windows 以主题的半径为所有窗口圆角，包括 Chrome 和 Electron 应用，边框和阴影也随之调整。只需一次管理员权限。" },
+// Antigravity ACP execution modes
+{ L"Revisão", L"审查" },
+{ L"Modo do Antigravity", L"Antigravity 模式" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"审查模式会在更改前请求确认；自动模式会批准工作区编辑和安全命令。ACP 提供的其他模式也会显示。" },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"刷新模型列表以加载 Antigravity 模式。" },

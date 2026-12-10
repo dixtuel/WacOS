@@ -1068,3 +1068,8 @@
 { L"Limpar Cache", L"Xóa bộ nhớ đệm" },
 { L"Cantos do Mac em todos os apps", L"Góc bo kiểu Mac cho mọi ứng dụng" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Windows bo góc mọi cửa sổ theo bán kính của chủ đề, kể cả Chrome và ứng dụng Electron, với viền và bóng đổ đi kèm. Chỉ hỏi quyền quản trị viên một lần." },
+// Antigravity ACP execution modes
+{ L"Revisão", L"Xem xét" },
+{ L"Modo do Antigravity", L"Chế độ Antigravity" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"Chế độ Xem xét yêu cầu xác nhận trước khi thay đổi; chế độ Tự động chấp thuận chỉnh sửa trong không gian làm việc và các lệnh an toàn. Các chế độ khác sẽ hiện nếu ACP cung cấp." },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"Làm mới danh sách mô hình để tải các chế độ Antigravity." },

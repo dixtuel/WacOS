@@ -1137,3 +1137,8 @@
 { L"Limpar Cache", L"Önbelleği Temizle" },
 { L"Cantos do Mac em todos os apps", L"Tüm uygulamalarda Mac köşeleri" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Windows, Chrome ve Electron uygulamaları dahil tüm pencerelerin köşelerini temanın yarıçapıyla yuvarlar; kenarlık ve gölge de uyum sağlar. Bir kez yönetici izni ister." },
+// Antigravity ACP execution modes
+{ L"Revisão", L"İnceleme" },
+{ L"Modo do Antigravity", L"Antigravity modu" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"İnceleme değişikliklerden önce onay ister; Otomatik çalışma alanındaki düzenlemeleri ve güvenli komutları onaylar. ACP sunuyorsa diğer modlar da görünür." },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"Antigravity modlarını yüklemek için model listesini yenile." },

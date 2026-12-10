@@ -983,3 +983,8 @@
 { L"Limpar Cache", L"캐시 지우기" },
 { L"Cantos do Mac em todos os apps", L"모든 앱에 Mac 모서리" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Chrome과 Electron 앱을 포함한 모든 윈도우의 모서리를 Windows가 테마의 반경으로 둥글게 만듭니다. 테두리와 그림자도 함께 맞춰집니다. 관리자 권한을 한 번 요청합니다." },
+// Antigravity ACP execution modes
+{ L"Revisão", L"검토" },
+{ L"Modo do Antigravity", L"Antigravity 모드" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"검토 모드는 변경 전에 확인을 요청하고, 자동 모드는 작업 공간 편집과 안전한 명령을 승인합니다. ACP가 제공하는 다른 모드도 표시됩니다." },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"모델 목록을 새로 고쳐 Antigravity 모드를 불러오세요." },

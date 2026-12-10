@@ -458,7 +458,7 @@ fn siri_busca_antigravity() {
     let request = serde_json::json!({
         "kind":"refresh", "agy":agy, "cwd":workspace, "prompt":null,
         "model":setting("siri_agy_modelo", ""), "thinking":setting("siri_agy_thinking", ""),
-        "mode":setting("siri_agy_mode", "default"), "session_id":null,
+        "mode":setting("siri_agy_mode", "default"), "auto_mode":false, "session_id":null,
         "agent_mode":false, "refresh":true, "mcp_exe":"", "approval_file":"", "ready_file":"",
         "permission_title":"", "permission_label":"", "permission_question":""
     });
@@ -878,6 +878,80 @@ pub fn inteligencia() -> Page {
             "",
             &tr("Vão junto com cada pergunta, em qualquer serviço (inclusive os modelos no PC)."),
         ));
+    }
+    if provs[prov].fmt == siri::Formato::Acp && provs[prov].nome == "Google Antigravity (local)" {
+        let modes = setting("siri_agy_modes", "")
+            .split('|')
+            .filter(|id| !id.is_empty())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let names = setting("siri_agy_mode_names", "");
+        let names = names.split('|').collect::<Vec<_>>();
+        let choices = modes
+            .iter()
+            .enumerate()
+            .filter_map(|(i, id)| {
+                let name = names.get(i).copied().unwrap_or_default();
+                let is_plan = |value: &str| {
+                    value.split(|c: char| !c.is_ascii_alphanumeric())
+                        .any(|part| part.eq_ignore_ascii_case("plan"))
+                };
+                if is_plan(id) || is_plan(name) {
+                    return None;
+                }
+                let label = match id.to_ascii_lowercase().as_str() {
+                    "default" | "review" => tr("Revisão"),
+                    "auto" => tr("Automático"),
+                    "accept-edits" => tr("Aceitar edições"),
+                    _ => if name.is_empty() { id.clone() } else { name.to_owned() },
+                };
+                Some((id.clone(), label))
+            })
+            .collect::<Vec<_>>();
+        if !choices.is_empty() {
+            if setting("siri_agy_mode", "").is_empty() {
+                set_setting(
+                    "siri_agy_mode",
+                    choices
+                        .iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case("default") || id.eq_ignore_ascii_case("review"))
+                        .or_else(|| choices.iter().find(|(id, _)| !id.eq_ignore_ascii_case("auto")))
+                        .or_else(|| choices.first())
+                        .map(|(id, _)| id.as_str())
+                        .unwrap_or("default"),
+                );
+            }
+            let current = setting("siri_agy_mode", "default");
+            let selected = choices
+                .iter()
+                .position(|(id, _)| id.eq_ignore_ascii_case(&current))
+                .or_else(|| choices.iter().position(|(id, _)| id.eq_ignore_ascii_case("default") || id.eq_ignore_ascii_case("review")))
+                .or_else(|| choices.iter().position(|(id, _)| !id.eq_ignore_ascii_case("auto")))
+                .unwrap_or(0) as i32;
+            let mode_ids = choices.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+            let labels = choices.into_iter().map(|(_, label)| label).collect::<Vec<_>>();
+            p.groups.push(g(
+                vec![popup_v(
+                    "Modo do Antigravity",
+                    labels,
+                    move || selected,
+                    move |i| {
+                        if let Some(id) = mode_ids.get(i as usize) {
+                            set_setting("siri_agy_mode", id);
+                        }
+                        rebuild();
+                    },
+                )],
+                "Antigravity",
+                &tr("Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece."),
+            ));
+        } else {
+            p.groups.push(g(
+                vec![note(&tr("Atualize a lista de modelos para carregar os modos do Antigravity."))],
+                "Antigravity",
+                "",
+            ));
+        }
     }
     p.groups.push(plain(hero(
         0xE720,

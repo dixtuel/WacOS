@@ -983,3 +983,8 @@
 { L"Limpar Cache", L"Vaciar caché" },
 { L"Cantos do Mac em todos os apps", L"Esquinas del Mac en todas las apps" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Windows redondea las esquinas de todas las ventanas con el radio del tema, incluso en Chrome y en las apps Electron, con el borde y la sombra acompañando. Pide permiso de administrador una vez." },
+// Antigravity ACP execution modes
+{ L"Revisão", L"Revisión" },
+{ L"Modo do Antigravity", L"Modo de Antigravity" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"Revisión pide confirmación antes de los cambios; Automático aprueba las ediciones del espacio de trabajo y los comandos seguros. Se muestran otros modos si ACP los ofrece." },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"Actualiza la lista de modelos para cargar los modos de Antigravity." },

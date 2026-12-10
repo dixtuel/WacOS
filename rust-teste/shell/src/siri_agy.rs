@@ -141,11 +141,26 @@ pub fn antigravity_thinking() -> Vec<(String, String)> {
 pub fn antigravity_modes() -> Vec<(String, String)> {
     let cached = AGY_MODES.lock().unwrap().clone();
     let modes = if cached.is_empty() { load_saved("siri_agy_modes", "siri_agy_mode_names") } else { cached };
-    if shell::setting("ilha_ia_agente", "0") == "1" {
-        modes.into_iter().filter(|(id, _)| !id.eq_ignore_ascii_case("auto")).collect()
-    } else {
-        modes
-    }
+    modes
+        .into_iter()
+        .filter(|(id, name)| !is_plan(id, name))
+        .map(|(id, name)| {
+            let label = match id.to_ascii_lowercase().as_str() {
+                "default" | "review" => tr("Revisão"),
+                "auto" => tr("Automático"),
+                "accept-edits" => tr("Aceitar edições"),
+                _ => name,
+            };
+            (id, label)
+        })
+        .collect()
+}
+
+fn is_plan(id: &str, name: &str) -> bool {
+    [id, name].into_iter().any(|s| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token.eq_ignore_ascii_case("plan"))
+    })
 }
 
 fn load_saved(ids_key: &str, names_key: &str) -> Vec<(String, String)> {
@@ -199,8 +214,11 @@ fn request_json(agy: PathBuf, cwd: PathBuf, prompt: Option<String>, agent_mode: 
     json!({
         "kind": if refresh { "refresh" } else { "request" }, "agy": agy, "cwd": cwd,
         "prompt": prompt, "model": shell::setting("siri_agy_modelo", ""),
-        "thinking": shell::setting("siri_agy_thinking", ""), "mode": shell::setting("siri_agy_mode", "default"),
-        "session_id": session, "agent_mode": agent_mode, "refresh": refresh,
+        "thinking": shell::setting("siri_agy_thinking", ""),
+        "mode": if agent_mode { shell::setting("siri_agy_mode", "default") } else { "default".to_owned() },
+        "session_id": session, "agent_mode": agent_mode,
+        "auto_mode": !refresh && agent_mode && shell::setting("siri_agy_mode", "default").eq_ignore_ascii_case("auto"),
+        "refresh": refresh,
         "mcp_exe": mcp_exe, "approval_file": approval_file,
         "ready_file": ready_file,
         "permission_title": tr("Permissão do Antigravity"),
@@ -270,7 +288,8 @@ fn host_events(request: Value, num: i32, timeout_minutes: u64) -> std::result::R
                                 "mode" => "siri_agy_mode",
                                 _ => "",
                             };
-                            if !key.is_empty() {
+                            let persist = event.get("persist").and_then(Value::as_bool).unwrap_or(true);
+                            if !key.is_empty() && (k != "mode" || persist) {
                                 shell::set_setting(key, v);
                             }
                         }

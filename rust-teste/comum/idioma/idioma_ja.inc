@@ -983,3 +983,8 @@
 { L"Limpar Cache", L"キャッシュを消去" },
 { L"Cantos do Mac em todos os apps", L"すべてのアプリで Mac の角" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Chrome や Electron アプリを含むすべてのウインドウの角を、テーマの半径で Windows が丸めます。枠線と影も合わせて変わります。管理者の許可を一度だけ求めます。" },
+// Antigravity ACP execution modes
+{ L"Revisão", L"レビュー" },
+{ L"Modo do Antigravity", L"Antigravity モード" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"レビューでは変更前に確認を求めます。自動ではワークスペースの編集と安全なコマンドを承認します。ACP が提供する他のモードも表示されます。" },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"モデル一覧を更新して Antigravity のモードを読み込みます。" },

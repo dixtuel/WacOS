@@ -28,6 +28,7 @@ struct Request {
     model: Option<String>,
     thinking: Option<String>,
     mode: Option<String>,
+    auto_mode: bool,
     session_id: Option<String>,
     agent_mode: bool,
     refresh: bool,
@@ -88,27 +89,33 @@ fn orchestrator(id: &str, name: &str) -> bool {
     })
 }
 
-fn modes_for(modes: Option<&SessionModeState>, agent_mode: bool) -> Vec<(String, String)> {
+fn modes_for(modes: Option<&SessionModeState>) -> Vec<(String, String)> {
     modes
         .into_iter()
         .flat_map(|m| m.available_modes.iter())
-        .filter(|m| !agent_mode || !m.id.0.eq_ignore_ascii_case("auto"))
+        .filter(|m| !mode_is_plan(&m.id.0, &m.name))
         .map(|m| (m.id.0.to_string(), m.name.clone()))
         .collect()
+}
+
+fn mode_is_plan(id: &str, name: &str) -> bool {
+    [id, name].into_iter().any(|s| {
+        s.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token.eq_ignore_ascii_case("plan"))
+    })
 }
 
 fn send_options(
     out: &Out,
     options: &[SessionConfigOption],
     modes: Option<&SessionModeState>,
-    agent_mode: bool,
 ) {
     let models: Vec<_> = values_for(options, SessionConfigOptionCategory::Model)
         .into_iter()
         .filter(|(id, name)| !orchestrator(id, name))
         .collect();
     let thinking = values_for(options, SessionConfigOptionCategory::ThoughtLevel);
-    let modes = modes_for(modes, agent_mode);
+    let modes = modes_for(modes);
     emit(
         out,
         json!({"kind":"options","models":models,"thinking":thinking,"modes":modes}),
@@ -211,7 +218,7 @@ async fn set_options(
                     .block_task()
                     .await?;
                 current_options = response.config_options;
-                send_options(out, &current_options, modes, request.agent_mode);
+                send_options(out, &current_options, modes);
             }
             let key = if category == SessionConfigOptionCategory::Model {
                 "model"
@@ -228,30 +235,51 @@ async fn set_options(
         }
     }
     if let Some(modes) = modes {
-        let wanted = request
-            .mode
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default");
-        let mode = modes
-            .available_modes
-            .iter()
-            .find(|m| {
-                m.id.0.eq_ignore_ascii_case(wanted)
-                    && (!request.agent_mode || !m.id.0.eq_ignore_ascii_case("auto"))
-            })
-            .or_else(|| {
-                modes.available_modes.iter().find(|m| {
-                    m.id.0.eq_ignore_ascii_case("default")
-                        && (!request.agent_mode || !m.id.0.eq_ignore_ascii_case("auto"))
+        let mode = if request.auto_mode {
+            modes
+                .available_modes
+                .iter()
+                .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case("auto"))
+        } else {
+            let wanted = request
+                .mode
+                .as_deref()
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+                .unwrap_or("default");
+            modes
+                .available_modes
+                .iter()
+                .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case(wanted))
+                .or_else(|| {
+                    modes
+                        .available_modes
+                        .iter()
+                        .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case("default"))
                 })
-            })
-            .or_else(|| {
-                modes
-                    .available_modes
-                    .iter()
-                    .find(|m| !request.agent_mode || !m.id.0.eq_ignore_ascii_case("auto"))
-            });
+                .or_else(|| {
+                    if wanted.eq_ignore_ascii_case("default") {
+                        modes.available_modes.iter().find(|m| {
+                            !mode_is_plan(&m.id.0, &m.name)
+                                && [m.id.0.as_ref(), m.name.as_str()].iter().any(|s| {
+                                    s.split(|c: char| !c.is_ascii_alphanumeric())
+                                        .any(|token| token.eq_ignore_ascii_case("review"))
+                                })
+                        })
+                    } else {
+                        None
+                    }
+                })
+                .or_else(|| {
+                    modes
+                        .available_modes
+                        .iter()
+                        .find(|m| !mode_is_plan(&m.id.0, &m.name) && !m.id.0.eq_ignore_ascii_case("auto"))
+                })
+        };
+        if request.auto_mode && mode.is_none() {
+            return Err(agent_client_protocol::Error::internal_error()
+                .data("Antigravity Auto mode is not available for this account or ACP session."));
+        }
         if let Some(mode) = mode {
             if mode.id != modes.current_mode_id {
                 connection
@@ -261,9 +289,12 @@ async fn set_options(
             }
             emit(
                 out,
-                json!({"kind":"selected","key":"mode","value":mode.id.0}),
+                json!({"kind":"selected","key":"mode","value":mode.id.0,"persist":request.agent_mode}),
             );
         }
+    } else if request.auto_mode {
+        return Err(agent_client_protocol::Error::internal_error()
+            .data("Antigravity Auto mode is not available for this account or ACP session."));
     }
     Ok(current_options)
 }
@@ -388,7 +419,7 @@ fn run(
                     (setup.session, setup.response.config_options, setup.response.modes)
                 };
                 let options = config_options.unwrap_or_default();
-                send_options(&output, &options, modes.as_ref(), request_arc.agent_mode);
+                send_options(&output, &options, modes.as_ref());
                 let options = set_options(&session, &options, modes.as_ref(), &request_arc, &output).await?;
                 if request_arc.agent_mode && !request_arc.refresh {
                     if let Err(e) = wait_mcp_ready(&request_arc.ready_file) {
@@ -444,7 +475,7 @@ mod tests {
         serde_json::from_value(json!({
             "agy":"agy.exe", "cwd":"C:/workspace", "prompt":null,
             "model":null, "thinking":null, "mode":null, "session_id":null,
-            "agent_mode":agent_mode, "refresh":refresh, "mcp_exe":"WacOSDesktopMcp.exe",
+            "agent_mode":agent_mode, "auto_mode":false, "refresh":refresh, "mcp_exe":"WacOSDesktopMcp.exe",
             "approval_file":"approval.json", "ready_file":"ready",
             "permission_title":"Allow tool?", "permission_label":"Allow",
             "permission_question":"Allow this action?"

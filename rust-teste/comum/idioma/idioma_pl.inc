@@ -983,3 +983,8 @@
 { L"Limpar Cache", L"Wyczyść pamięć podręczną" },
 { L"Cantos do Mac em todos os apps", L"Narożniki Maca we wszystkich aplikacjach" },
 { L"O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.", L"Windows zaokrągla narożniki wszystkich okien promieniem motywu, także w Chrome i aplikacjach Electron, razem z ramką i cieniem. Raz prosi o uprawnienia administratora." },
+// Antigravity ACP execution modes
+{ L"Revisão", L"Przegląd" },
+{ L"Modo do Antigravity", L"Tryb Antigravity" },
+{ L"Review pede confirmação antes das alterações; Auto aprova edições e comandos seguros. Outros modos aparecem quando o ACP os oferece.", L"Przegląd pyta przed zmianami, a tryb automatyczny zatwierdza edycje w obszarze roboczym i bezpieczne polecenia. Inne tryby pojawią się, jeśli udostępnia je ACP." },
+{ L"Atualize a lista de modelos para carregar os modos do Antigravity.", L"Odśwież listę modeli, aby wczytać tryby Antigravity." },

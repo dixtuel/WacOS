@@ -143,25 +143,12 @@ fn modo_antigravity_atual() -> String {
     if choices.iter().any(|x| x.0 == configured) {
         return configured;
     }
-    if shell::setting("ilha_ia_agente", "0") == "1"
-        && !choices.iter().any(|x| x.0.eq_ignore_ascii_case("auto"))
-    {
-        if let Some((id, _)) = choices
-            .iter()
-            .find(|x| x.0.eq_ignore_ascii_case("accept-edits"))
-        {
-            return id.clone();
-        }
-    }
-    let fallback = if shell::setting("ilha_ia_agente", "0") == "1" {
-        "auto"
-    } else {
-        "default"
-    };
     choices
         .iter()
-        .find(|x| x.0.eq_ignore_ascii_case(fallback))
+        .find(|x| x.0.eq_ignore_ascii_case("default") || x.0.eq_ignore_ascii_case("review"))
         .map(|x| x.0.clone())
+        .or_else(|| choices.iter().find(|x| !x.0.eq_ignore_ascii_case("auto")).map(|x| x.0.clone()))
+        .or_else(|| choices.first().map(|x| x.0.clone()))
         .unwrap_or_default()
 }
 /// as pílulas: "✦ Claude Code ▾"  "Opus 5.5 ▾"
