@@ -90,6 +90,60 @@ fn invisivel(h: HWND, on_: bool) {
         }
     }
 }
+/// uma janela deixada invisível que ninguém tratou (o aviso de "apareceu" não veio, ou o Shell reiniciou no meio) ficava
+/// aberta e transparente: o Dock a contava como do Finder e o clique ativava e minimizava "nada"
+unsafe fn resgatar(h: HWND) {
+    if IsWindow(h).as_bool() && IsWindowVisible(h).as_bool() && !GetPropW(h, w!("ShellPastaInvisivel")).is_invalid() && GetPropW(h, w!("ShellPastaVista")).is_invalid() {
+        let _ = SetPropW(h, w!("ShellPastaVista"), HANDLE(1 as *mut _));
+        invisivel(h, false);
+        log!("pastas: janela do Explorador esquecida invisível: devolvida à tela");
+    }
+}
+/// janelas a conferir 5 s depois de ficarem invisíveis; uma thread só para todas (antes era uma por janela)
+static PENDENTES: std::sync::Mutex<Vec<(isize, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
+static CONFERINDO: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn conferir_depois(h: HWND) {
+    let quando = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    if let Ok(mut v) = PENDENTES.lock() {
+        v.push((h.0 as isize, quando));
+    }
+    if CONFERINDO.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    std::thread::spawn(|| loop {
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let agora = std::time::Instant::now();
+        let prontas: Vec<isize> = {
+            let Ok(mut v) = PENDENTES.lock() else {
+                CONFERINDO.store(false, Ordering::Release);
+                return;
+            };
+            let prontas: Vec<isize> = v.iter().filter(|x| x.1 <= agora).map(|x| x.0).collect();
+            v.retain(|x| x.1 > agora);
+            if v.is_empty() {
+                // a vaga é liberada com a lista travada: quem entrar depois começa outra thread
+                CONFERINDO.store(false, Ordering::Release);
+                drop(v);
+                for hv in &prontas {
+                    unsafe { resgatar(HWND(*hv as *mut _)) };
+                }
+                return;
+            }
+            prontas
+        };
+        for hv in prontas {
+            unsafe { resgatar(HWND(hv as *mut _)) };
+        }
+    });
+}
+/// as que sobraram de um Shell anterior
+unsafe fn resgatar_antigas() {
+    let mut o = FindWindowW(w!("CabinetWClass"), None).unwrap_or_default();
+    while !o.0.is_null() {
+        resgatar(o);
+        o = FindWindowExW(None, o, w!("CabinetWClass"), None).unwrap_or_default();
+    }
+}
 /// janelas do Finder visíveis agora (para saber quando a nova apareceu)
 fn finders() -> Vec<isize> {
     let mut v = Vec::new();
@@ -177,6 +231,7 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, 
     if GetPropW(h, w!("ShellPastaInvisivel")).is_invalid() {
         let _ = SetPropW(h, w!("ShellPastaInvisivel"), HANDLE(1 as *mut _));
         invisivel(h, true);
+        conferir_depois(h);
     }
     if ev != EVENT_OBJECT_SHOW {
         return;
@@ -188,6 +243,7 @@ pub fn start() {
     if shell::foto() || HOOK.load(Ordering::Relaxed) != 0 {
         return;
     }
+    unsafe { resgatar_antigas() };
     // CREATE (0x8000) até SHOW (0x8002): pega a janela já ao nascer
     let h = unsafe { SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_show), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS) };
     HOOK.store(h.0 as isize, Ordering::Relaxed);

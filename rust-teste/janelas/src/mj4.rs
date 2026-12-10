@@ -307,6 +307,9 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         let ink = |x: i32| (ba..bb).any(|y| dist3(at(x, y), bg) > 40);
         let lights = (patch_l(i) * sc) as i32;
         let s0 = (x0 + 1..x1.min(x0 + lights)).find(|&x| ink(x)).unwrap_or(-1);
+        // WinUI 3/UWP: a altura da barra às vezes é medida com 30 px em vez dos 48 dos botões do WinUI; o ícone e o título
+        // do app (até ~30 px) passavam do pé e ficavam parados debaixo dos botões do Mac ("App" no WhatsApp, 09/12/2026)
+        let yb = if !i.cromo && matches!(class_name(i.owner).as_str(), "WinUIDesktopWin32WindowClass" | "ApplicationFrameWindow") { yb.max((y0 + (40.0 * sc) as i32).min(hh - 1)) } else { yb };
         if s0 >= 0 {
             let need = (24.0 * sc) as i32;
             // o fim de um grupo que começa em `de`: o último ponto com desenho antes de um vão de 24 pt (e o vão achado)
@@ -331,7 +334,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             let (lx0, lp, lr) = lights_layout(i);
             let src = x0.max(s0 - (2.0 * sc) as i32);
             // como no Mac (medido no Chrome do Mac): o 1º item da barra ~16 pt depois do verde
-            let dst = x0 + ((lx0 + 2.0 * lp + lr + 16.0) * sc) as i32 - (s0 - src);
+            let mut dst = x0 + ((lx0 + 2.0 * lp + lr + 16.0) * sc) as i32 - (s0 - src);
             // (fora do Chromium até 420 pt: a aba do Windows Terminal tem ~240 px e não cabia nos 220)
             let (mut e0, mut gap) = fim(s0, x0 + ((if i.cromo { 220.0 } else { 420.0 }) * sc) as i32);
             let mut livre;
@@ -371,6 +374,15 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                     e0 = e2;
                     cw = cw2;
                     livre = true;
+                }
+            }
+            // WinUI 3 e UWP (WhatsApp, Fotos, Paint): o que anda é o ícone e o título do app; como o título no Mac, vai para
+            // o meio da barra (pedido do usuário, 09/12/2026) se ali está vazio e não encosta na faixa da direita
+            if livre && !i.cromo && matches!(class_name(i.owner).as_str(), "WinUIDesktopWin32WindowClass" | "ApplicationFrameWindow") {
+                let meio = (x0 + x1) / 2 - (cw + (s0 - src)) / 2;
+                let limite = x1 - ((i.patch_r + 12.0) * sc) as i32;
+                if meio > dst && meio + cw < limite && (meio..meio + cw + need / 2).all(|x| x <= e0 + 1 || !ink(x)) {
+                    dst = meio;
                 }
             }
             // a altura de verdade do grupo dentro da barra; e ele tem de acabar dentro da barra (o sino do TeamSpeak)

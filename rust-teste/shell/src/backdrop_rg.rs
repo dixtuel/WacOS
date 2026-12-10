@@ -344,8 +344,8 @@ pub mod rg {
             if pid != p.0 as u32 || tid != comum::windows::Win32::System::Threading::GetCurrentThreadId() {
                 return TRUE;
             }
-            if class_of(h) == "SequoiaMesa" {
-                return TRUE;
+            if class_of(h) == "SequoiaMesa" || class_of(h) == "WacOSCantosTela" {
+                return TRUE; // os cantos da tela ficam mesmo fora das capturas
             }
             let mut cur = 0u32;
             if GetWindowDisplayAffinity(h, &mut cur).is_ok() && cur != 0 && SetWindowDisplayAffinity(h, WINDOW_DISPLAY_AFFINITY(0)).is_err() {

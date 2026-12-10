@@ -91,6 +91,10 @@ fn is_game(fg: HWND, pid: u32) -> Option<(String, &'static str)> {
     if s().extra.iter().any(|e| exe == *e || path.contains(e.as_str())) {
         return Some((exe, "jogos.txt"));
     }
+    // o Roblox não fica em pasta de loja e a classe da janela dele (WINDOWSCLIENT) é genérica: vai pelo .exe
+    if exe == "robloxplayerbeta.exe" {
+        return Some((exe, "Roblox"));
+    }
     if CLASSES.contains(&cls.as_str()) {
         return Some((exe, "motor de jogo"));
     }

@@ -3314,6 +3314,21 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             return LRESULT(0);
         }
+        WM_SYSKEYDOWN | WM_SYSCHAR if is_primary && !selected().is_empty() && (if m == WM_SYSCHAR { wp.0 == 13 } else { VIRTUAL_KEY(wp.0 as u16) == VK_RETURN }) => {
+            // Alt+Enter: as Propriedades da seleção, como o Cmd+I (chega como SYSKEY por causa do Alt; o SYSCHAR que vem
+            // depois é engolido, senão o Windows apitava)
+            if m == WM_SYSKEYDOWN {
+                let st = s();
+                let sel = selected();
+                if st.items[sel[0]].disco > 0 {
+                    disco_verbo(h, &st.items[sel[0]].path.clone(), "properties");
+                } else {
+                    let (ps, f) = sel_paths(-1);
+                    invoke_verb(h, &f, &ps, "properties");
+                }
+            }
+            return LRESULT(0);
+        }
         WM_DESTROY => {
             if is_primary {
                 let _ = RevokeDragDrop(h);

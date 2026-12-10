@@ -453,6 +453,11 @@ fn loader() {
             nossos.insert(a.parsing.clone());
         }
     }
+    // abrir a Calculadora do Windows já abre a nossa (shell::open_calculator): as duas na grade eram a mesma, repetida.
+    // Com calculadora_padrao=0 (Apps Padrão) o usuário escolheu a do Windows: as duas ficam
+    if crate::shell::setting("calculadora_padrao", "1") != "0" && found.iter().any(|a| a.parsing.to_lowercase().ends_with("wacoscalculator.exe")) {
+        found.retain(|a| !a.parsing.to_lowercase().contains("microsoft.windowscalculator"));
+    }
     found.sort_by_key(|a| (a.name.to_lowercase(), !(a.proprio || nossos.contains(&a.parsing))));
     found.dedup_by(|a, b| !a.extra && !b.extra && a.name.eq_ignore_ascii_case(&b.name));
     // tamanho em que os ícones aparecem (108 de 1080 da altura da tela, com folga): guardar a 256 px custava ~90 MB
@@ -485,6 +490,9 @@ fn loader() {
         }
         let png = apps::pack_icon_by_name(&a.name, &exe_de(&a.parsing));
         if let Some(mut i) = if png.is_empty() { None } else { ui::load_png(&png) } {
+            if apps::is_custom_icon_path(&png) {
+                ui::normalize_mac_icon(&mut i);
+            }
             ui::downscale(&mut i, keep);
             (a.w, a.h, a.px, a.mac) = (i.w, i.h, i.px, true);
             continue;
@@ -1260,6 +1268,35 @@ fn search_rect(g: &Geo) -> RectF {
     }
     rf(g.w / 2.0 - 150.0 * g.k, 29.0 * g.k, g.w / 2.0 + 150.0 * g.k, 59.0 * g.k)
 }
+/// o texto inteiro, ou "…" com o maior final dele que cabe na largura
+fn fim_que_cabe(t: &str, largura: f32, mede: impl Fn(&str) -> f32) -> String {
+    if mede(t) <= largura {
+        return t.to_string();
+    }
+    let c: Vec<char> = t.chars().collect();
+    // busca binária do primeiro começo que cabe
+    let (mut a, mut b) = (1usize, c.len());
+    while a < b {
+        let m = (a + b) / 2;
+        let s: String = std::iter::once('…').chain(c[m..].iter().copied()).collect();
+        if mede(&s) <= largura {
+            b = m;
+        } else {
+            a = m + 1;
+        }
+    }
+    std::iter::once('…').chain(c[a..].iter().copied()).collect()
+}
+#[cfg(test)]
+mod testes_busca {
+    #[test]
+    fn busca_longa_mostra_o_final_dentro_do_campo() {
+        let mede = |t: &str| t.chars().count() as f32;
+        assert_eq!(super::fim_que_cabe("abc", 5.0, mede), "abc");
+        assert_eq!(super::fim_que_cabe("abcdefghij", 5.0, mede), "…ghij");
+        assert_eq!(super::fim_que_cabe("abc", 0.5, mede), "…");
+    }
+}
 fn dots_y(g: &Geo) -> f32 {
     930.0 * g.k
 }
@@ -1464,8 +1501,15 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         dc.DrawRoundedRectangle(&comum::rr(sr, rad, rad), &br, 1.0, None);
     }
     if !leo_vazio {
-        let shown = if st.query.is_empty() { tr(if tahoe { "Buscar apps" } else { "Buscar" }) } else { st.query.clone() };
-        let (tw, gw) = (ui::text_width(&tf_search, &shown), 20.0 * g.k);
+        let gw = 20.0 * g.k;
+        let shown = if st.query.is_empty() {
+            tr(if tahoe { "Buscar apps" } else { "Buscar" })
+        } else {
+            // uma busca maior que o campo saía para fora dele: fica o fim (onde se escreve), com … no começo
+            let cabe = sr.right - sr.left - gw - if tahoe { 26.0 * g.k } else { 20.0 * g.k };
+            fim_que_cabe(&st.query, cabe, |t| ui::text_width(&tf_search, t))
+        };
+        let tw = ui::text_width(&tf_search, &shown);
         let tx = if tahoe {
             sr.left + 16.0 * g.k
         } else if st.query.is_empty() {
@@ -1688,8 +1732,9 @@ unsafe fn desenha_pasta(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID
     let grade = if membros.len() <= 4 { 2 } else { 3 };
     let m = a * 0.13;
     let cel = (a - m * 2.0) / grade as f32;
-    let ic = cel * 0.84;
     for (j, &ai) in membros.iter().take(grade * grade).enumerate() {
+        let mac = s().all.get(ai).is_some_and(|app| app.mac);
+        let ic = cel * if mac { 0.96 } else { 0.96 * 0.80 };
         let (cx, cy) = (dr.left + m + cel * ((j % grade) as f32 + 0.5), dr.top + m + cel * ((j / grade) as f32 + 0.5));
         if let Some(b) = bmp(rt, ai) {
             dc.DrawBitmap(&b, Some(&rf(cx - ic / 2.0, cy - ic / 2.0, cx + ic / 2.0, cy + ic / 2.0)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
@@ -2246,7 +2291,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(to, Some(&mut pid));
                     let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-                    if exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") {
+                    if crate::spotlight::e_iniciar_windows(&exe) {
                         log!("launchpad: o Win foi ao Windows com o Launchpad aberto; fechando o Iniciar também");
                         crate::spotlight::fecha_iniciar_windows();
                     }

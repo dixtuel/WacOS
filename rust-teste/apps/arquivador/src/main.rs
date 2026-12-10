@@ -1500,6 +1500,9 @@ fn paint() {
             resize();
         }
         if let Some(gfx) = &s().gfx {
+            if gfx.minimizada() {
+                return; // ao restaurar, o WM_SIZE pede o quadro de novo
+            }
             if let Some(dc) = gfx.begin(ui::sc() * 96.0) {
                 let rt = dc.cast().unwrap();
                 let brush = unsafe { dc.CreateSolidColorBrush(&ink(), None) };

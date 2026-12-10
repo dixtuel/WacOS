@@ -230,6 +230,9 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             fix_oversize(i); // grande demais
             return LRESULT(1);
         }
+        if m == WM_PAINT && !i.custom && i.pintou_at == 0 {
+            i.pintou_at = tick() | 1;
+        }
         if m == WM_PAINT && !i.custom && i.need_color {
             // o app acabou de desenhar: a cor já está na imagem dele
             let r = DefSubclassProc(h, m, w_, l);
@@ -720,6 +723,9 @@ pub fn attach(h: HWND, mode: i32) {
             } else {
                 i.cor_gravada = saved_color(h);
                 i.cap = i.cor_gravada;
+            }
+            if visible(h) {
+                i.pintou_at = tick() | 1; // já à mostra: a leitura da tela espera só o prazo de sample_caption
             }
             if i.cap == CLR_INVALID {
                 i.cap = GetSysColor(COLOR_3DFACE); // fundo padrão das janelas

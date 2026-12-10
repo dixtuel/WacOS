@@ -3665,6 +3665,15 @@ fn hide_now() {
     }
     veil_hide();
 }
+/// antes de abrir os Ajustes (nossos ou do Windows): some na hora, sem animar. O painel podia ficar por cima da janela nova
+/// (relato: Wi-Fi > Avançado deixava a Central aberta e nada mais respondia)
+fn fechar_ja() {
+    close();
+    if c().closing {
+        ui::frame_clock(c().wnd, WM_CC_FRAME, false);
+        hide_now();
+    }
+}
 fn close() {
     let cs = c();
     if !cs.open {
@@ -3729,7 +3738,7 @@ fn drag_to(x: f32) {
     ui::frame_clock(cs.wnd, WM_CC_FRAME, true);
 }
 fn open_settings(page: &str) {
-    close();
+    fechar_ja();
     shell::open_settings(page);
 }
 fn set_tema_escuro(escuro: bool) {
@@ -3782,7 +3791,7 @@ fn click(p: Ponto) {
                 match det {
                     Det::Wifi => {
                         if hit.arg >= 0 {
-                            close();
+                            fechar_ja();
                             shell::abrir(Some("open"), "ms-availablenetworks:", "", "", SW_SHOWNORMAL);
                         } else {
                             open_settings("wifi");
@@ -3818,7 +3827,7 @@ fn click(p: Ponto) {
                 return;
             }
             HitId::Night => {
-                close();
+                fechar_ja();
                 shell::abrir(Some("open"), "ms-settings:nightlight", "", "", SW_SHOWNORMAL);
                 return;
             }
@@ -3913,7 +3922,7 @@ fn click(p: Ponto) {
                         return;
                     }
                     2 => {
-                        close();
+                        fechar_ja();
                         shell::abrir(Some("open"), "ms-settings:crossdevice", "", "", SW_SHOWNORMAL);
                         return;
                     }
@@ -3923,7 +3932,7 @@ fn click(p: Ponto) {
                 }
                 return;
             }
-            close();
+            fechar_ja();
             shell::abrir(Some("open"), "ms-settings:crossdevice", "", "", SW_SHOWNORMAL);
             return;
         }

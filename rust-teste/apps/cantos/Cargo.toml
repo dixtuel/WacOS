@@ -1,0 +1,14 @@
+[package]
+name = "wacos-cantos"
+version = "0.1.0"
+edition = "2021"
+description = "Raio dos cantos do DWM no tema do WacOS (roda como administrador pela tarefa agendada WacOS Cantos)"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "WacOSCantos"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../../comum" }

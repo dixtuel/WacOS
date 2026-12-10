@@ -41,6 +41,7 @@ mod fotojanela;
 mod genio;
 mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
+mod iconpicker;
 mod ilha;
 mod indice;
 mod instalados;
@@ -74,6 +75,10 @@ mod progresso;
 mod projetar; // Win+P -> projetar no menu do Mac (projetar_mac=1)
 mod propriedades; // Propriedades do Windows -> Obter Informações do Finder (propriedades_mac=1)
 mod quicklook;
+mod tray;
+mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
+mod ia_uso; // o uso do Claude Code e do Codex na barra de menus (barra_ia=1)
+mod ia_painel; // o painel aberto pelo item de IA da barra de menus
 mod revelar;
 mod seletor;
 mod sentinela;
@@ -85,9 +90,7 @@ mod sombras;
 mod spot_cursor;
 mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
 mod spotlight;
-mod teclas; // atalhos de teclado escolhidos pelo usuário (issue #568)
 mod tempo;
-mod tray;
 mod ui;
 mod verde;
 mod vidro;

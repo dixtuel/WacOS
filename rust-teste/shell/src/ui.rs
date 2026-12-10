@@ -2168,6 +2168,10 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let (mut w, mut h) = (0, 0);
         cv.GetSize(&mut w, &mut h).ok()?;
+        // a imagem pode vir da internet (seletor de ícones, GitHub #69): tamanho absurdo não vira alocação gigante
+        if w == 0 || h == 0 || w as u64 * h as u64 > 80_000_000 {
+            return None;
+        }
         let mut px = vec![0u8; (w * h * 4) as usize];
         cv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
         Some((w, h, px))
@@ -2456,6 +2460,237 @@ pub fn downscale(img: &mut Img, max_side: u32) {
     img.h = nh;
 }
 
+/// Normaliza um ícone personalizado para o padrão visual do macOS (corpo de ~824/1024 = 80,47% do quadrado,
+/// centralizado). Ignora sombras fracas (alfa < 180) e saliências 3D (VS Code, Preview) ao detectar o corpo
+/// quadrado arredondado, preservando o tamanho de quem já está dentro da tolerância (77,5%..83,0%).
+pub fn normalize_mac_icon(img: &mut Img) {
+    const SOLID_A: u8 = 180;
+    const FALLBACK_A: u8 = 25;
+    const TARGET_BODY: f32 = 824.0 / 1024.0;
+
+    let (w, h) = (img.w, img.h);
+    if w == 0 || h == 0 || img.px.len() < w as usize * h as usize * 4 {
+        return;
+    }
+
+    let scan = |thresh: u8| -> Option<(u32, u32, u32, u32, Vec<u32>, Vec<u32>, u32, u32)> {
+        let mut x0 = w;
+        let mut y0 = h;
+        let mut x1 = 0u32;
+        let mut y1 = 0u32;
+        let mut found = false;
+        let mut row_cnt = vec![0u32; h as usize];
+        let mut col_cnt = vec![0u32; w as usize];
+        for y in 0..h {
+            let row_off = (y * w) as usize;
+            for x in 0..w {
+                if img.px[(row_off + x as usize) * 4 + 3] >= thresh {
+                    found = true;
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                    row_cnt[y as usize] += 1;
+                    col_cnt[x as usize] += 1;
+                }
+            }
+        }
+        if !found {
+            return None;
+        }
+        let max_row = *row_cnt.iter().max().unwrap_or(&0);
+        let max_col = *col_cnt.iter().max().unwrap_or(&0);
+        Some((x0, y0, x1, y1, row_cnt, col_cnt, max_row, max_col))
+    };
+
+    let (thresh, all_x0, all_y0, all_x1, all_y1, row_cnt, col_cnt, max_row, max_col) =
+        if let Some(s) = scan(SOLID_A) {
+            (SOLID_A, s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7)
+        } else if let Some(s) = scan(FALLBACK_A) {
+            (FALLBACK_A, s.0, s.1, s.2, s.3, s.4, s.5, s.6, s.7)
+        } else {
+            return;
+        };
+
+    let mut core_x0 = w;
+    let mut core_x1 = 0u32;
+    for (x, &c) in col_cnt.iter().enumerate() {
+        if c * 2 >= max_col {
+            let xu = x as u32;
+            core_x0 = core_x0.min(xu);
+            core_x1 = core_x1.max(xu);
+        }
+    }
+    let mut core_y0 = h;
+    let mut core_y1 = 0u32;
+    for (y, &c) in row_cnt.iter().enumerate() {
+        if c * 2 >= max_row {
+            let yu = y as u32;
+            core_y0 = core_y0.min(yu);
+            core_y1 = core_y1.max(yu);
+        }
+    }
+
+    let all_max = (all_x1 - all_x0 + 1).max(all_y1 - all_y0 + 1) as f32;
+    let (bx0, by0, bx1, by1) = if core_x0 <= core_x1 && core_y0 <= core_y1 {
+        let core_w = (core_x1 - core_x0 + 1) as f32;
+        let core_h = (core_y1 - core_y0 + 1) as f32;
+        let aspect_ok = core_h > 0.0 && (0.88..=1.14).contains(&(core_w / core_h));
+        let eps = (all_max * 0.025).max(2.0);
+        let flush_edges = [
+            (core_x0 - all_x0) as f32 <= eps,
+            (all_x1 - core_x1) as f32 <= eps,
+            (core_y0 - all_y0) as f32 <= eps,
+            (all_y1 - core_y1) as f32 <= eps,
+        ]
+        .into_iter()
+        .filter(|&b| b)
+        .count();
+        let sample_ok = |fx: f32, fy: f32| -> bool {
+            let sx = (core_x0 as f32 + fx * (core_w - 1.0)).round().clamp(0.0, (w - 1) as f32) as u32;
+            let sy = (core_y0 as f32 + fy * (core_h - 1.0)).round().clamp(0.0, (h - 1) as f32) as u32;
+            img.px[((sy * w + sx) * 4 + 3) as usize] >= thresh
+        };
+        let midpoints_ok = [(0.5, 0.06), (0.5, 0.94), (0.06, 0.5), (0.94, 0.5), (0.5, 0.5)]
+            .iter()
+            .all(|&(fx, fy)| sample_ok(fx, fy));
+        if aspect_ok && flush_edges >= 2 && midpoints_ok {
+            (core_x0 as f32, core_y0 as f32, (core_x1 + 1) as f32, (core_y1 + 1) as f32)
+        } else {
+            (all_x0 as f32, all_y0 as f32, (all_x1 + 1) as f32, (all_y1 + 1) as f32)
+        }
+    } else {
+        (all_x0 as f32, all_y0 as f32, (all_x1 + 1) as f32, (all_y1 + 1) as f32)
+    };
+
+    let body_w = bx1 - bx0;
+    let body_h = by1 - by0;
+    let body_side = body_w.max(body_h);
+    if body_side <= 0.0 {
+        return;
+    }
+    let body_cx = bx0 + body_w * 0.5;
+    let body_cy = by0 + body_h * 0.5;
+
+    if w == h {
+        let wf = w as f32;
+        let fill = body_side / wf;
+        if (0.775..=0.830).contains(&fill)
+            && (body_cx - wf * 0.5).abs() <= 0.03 * wf
+            && (body_cy - wf * 0.5).abs() <= 0.03 * wf
+        {
+            return;
+        }
+    }
+
+    let out_side = w.max(h);
+    let out_f = out_side as f32;
+    let mut scale = (TARGET_BODY * out_f) / body_side;
+    let dx_max = (body_cx - all_x0 as f32).max((all_x1 + 1) as f32 - body_cx);
+    let dy_max = (body_cy - all_y0 as f32).max((all_y1 + 1) as f32 - body_cy);
+    let max_half = dx_max.max(dy_max);
+    if max_half > 0.0 {
+        scale = scale.min((out_f * 0.5) / max_half);
+    }
+    if scale <= 0.0 {
+        return;
+    }
+
+    let mut out = vec![0u8; (out_side * out_side * 4) as usize];
+    let inv_scale = 1.0f64 / scale as f64;
+    let half_out = out_f as f64 * 0.5;
+    let cx = body_cx as f64;
+    let cy = body_cy as f64;
+
+    if scale < 1.0 {
+        let (wf, hf) = (w as f64, h as f64);
+        for y in 0..out_side {
+            let sy0 = cy + (y as f64 - half_out) * inv_scale;
+            let sy1 = cy + ((y + 1) as f64 - half_out) * inv_scale;
+            if sy1 <= 0.0 || sy0 >= hf {
+                continue;
+            }
+            let total_sy = sy1 - sy0;
+            let iy0 = sy0.floor().max(0.0) as u32;
+            let iy1 = sy1.ceil().min(hf) as u32;
+            for x in 0..out_side {
+                let sx0 = cx + (x as f64 - half_out) * inv_scale;
+                let sx1 = cx + ((x + 1) as f64 - half_out) * inv_scale;
+                if sx1 <= 0.0 || sx0 >= wf {
+                    continue;
+                }
+                let box_area = (sx1 - sx0) * total_sy;
+                if box_area <= 0.0 {
+                    continue;
+                }
+                let ix0 = sx0.floor().max(0.0) as u32;
+                let ix1 = sx1.ceil().min(wf) as u32;
+                let mut acc = [0.0f64; 4];
+                for yy in iy0..iy1 {
+                    let wy = ((yy + 1) as f64).min(sy1) - (yy as f64).max(sy0);
+                    if wy <= 0.0 {
+                        continue;
+                    }
+                    let row_off = (yy * w) as usize;
+                    for xx in ix0..ix1 {
+                        let wx = ((xx + 1) as f64).min(sx1) - (xx as f64).max(sx0);
+                        if wx <= 0.0 {
+                            continue;
+                        }
+                        let wg = wx * wy;
+                        let p = (row_off + xx as usize) * 4;
+                        for c in 0..4 {
+                            acc[c] += img.px[p + c] as f64 * wg;
+                        }
+                    }
+                }
+                let o = ((y * out_side + x) * 4) as usize;
+                for c in 0..4 {
+                    out[o + c] = (acc[c] / box_area).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    } else {
+        let sample_px = |ix: i32, iy: i32, c: usize| -> f64 {
+            if ix < 0 || iy < 0 || ix >= w as i32 || iy >= h as i32 {
+                0.0
+            } else {
+                img.px[((iy as u32 * w + ix as u32) * 4) as usize + c] as f64
+            }
+        };
+        for y in 0..out_side {
+            let sy = cy + (y as f64 + 0.5 - half_out) * inv_scale - 0.5;
+            if sy < -1.0 || sy > h as f64 {
+                continue;
+            }
+            let iy = sy.floor() as i32;
+            let fy = sy - iy as f64;
+            for x in 0..out_side {
+                let sx = cx + (x as f64 + 0.5 - half_out) * inv_scale - 0.5;
+                if sx < -1.0 || sx > w as f64 {
+                    continue;
+                }
+                let ix = sx.floor() as i32;
+                let fx = sx - ix as f64;
+                let o = ((y * out_side + x) * 4) as usize;
+                for c in 0..4 {
+                    let v00 = sample_px(ix, iy, c);
+                    let v01 = sample_px(ix + 1, iy, c);
+                    let v10 = sample_px(ix, iy + 1, c);
+                    let v11 = sample_px(ix + 1, iy + 1, c);
+                    let v = (v00 * (1.0 - fx) + v01 * fx) * (1.0 - fy)
+                        + (v10 * (1.0 - fx) + v11 * fx) * fy;
+                    out[o + c] = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    img.px = out;
+    img.w = out_side;
+    img.h = out_side;
+}
+
 /// chave dos caches de bitmaps: o dispositivo da GPU quando o alvo é um contexto dele (a superfície do vidro devolve um
 /// contexto novo a cada BeginDraw, e o cache por contexto era jogado fora a cada quadro: ícones piscando), senão o alvo
 pub fn chave_alvo(rt: &ID2D1RenderTarget) -> usize {
@@ -2464,4 +2699,187 @@ pub fn chave_alvo(rt: &ID2D1RenderTarget) -> usize {
         .and_then(|dc| unsafe { dc.GetDevice() }.ok())
         .map(|d| d.as_raw() as usize)
         .unwrap_or(rt.as_raw() as usize)
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+
+    fn make_squircle(w: u32, h: u32, x0: u32, y0: u32, x1: u32, y1: u32, r_frac: f32) -> Img {
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let bw = (x1 - x0) as f32;
+        let bh = (y1 - y0) as f32;
+        let r = bw.min(bh) * r_frac;
+        let cx = x0 as f32 + bw * 0.5;
+        let cy = y0 as f32 + bh * 0.5;
+        for y in 0..h {
+            for x in 0..w {
+                let qx = ((x as f32 + 0.5 - cx).abs() - (bw * 0.5 - r)).max(0.0);
+                let qy = ((y as f32 + 0.5 - cy).abs() - (bh * 0.5 - r)).max(0.0);
+                if (qx * qx + qy * qy).sqrt() <= r {
+                    let o = ((y * w + x) * 4) as usize;
+                    px[o] = 200;
+                    px[o + 1] = 120;
+                    px[o + 2] = 60;
+                    px[o + 3] = 255;
+                }
+            }
+        }
+        Img { w, h, px }
+    }
+
+    fn make_circle(size: u32, cx: f32, cy: f32, radius: f32) -> Img {
+        let mut px = vec![0u8; (size * size * 4) as usize];
+        for y in 0..size {
+            for x in 0..size {
+                let dx = x as f32 + 0.5 - cx;
+                let dy = y as f32 + 0.5 - cy;
+                if dx * dx + dy * dy <= radius * radius {
+                    let o = ((y * size + x) * 4) as usize;
+                    px[o] = 40;
+                    px[o + 1] = 180;
+                    px[o + 2] = 220;
+                    px[o + 3] = 255;
+                }
+            }
+        }
+        Img { w: size, h: size, px }
+    }
+
+    fn solid_bbox(img: &Img) -> (u32, u32, u32, u32) {
+        let (mut x0, mut y0, mut x1, mut y1) = (img.w, img.h, 0u32, 0u32);
+        for y in 0..img.h {
+            for x in 0..img.w {
+                if img.px[((y * img.w + x) * 4 + 3) as usize] >= 180 {
+                    x0 = x0.min(x);
+                    x1 = x1.max(x);
+                    y0 = y0.min(y);
+                    y1 = y1.max(y);
+                }
+            }
+        }
+        (x0, y0, x1, y1)
+    }
+
+    fn fill_ratio(img: &Img) -> (f32, f32, f32) {
+        let (x0, y0, x1, y1) = solid_bbox(img);
+        let bw = (x1 - x0 + 1) as f32;
+        let bh = (y1 - y0 + 1) as f32;
+        let cx = x0 as f32 + bw * 0.5;
+        let cy = y0 as f32 + bh * 0.5;
+        (bw.max(bh) / img.w as f32, cx / img.w as f32, cy / img.h as f32)
+    }
+
+    #[test]
+    fn hig_squircle_is_untouched() {
+        let orig = make_squircle(512, 512, 52, 52, 460, 460, 0.225);
+        let mut img = Img { w: orig.w, h: orig.h, px: orig.px.clone() };
+        normalize_mac_icon(&mut img);
+        assert_eq!(img.w, orig.w);
+        assert_eq!(img.h, orig.h);
+        assert_eq!(img.px, orig.px);
+    }
+
+    #[test]
+    fn hig_squircle_with_protrusion_is_untouched() {
+        let mut orig = make_squircle(512, 512, 52, 52, 460, 460, 0.225);
+        for y in 4..492 {
+            for x in 240..272 {
+                let o = ((y * 512 + x) * 4) as usize;
+                orig.px[o] = 255;
+                orig.px[o + 1] = 255;
+                orig.px[o + 2] = 255;
+                orig.px[o + 3] = 255;
+            }
+        }
+        let mut img = Img { w: orig.w, h: orig.h, px: orig.px.clone() };
+        normalize_mac_icon(&mut img);
+        assert_eq!(img.px, orig.px);
+    }
+
+    #[test]
+    fn full_bleed_squircle_scales_to_hig() {
+        let mut img = make_squircle(256, 256, 0, 0, 256, 256, 0.225);
+        normalize_mac_icon(&mut img);
+        let (fill, cx, cy) = fill_ratio(&img);
+        assert!((0.79..=0.82).contains(&fill), "fill={fill}");
+        assert!((0.48..=0.52).contains(&cx), "cx={cx}");
+        assert!((0.48..=0.52).contains(&cy), "cy={cy}");
+    }
+
+    #[test]
+    fn mt_squircle_scales_to_hig() {
+        let mut img = make_squircle(128, 128, 8, 8, 120, 120, 0.225);
+        normalize_mac_icon(&mut img);
+        let (fill, cx, cy) = fill_ratio(&img);
+        assert!((0.79..=0.82).contains(&fill), "fill={fill}");
+        assert!((0.48..=0.52).contains(&cx), "cx={cx}");
+        assert!((0.48..=0.52).contains(&cy), "cy={cy}");
+    }
+
+    #[test]
+    fn full_bleed_circle_scales_diameter_to_hig() {
+        let mut img = make_circle(256, 128.0, 128.0, 127.0);
+        normalize_mac_icon(&mut img);
+        let (fill, cx, cy) = fill_ratio(&img);
+        assert!((0.79..=0.82).contains(&fill), "circle fill={fill}");
+        assert!((0.48..=0.52).contains(&cx), "cx={cx}");
+        assert!((0.48..=0.52).contains(&cy), "cy={cy}");
+    }
+
+    #[test]
+    fn hig_circle_is_untouched() {
+        let orig = make_circle(256, 128.0, 128.0, 103.0);
+        let mut img = Img { w: orig.w, h: orig.h, px: orig.px.clone() };
+        normalize_mac_icon(&mut img);
+        assert_eq!(img.px, orig.px);
+    }
+
+    #[test]
+    fn undersized_offcenter_scales_up_and_centers() {
+        let mut img = make_squircle(256, 256, 10, 20, 150, 160, 0.225);
+        normalize_mac_icon(&mut img);
+        let (fill, cx, cy) = fill_ratio(&img);
+        assert!((0.79..=0.82).contains(&fill), "fill={fill}");
+        assert!((0.48..=0.52).contains(&cx), "cx={cx}");
+        assert!((0.48..=0.52).contains(&cy), "cy={cy}");
+    }
+
+    #[test]
+    fn nonsquare_rect_squares_and_normalizes() {
+        let mut img = make_squircle(200, 100, 0, 0, 200, 100, 0.15);
+        normalize_mac_icon(&mut img);
+        assert_eq!(img.w, 200);
+        assert_eq!(img.h, 200);
+        let (fill, cx, cy) = fill_ratio(&img);
+        assert!((0.79..=0.82).contains(&fill), "fill={fill}");
+        assert!((0.48..=0.52).contains(&cx), "cx={cx}");
+        assert!((0.48..=0.52).contains(&cy), "cy={cy}");
+    }
+
+    #[test]
+    fn idempotent_after_first_pass() {
+        let mut img = make_squircle(256, 256, 0, 0, 256, 256, 0.225);
+        normalize_mac_icon(&mut img);
+        let once = img.px.clone();
+        normalize_mac_icon(&mut img);
+        assert_eq!(img.px, once);
+    }
+
+    #[test]
+    fn protrusion_safety_clamp_prevents_clipping() {
+        let mut img = make_squircle(256, 256, 38, 38, 218, 218, 0.225);
+        for y in 0..256 {
+            for x in 120..136 {
+                let o = ((y * 256 + x) * 4) as usize;
+                img.px[o] = 255;
+                img.px[o + 1] = 255;
+                img.px[o + 2] = 255;
+                img.px[o + 3] = 255;
+            }
+        }
+        normalize_mac_icon(&mut img);
+        let (_, y0, _, y1) = solid_bbox(&img);
+        assert!(y0 <= 4 && y1 >= 251, "y0={y0}, y1={y1}");
+    }
 }

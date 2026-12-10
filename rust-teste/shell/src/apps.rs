@@ -476,7 +476,9 @@ pub fn id_of_window(h: HWND) -> String {
         return fe;
     }
     let cls = shell::class_name(h);
-    if (cls == "CabinetWClass" || cls == "ArquivosJanela") && !fe.is_empty() {
+    // "Só o Dock e a barra de menus": o Explorador continua sendo o gerenciador de arquivos e aparece como ele mesmo; só as
+    // janelas do próprio Finder contam para o ícone do Finder
+    if (cls == "ArquivosJanela" || (cls == "CabinetWClass" && !shell::so_dock())) && !fe.is_empty() {
         return fe; // janela do Explorador conta como do Finder
     }
     let a = aumid_of_window(h);
@@ -1033,6 +1035,15 @@ pub fn set_uses_app_icon(name: &str, exe: &str, on: bool) {
     log!("ícone: {name} usa o ícone {}", if on { "do próprio app" } else { "do tema" });
     avisar_icone_mudou();
 }
+pub fn is_custom_icon_path(path: &str) -> bool {
+    let dir = custom_icon_dir();
+    !dir.is_empty() && path.len() >= dir.len() && path.as_bytes()[..dir.len()].eq_ignore_ascii_case(dir.as_bytes())
+}
+pub fn load_custom_icon(path: &str) -> Option<ui::Img> {
+    let mut img = ui::load_png(path)?;
+    ui::normalize_mac_icon(&mut img);
+    Some(img)
+}
 /// PNG (BGRA pré-multiplicado na memória; o arquivo vai com alfa normal)
 pub fn save_png(path: &str, w_: u32, h: u32, pbgra: &[u8]) -> bool {
     let mut px = pbgra.to_vec();
@@ -1076,7 +1087,7 @@ pub fn save_png(path: &str, w_: u32, h: u32, pbgra: &[u8]) -> bool {
     ok
 }
 /// lê a imagem escolhida, deixa quadrada (centrada), no máximo 512 px, e grava nos nomes do app
-fn save_custom_icon(name: &str, exe: &str, src: &str) -> bool {
+pub(crate) fn save_custom_icon(name: &str, exe: &str, src: &str) -> bool {
     let ext = src.to_lowercase();
     let icon = [".ico", ".exe", ".dll", ".lnk"].iter().any(|e| ext.ends_with(e));
     let icns = ext.ends_with(".icns"); // ícone do macOS: a maior imagem de dentro (icns.rs)
@@ -1091,18 +1102,8 @@ fn save_custom_icon(name: &str, exe: &str, src: &str) -> bool {
     if icon {
         ui::trim_to_square(&mut img);
     }
-    if img.w != img.h {
-        let s_ = img.w.max(img.h);
-        let mut sq = vec![0u8; (s_ * s_ * 4) as usize];
-        let (ox, oy) = ((s_ - img.w) / 2, (s_ - img.h) / 2);
-        for y in 0..img.h {
-            let d = (((y + oy) * s_ + ox) * 4) as usize;
-            let o = (y * img.w * 4) as usize;
-            sq[d..d + (img.w * 4) as usize].copy_from_slice(&img.px[o..o + (img.w * 4) as usize]);
-        }
-        img = ui::Img { w: s_, h: s_, px: sq };
-    }
     ui::downscale(&mut img, 512);
+    ui::normalize_mac_icon(&mut img);
     let dir = custom_icon_dir();
     if dir.is_empty() {
         return false;
@@ -1172,13 +1173,19 @@ pub fn pick_file(name: &str, tipos: &str) -> Option<String> {
         out
     }
 }
-/// Dock/Launchpad > Alterar Ícone…: o Finder em modo escolher (ou a janela de Abrir do Windows), numa thread
+/// Dock/Launchpad > Alterar Ícone…: abre o seletor nativo (local primeiro; catálogo online opcional).
 pub fn choose_icon(name: &str, exe: &str) {
     if shell::foto() {
         return;
     }
+    if crate::iconpicker::show(name, exe) {
+        return;
+    }
     let (name, exe) = (name.to_string(), exe.to_string());
-    std::thread::spawn(move || unsafe {
+    std::thread::spawn(move || pick_local_icon(name, exe));
+}
+pub(crate) fn pick_local_icon(name: String, exe: String) {
+    unsafe {
         let finder = format!("{}\\{}", shell::dir(), nomes::EXE_FINDER);
         if std::path::Path::new(&finder).exists() {
             let res = std::env::temp_dir().join(format!("ico{}.tmp", GetTickCount()));
@@ -1231,7 +1238,7 @@ pub fn choose_icon(name: &str, exe: &str) {
             }
         }
         CoUninitialize();
-    });
+    }
 }
 pub fn restore_icon(name: &str, exe: &str) {
     let dir = custom_icon_dir();
@@ -1371,7 +1378,10 @@ pub fn ensure_icon(a: &mut App, px: i32) {
     }
     let png = pack_icon_for(a);
     if !png.is_empty() {
-        if let Some(i) = ui::load_png(&png) {
+        if let Some(mut i) = ui::load_png(&png) {
+            if is_custom_icon_path(&png) {
+                ui::normalize_mac_icon(&mut i);
+            }
             (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, true);
             return;
         }

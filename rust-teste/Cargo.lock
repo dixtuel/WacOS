@@ -1791,6 +1791,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "wacos-cantos"
+version = "0.1.0"
+dependencies = [
+ "wacos-comum",
+]
+
+[[package]]
 name = "wacos-captura"
 version = "0.1.0"
 dependencies = [

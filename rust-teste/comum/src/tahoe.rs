@@ -62,6 +62,7 @@ pub struct Gfx {
     #[allow(dead_code)]
     visual: IDCompositionVisual,
     backbuffer: Option<ID2D1Bitmap1>,
+    janela: HWND,
 }
 impl Gfx {
     /// D3D11 (com suporte a vídeo: o Quick Look toca vídeo neste dispositivo) na placa que liga a tela, D2D e a swap
@@ -116,7 +117,7 @@ impl Gfx {
             visual.SetContent(&swap).ok()?;
             target.SetRoot(&visual).ok()?;
             dcomp.Commit().ok()?;
-            let mut g = Gfx { d3d, d2d, dc, swap, dcomp, target, visual, backbuffer: None };
+            let mut g = Gfx { d3d, d2d, dc, swap, dcomp, target, visual, backbuffer: None, janela: hwnd };
             g.bind();
             Some(g)
         }
@@ -174,11 +175,21 @@ impl Gfx {
     /// já com BeginDraw; desenhe em DIPs
     pub fn begin(&self, dpi: f32) -> Option<ID2D1DeviceContext> {
         self.backbuffer.as_ref()?;
+        // minimizada, a área do cliente é minúscula: o quadro desenhado ali ficava guardado e, ao restaurar, aparecia por um
+        // instante no canto de cima à esquerda (uma janelinha de cantos quase retos: a "ponta")
+        if self.minimizada() {
+            return None;
+        }
         unsafe {
             self.dc.SetDpi(dpi, dpi);
             self.dc.BeginDraw();
         }
         Some(self.dc.clone())
+    }
+    /// a janela está minimizada: begin() não desenha (quem tem outro caminho de desenho também espera, para não desenhar
+    /// por baixo da Composição)
+    pub fn minimizada(&self) -> bool {
+        unsafe { IsIconic(self.janela).as_bool() }
     }
     /// EndDraw + Present
     pub fn end(&self) -> Result<()> {

@@ -2496,6 +2496,9 @@ pub fn pintar() {
             }
         }
         if let Some(g) = GFX.get().as_ref() {
+            if g.minimizada() {
+                return; // ao restaurar, o WM_SIZE pede o quadro de novo
+            }
             if let Some(dc) = g.begin(sc() * 96.0) {
                 let alvo: Option<ID2D1RenderTarget> = comum::windows::core::Interface::cast(&dc).ok();
                 let pincel = unsafe { dc.CreateSolidColorBrush(&col(0.0, 0.0, 0.0, 1.0), None) }.ok();

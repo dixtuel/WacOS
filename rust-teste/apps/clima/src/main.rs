@@ -269,8 +269,73 @@ fn load() {
         }
     }
 }
+fn parse_coord_pair(s: &str, require_decimal: bool) -> Option<(f64, f64)> {
+    let norm = s.replace('，', ",");
+    let parts: Vec<&str> = if norm.contains(',') {
+        norm.split(',').map(str::trim).filter(|p| !p.is_empty()).collect()
+    } else {
+        norm.split_whitespace().collect()
+    };
+    if parts.len() != 2 {
+        return None;
+    }
+    if require_decimal && !parts[0].contains('.') && !parts[1].contains('.') {
+        return None;
+    }
+    let lat: f64 = parts[0].parse().ok()?;
+    let lon: f64 = parts[1].parse().ok()?;
+    if !lat.is_finite() || !lon.is_finite() || !(-90.0..=90.0).contains(&lat) || !(-180.0..=180.0).contains(&lon) {
+        return None;
+    }
+    Some((lat, lon))
+}
+fn parse_manual_coords(q: &str) -> Option<(String, String, String)> {
+    let trimmed = q.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some((la, lo)) = parse_coord_pair(trimmed, false) {
+        let lat = format!("{la:.4}");
+        let lon = format!("{lo:.4}");
+        return Some((format!("{lat}, {lon}"), lat, lon));
+    }
+    let norm = trimmed.replace('，', ",").replace('：', ":");
+    if let Some((left, right)) = norm.rsplit_once(':') {
+        if let Some((la, lo)) = parse_coord_pair(right.trim(), false) {
+            let name = left.trim().trim_matches(|c| matches!(c, ',' | '-' | '|')).trim();
+            let lat = format!("{la:.4}");
+            let lon = format!("{lo:.4}");
+            let label = if name.is_empty() { format!("{lat}, {lon}") } else { name.to_string() };
+            return Some((label, lat, lon));
+        }
+    }
+    let tokens: Vec<&str> = norm.split(|c: char| c.is_whitespace() || c == ',').filter(|t| !t.is_empty()).collect();
+    if tokens.len() >= 3 {
+        let n = tokens.len();
+        let tail = format!("{} {}", tokens[n - 2], tokens[n - 1]);
+        if let Some((la, lo)) = parse_coord_pair(&tail, true) {
+            let name = tokens[..n - 2].join(" ");
+            let name = name.trim().trim_matches(|c| matches!(c, ',' | ':' | '-' | '|')).trim();
+            let lat = format!("{la:.4}");
+            let lon = format!("{lo:.4}");
+            let label = if name.is_empty() { format!("{lat}, {lon}") } else { name.to_string() };
+            return Some((label, lat, lon));
+        }
+    }
+    None
+}
 fn search(q: String) {
     if q.is_empty() {
+        return;
+    }
+    if let Some((name, lat, lon)) = parse_manual_coords(&q) {
+        let h = wnd().0 as usize;
+        let ptr = Box::into_raw(Box::new(Place { name, lat, lon, ..Default::default() }));
+        unsafe {
+            if PostMessageW(HWND(h as *mut _), WM_DATA, WPARAM(usize::MAX), LPARAM(ptr as isize)).is_err() {
+                drop(Box::from_raw(ptr));
+            }
+        }
         return;
     }
     a().status = tr("Procurando…");
@@ -1199,4 +1264,51 @@ fn main() {
         invalidate();
     }
     std::process::exit(run());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_manual_coords;
+
+    #[test]
+    fn parses_plain_and_fullwidth_coordinates() {
+        assert_eq!(
+            parse_manual_coords("39.885, 117.754"),
+            Some(("39.8850, 117.7540".into(), "39.8850".into(), "117.7540".into()))
+        );
+        assert_eq!(
+            parse_manual_coords("39.885，117.754"),
+            Some(("39.8850, 117.7540".into(), "39.8850".into(), "117.7540".into()))
+        );
+        assert_eq!(
+            parse_manual_coords("-22.9056 -47.0608"),
+            Some(("-22.9056, -47.0608".into(), "-22.9056".into(), "-47.0608".into()))
+        );
+    }
+
+    #[test]
+    fn parses_named_coordinates() {
+        assert_eq!(
+            parse_manual_coords("玉田县 39.885, 117.754"),
+            Some(("玉田县".into(), "39.8850".into(), "117.7540".into()))
+        );
+        assert_eq!(
+            parse_manual_coords("Yutian: 39.885, 117.754"),
+            Some(("Yutian".into(), "39.8850".into(), "117.7540".into()))
+        );
+        assert_eq!(
+            parse_manual_coords("鸦鸿桥镇：39.7521，117.6432"),
+            Some(("鸦鸿桥镇".into(), "39.7521".into(), "117.6432".into()))
+        );
+    }
+
+    #[test]
+    fn rejects_out_of_range_or_plain_city_names() {
+        assert_eq!(parse_manual_coords("91.0, 10.0"), None);
+        assert_eq!(parse_manual_coords("10.0, 181.0"), None);
+        assert_eq!(parse_manual_coords("NaN, 10.0"), None);
+        assert_eq!(parse_manual_coords("Tangshan"), None);
+        assert_eq!(parse_manual_coords("Paris 15 20"), None);
+        assert_eq!(parse_manual_coords("10001"), None);
+    }
 }

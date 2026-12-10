@@ -158,6 +158,8 @@ pub struct Info {
     /// animação do "ampliar" em curso: a janela está escondida (cloak) mudando de tamanho
     pub transit: bool,
     pub color_freeze_until: u32,
+    /// quando o app pintou a janela (WM_PAINT) ou ela já estava à mostra ao ser pega: a cor só é lida da tela depois
+    pub pintou_at: u32,
     /// altura da barra do app (px), medida na tela
     pub bar_h: i32,
     pub left_color: u32,
@@ -307,6 +309,7 @@ impl Info {
             tool: false,
             transit: false,
             color_freeze_until: 0,
+            pintou_at: 0,
             bar_h: 0,
             left_color: rgb(32, 32, 32),
             right_color: rgb(32, 32, 32),

@@ -753,7 +753,7 @@ fn build_items() {
     }
     // quem entrou e quem saiu desde a última vez
     let now0 = anim::now();
-    let cur: Vec<(String, bool)> = l.iter().map(|a| (a.id.clone(), a.mac)).collect();
+    let cur: Vec<(String, bool)> = l.iter().map(|a| (a.id.clone(), a.mac || st.custom_icon.get(&a.id) == Some(&true))).collect();
     if st.built_once && !st.dragging {
         for (id, _) in &cur {
             if !st.prev_apps.iter().any(|p| &p.0 == id) {
@@ -1426,7 +1426,7 @@ fn fixo_proprio(rt: &ID2D1RenderTarget, nome: &str) -> Option<ID2D1Bitmap> {
         return None;
     }
     let f = apps::custom_icon(nome, "");
-    let img = if f.is_empty() { None } else { ui::load_png(&f) };
+    let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
     d().custom_icon.insert(ck, img.is_some());
     let mut img = img?;
     let st = ui::icon_style();
@@ -1445,7 +1445,7 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
     }
     if d().custom_icon.get(&a.id) != Some(&false) {
         let f = custom_icon_path(a);
-        let img = if f.is_empty() { None } else { ui::load_png(&f) };
+        let img = if f.is_empty() { None } else { apps::load_custom_icon(&f) };
         d().custom_icon.insert(a.id.clone(), img.is_some());
         if let Some(mut img) = img {
             let st = ui::icon_style();
@@ -1455,6 +1455,7 @@ fn icon_bitmap(rt: &ID2D1RenderTarget, a: &mut App) -> Option<ID2D1Bitmap> {
             let b = ui::bitmap(rt, img.w, img.h, &img.px);
             d().bmps.insert(pk, b.clone());
             if b.is_some() {
+                a.mac = true;
                 return b;
             }
         }
@@ -2528,7 +2529,8 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             if a.finder {
                 ui::draw_folder(rt, br2, 0xE8B7);
             } else if let Some(b) = icon_bitmap(rt, a) {
-                let art2 = (br2.right - br2.left) * if a.mac { art_pack() } else { art_win() };
+                let mac = a.mac || st.custom_icon.get(&a.id) == Some(&true);
+                let art2 = (br2.right - br2.left) * if mac { art_pack() } else { art_win() };
                 let (cx2, cy2) = ((br2.left + br2.right) / 2.0, (br2.top + br2.bottom) / 2.0);
                 rt.DrawBitmap(&b, Some(&rf(cx2 - art2 / 2.0, cy2 - art2 / 2.0, cx2 + art2 / 2.0, cy2 + art2 / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
@@ -2758,7 +2760,8 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let (mx, my) = ((c.x - strip.left) as f32 / k, (c.y - strip.top) as f32 / k);
-            let art = tile * if a.mac { art_pack() } else { art_win() };
+            let mac = a.mac || st.custom_icon.get(&a.id) == Some(&true);
+            let art = tile * if mac { art_pack() } else { art_win() };
             let ir = rf(mx - art / 2.0, my - art / 2.0, mx + art / 2.0, my + art / 2.0);
             if a.finder {
                 ui::draw_folder(rt, ir, 0xE8B7);

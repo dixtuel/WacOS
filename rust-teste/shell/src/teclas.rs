@@ -66,3 +66,20 @@ pub fn procura(mods: u8, vk: u32) -> Option<u8> {
 pub fn win_sozinha() -> u8 {
     WIN_SOZINHA.load(Ordering::Relaxed)
 }
+
+pub fn tem_atalhos() -> bool {
+    TABELA.try_read().map(|t| !t.is_empty()).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_custom_shortcut_with_modifiers() {
+        assert_eq!(le("alt+32"), Some((ALT, 32)));
+        assert_eq!(le("ctrl+shift+win+75"), Some((CTRL | SHIFT | WIN, 75)));
+        assert_eq!(le(""), None);
+        assert_eq!(le("alt"), None);
+    }
+}

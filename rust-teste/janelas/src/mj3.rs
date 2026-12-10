@@ -544,13 +544,30 @@ pub fn sample_caption(i: &mut Info) {
         if GetForegroundWindow() != i.owner || iconic(i.owner) {
             return;
         }
+        // antes de o app pintar a janela, a tela ali ainda mostra o que está atrás dela: no diálogo de exportar do Ableton
+        // os clipes teal de trás viravam a cor da barra, do quadro e dos botões apagados (09/12/2026)
+        if i.pintou_at == 0 || tick().wrapping_sub(i.pintou_at) < 300 {
+            return;
+        }
         let c = client_origin(i.owner);
         let cr = client_rect(i.owner);
         if cr.right < 60 || cr.bottom < 30 {
             return;
         }
+        // a faixa dos botões do Mac (por cima) pode descer sobre o topo da área do app: lendo ali, a DLL relia a própria
+        // cor da barra e uma cor errada nunca mais saía. Lê logo abaixo dela
+        let mut y = c.y + 1;
+        if !i.overlay.0.is_null() && visible(i.overlay) {
+            let ov = win_rect(i.overlay);
+            if ov.left < c.x + cr.right && ov.right > c.x && ov.top <= y && ov.bottom > y {
+                y = ov.bottom + 1;
+            }
+        }
+        if y > c.y + cr.bottom - 8 {
+            return;
+        }
         let screen = GetDC(None);
-        let cor = strip_color(screen, c.x, c.y + 1, cr.right);
+        let cor = strip_color(screen, c.x, y, cr.right);
         ReleaseDC(None, screen);
         use_color(i, cor);
     }

@@ -1324,7 +1324,7 @@ unsafe extern "system" fn mv_tick(_: HWND, _: u32, _: usize, _: u32) {
             return false;
         }
         // sempre logo atrás do menu (o Dock subindo ou outro "sempre por cima" passando entre os dois cobria o texto)
-        if v.fade_t0 == 0 && GetWindow(mh, GW_HWNDNEXT).unwrap_or_default() != v.back {
+        if GetWindow(mh, GW_HWNDNEXT).unwrap_or_default() != v.back {
             let _ = SetWindowPos(v.back, mh, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
         true
@@ -1362,6 +1362,12 @@ pub fn vidro_msg(m: u32, w_: WPARAM, l: LPARAM) -> Option<LRESULT> {
             if let Some(v) = st.mv.get_mut(&k).filter(|v| v.fade_t0 == 0) {
                 v.fade_t0 = GetTickCount() | 1;
                 v.fade_ms = ((p >> 28) & 0xFFF) as i32;
+                // no vídeo, ao fechar o texto sumia ~33 ms com o vidro inteiro: o vidro volta para trás do menu antes do fade
+                let atras = GetWindow(menu, GW_HWNDNEXT).unwrap_or_default() == v.back;
+                if !atras {
+                    let _ = SetWindowPos(v.back, menu, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+                }
+                log!("menu de contexto: sumindo, vidro logo atrás do menu={atras}");
                 backdrop::fade_out_anim(v.back, v.fade_ms); // junto com o fade do menu, também na Composição
             }
             return Some(LRESULT(0));

@@ -2330,7 +2330,7 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32) -> Optio
     if res.is_some() {
         blink();
     }
-    if demo || !fade_out_async() {
+    if !SEM_FADE.swap(false, Ordering::SeqCst) && (demo || !fade_out_async()) {
         fade_out(); // a bancada (demo) ainda espera, para a captura
     }
     close_levels_after(-1);
@@ -2339,6 +2339,16 @@ fn run_menu(owner: HWND, items: &mut Vec<MItem>, p: POINT, t_show: u32) -> Optio
 }
 pub fn is_open() -> bool {
     ses().is_some()
+}
+/// o próximo fechar não esmaece: outro menu abre no lugar
+static SEM_FADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// passando de um título da barra para o outro, como no macOS o menu anterior some na hora (esmaecendo, o vidro e a
+/// sombra dele ficavam como um retângulo escuro atrás do novo)
+pub fn close_para_trocar() {
+    if ses().is_some() {
+        SEM_FADE.store(true, Ordering::SeqCst);
+        close();
+    }
 }
 /// fecha o menu aberto (ex.: a janela dona recebeu WM_ACTIVATEAPP com wParam = FALSE)
 pub fn close() {

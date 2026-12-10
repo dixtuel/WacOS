@@ -1455,7 +1455,7 @@ fn icon_for(dc: &ID2D1DeviceContext, g: &Group) -> Option<ID2D1Bitmap> {
     if own.is_empty() {
         own = apps::custom_icon(&g.app, &exe);
     }
-    let mut img = if own.is_empty() { None } else { ui::load_png(&own) };
+    let mut img = if own.is_empty() { None } else { apps::load_custom_icon(&own) };
     if img.is_none() {
         let png = apps::pack_icon_by_name(&g.app, &exe);
         if !png.is_empty() {

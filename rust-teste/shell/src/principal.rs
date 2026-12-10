@@ -975,7 +975,7 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     let mut pid = 0u32;
     GetWindowThreadProcessId(h, Some(&mut pid));
     let exe = crate::apps::exe_of_pid(pid).to_lowercase();
-    if !(exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe")) {
+    if !crate::spotlight::e_iniciar_windows(&exe) {
         return;
     }
     ULTIMO_WIN.store(0, Ordering::Relaxed);
@@ -1965,20 +1965,40 @@ struct Ultimos {
 }
 static ULT: Global<Option<Ultimos>> = Global::new(None);
 /// o Ajustes do Sistema gravou ajustes.txt
-fn ajustes_mudaram() {
-    crate::barraicones::icons_changed(); // PR #358: estilo dos ícones da barra de menus
-    MAC_KEYS.store(!shell::so_dock() && shell::setting("atalhos_mac", "1") == "1", Ordering::Relaxed);
+#[allow(clippy::too_many_arguments)]
+fn key_thread_needed(so_dock: bool, seletor_mac: bool, full_hook: bool, volume_keys: bool, swap_left_mods: bool, mac_space_keys: bool, spot_atalho: i32, custom_shortcuts: bool, bloqueio_on: bool) -> bool {
+    (!so_dock && seletor_mac) || full_hook || volume_keys || swap_left_mods || mac_space_keys || spot_atalho != 0 || custom_shortcuts || (!so_dock && bloqueio_on)
+}
+fn refresh_keyboard_flags(so_dock: bool) {
+    FULL_HOOK.store(!so_dock && shell::setting("tecla_windows_launchpad", "1") == "1", Ordering::Relaxed);
+    ALT_TAB_SEMPRE.store(!so_dock, Ordering::Relaxed);
+    SIRI_PRONTA.store(siri::pronta(), Ordering::Relaxed);
+    MAC_KEYS.store(!so_dock && shell::setting("atalhos_mac", "1") == "1", Ordering::Relaxed);
     WIN_H_VOZ.store(shell::setting("atalho_win_h", "ocultar") == "voz", Ordering::Relaxed);
     SELETOR_MAC.store(shell::setting("seletor_mac", "1") != "0", Ordering::Relaxed);
     SELETOR_JOGO.store(shell::setting("seletor_jogo", "1") != "0", Ordering::Relaxed);
     ALT_CRASE.store(shell::setting("alternar_janelas_app", "1") != "0", Ordering::Relaxed);
     MONITOR_PADRAO.store(shell::setting("monitor_padrao", "1") != "0", Ordering::Relaxed);
-    SIRI_PRONTA.store(siri::pronta(), Ordering::Relaxed);
     SPOT_ATALHO.store(le_atalho_spot(), Ordering::Relaxed);
+    VOLUME_KEYS.store(shell::setting("volume_mac", "1") == "1", Ordering::Relaxed);
     update_keyboard_remap();
-    ensure_key_thread((ALT_TAB_SEMPRE.load(Ordering::Relaxed) && SELETOR_MAC.load(Ordering::Relaxed)) || SWAP_LEFT_MODS.load(Ordering::Relaxed) || MAC_SPACE_KEYS.load(Ordering::Relaxed));
+    ensure_key_thread(key_thread_needed(
+        so_dock,
+        SELETOR_MAC.load(Ordering::Relaxed),
+        FULL_HOOK.load(Ordering::Relaxed),
+        VOLUME_KEYS.load(Ordering::Relaxed),
+        SWAP_LEFT_MODS.load(Ordering::Relaxed),
+        MAC_SPACE_KEYS.load(Ordering::Relaxed),
+        SPOT_ATALHO.load(Ordering::Relaxed),
+        crate::teclas::tem_atalhos(),
+        shell::setting("bloqueio", "1") != "0",
+    ));
+}
+fn ajustes_mudaram() {
     let u = ULT.get().get_or_insert_with(|| Ultimos { liquid: theme_now(), theme: theme_now(), all: "?".into(), baixo: "?".into(), ocultar: "?".into(), altura: "?".into(), logo: "?".into(), lang: idioma::current() as i32 });
     shell::load_settings();
+    crate::barraicones::icons_changed(); // PR #358: estilo dos ícones da barra de menus
+    refresh_keyboard_flags(shell::so_dock());
     janelas::sincronizar_zen();
     backdrop::reload();
     anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
@@ -2764,6 +2784,17 @@ pub fn rodar(args: &[String]) -> i32 {
         apps::ours().push(g_msg);
         let _ = ChangeWindowMessageFilterEx(g_msg, RegisterWindowMessageW(w!("WacOSMenuVidro")), MSGFLT_ALLOW, None);
         atualizacao::start(g_msg);
+        // cantos do Mac pelo DWM (cantos_dwm=1): o ajudante elevado desta versão ainda não instalado pede o UAC uma vez,
+        // depois que o Shell subiu; recusado, o ajuste volta a desligado
+        if shell::setting("cantos_dwm", "0") == "1" && !comum::cantos_dwm::instalado() {
+            let _ = std::thread::Builder::new().name("cantos_dwm".into()).spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(8));
+                if !comum::cantos_dwm::instalar_se_preciso() {
+                    log!("cantos_dwm: ajudante não instalado (UAC recusado?): ajuste desligado");
+                    shell::set_setting("cantos_dwm", "0");
+                }
+            });
+        }
         boot::progress(0.2);
         let ok = menubar::create(hi) && dock::create(hi) && launchpad::create(hi) && missioncontrol::create(hi) && central::create(hi) && spotlight::create(hi) && alertas::create(hi) && sobre::create(hi) && seletor::create(hi) && som::create(hi);
         if !ok {
@@ -2785,6 +2816,9 @@ pub fn rodar(args: &[String]) -> i32 {
         }
         if !crate::novidades::create(hi) {
             log!("novidades: janela não criada");
+        }
+        if !crate::iconpicker::create(hi) {
+            log!("iconpicker: janela não criada");
         }
         // "Só Dock e barra de menus": o que não é a barra nem o Dock fica de fora
         let so_dock = shell::so_dock();
@@ -2855,35 +2889,21 @@ pub fn rodar(args: &[String]) -> i32 {
         let _ = RegisterShellHookWindow(g_msg);
         let _ = RegisterHotKey(g_msg, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F12.0 as u32);
         // só Dock: a tecla Windows, o Alt+Tab e a captura de tela ficam com o Windows
-        FULL_HOOK.store(!so_dock && shell::setting("tecla_windows_launchpad", "1") == "1", Ordering::Relaxed);
-        ALT_TAB_SEMPRE.store(!so_dock, Ordering::Relaxed);
-        SIRI_PRONTA.store(siri::pronta(), Ordering::Relaxed);
-        MAC_KEYS.store(!so_dock && shell::setting("atalhos_mac", "1") == "1", Ordering::Relaxed);
-        WIN_H_VOZ.store(shell::setting("atalho_win_h", "ocultar") == "voz", Ordering::Relaxed);
-        SELETOR_MAC.store(shell::setting("seletor_mac", "1") != "0", Ordering::Relaxed);
-        ALT_CRASE.store(shell::setting("alternar_janelas_app", "1") != "0", Ordering::Relaxed);
-        MONITOR_PADRAO.store(shell::setting("monitor_padrao", "1") != "0", Ordering::Relaxed);
-        SELETOR_JOGO.store(shell::setting("seletor_jogo", "1") != "0", Ordering::Relaxed);
-        SPOT_ATALHO.store(le_atalho_spot(), Ordering::Relaxed);
-        update_keyboard_remap();
-        CAPTURA_EXE.store(
-            !so_dock && std::path::Path::new(&format!("{dir}\\{}", nomes::EXE_SCREENSHOT)).exists(),
-            Ordering::Relaxed,
-        );
-        if !so_dock {
+        refresh_keyboard_flags(so_dock);
+        // captura_mac=0: Win+Shift+S/3/4/5 ficam com a ferramenta do Windows e a Captura residente fecha
+        let captura_mac = shell::setting("captura_mac", "1") != "0";
+        CAPTURA_EXE.store(!so_dock && captura_mac && std::path::Path::new(&format!("{dir}\\{}", nomes::EXE_SCREENSHOT)).exists(), Ordering::Relaxed);
+        if CAPTURA_EXE.load(Ordering::Relaxed) {
             ensure_screenshot();
+        } else {
+            unsafe {
+                if let Ok(w_) = FindWindowW(w!("SequoiaCapturaMsg"), None) {
+                    let _ = PostMessageW(w_, RegisterWindowMessageW(w!("SequoiaCaptura")), WPARAM(0), LPARAM(0));
+                    log!("Captura de Tela do WacOS desligada (captura_mac=0): residente fechada");
+                }
+            }
         }
-        VOLUME_KEYS.store(shell::setting("volume_mac", "1") == "1", Ordering::Relaxed);
-        ensure_key_thread((!so_dock && SELETOR_MAC.load(Ordering::Relaxed)) || FULL_HOOK.load(Ordering::Relaxed) || VOLUME_KEYS.load(Ordering::Relaxed) || SWAP_LEFT_MODS.load(Ordering::Relaxed) || MAC_SPACE_KEYS.load(Ordering::Relaxed) || (!so_dock && shell::setting("bloqueio", "1") != "0"));
-        SetWinEventHook(
-            EVENT_SYSTEM_FOREGROUND,
-            EVENT_SYSTEM_FOREGROUND,
-            None,
-            Some(on_win_event),
-            0,
-            0,
-            WINEVENT_OUTOFCONTEXT,
-        );
+        SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT);
         jogo::gancho_posicao(on_win_event, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         crate::configuracoes::iniciar();
         SetTimer(g_msg, 1, 1000, None);
@@ -2917,4 +2937,17 @@ pub fn rodar(args: &[String]) -> i32 {
         let _ = TerminateProcess(GetCurrentProcess(), 0);
     }
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_thread_needed;
+
+    #[test]
+    fn key_thread_stays_needed_for_custom_shortcuts_and_spotlight_hotkey() {
+        assert!(!key_thread_needed(true, false, false, false, false, false, 0, false, false));
+        assert!(key_thread_needed(true, false, false, false, false, false, 1, false, false));
+        assert!(key_thread_needed(true, false, false, false, false, false, 0, true, false));
+        assert!(key_thread_needed(false, false, true, false, false, false, 0, false, false));
+    }
 }

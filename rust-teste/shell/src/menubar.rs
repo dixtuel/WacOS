@@ -112,6 +112,7 @@ enum Kind {
     Siri,
     Stats,
     Clima,
+    Ia,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -1418,6 +1419,69 @@ unsafe fn draw_battery(
     }
     br.SetColor(&fg);
 }
+/// o item de IA: (rótulo, a maior porcentagem usada, gastando tokens agora); None sem logs de nenhum provedor. As cotas
+/// de 5 horas e semanal quando algum provedor as informa (o maior uso entre eles), senão os tokens por segundo, senão o
+/// pior limite; os Ajustes escolhem quais partes aparecem e como
+fn ia_rotulo() -> Option<(String, Option<f64>, bool)> {
+    use crate::ia_uso::{compacto, pct, ROT_5H, ROT_SEMANA};
+    let r = crate::ia_uso::resumo()?;
+    r.provedores().next()?;
+    let estilo = shell::setting("barra_ia_estilo", "nomes");
+    let (q5, qs) = (r.cota(ROT_5H), r.cota(ROT_SEMANA));
+    let pior = r.pior_pct();
+    let taxa = r.taxa5();
+    let nomeado = |nome: &str, v: f64| if estilo == "nomes" { format!("{} {}", tr(nome), pct(v)) } else { pct(v) };
+    let t = if estilo == "icone" {
+        String::new()
+    } else if q5.is_some() || qs.is_some() {
+        let mut partes = Vec::new();
+        if let Some(v) = q5.filter(|_| shell::setting("barra_ia_5h", "1") == "1") {
+            partes.push(nomeado("5 h", v));
+        }
+        if let Some(v) = qs.filter(|_| shell::setting("barra_ia_semana", "1") == "1") {
+            partes.push(nomeado("Semana", v));
+        }
+        partes.join(" · ")
+    } else if taxa > 0.0 {
+        // sem cota conhecida: a velocidade; com nomes, a unidade inteira
+        if estilo == "nomes" { format!("{} tok/s", compacto(taxa)) } else { format!("{}/s", compacto(taxa)) }
+    } else {
+        pior.map(|v| nomeado("Limite", v)).unwrap_or_default()
+    };
+    let vivo = t.ends_with("/s");
+    Some((t, pior, vivo))
+}
+/// o anel do item de IA: cheio até a porcentagem (verde, âmbar ou vermelho pelo nível), com um ponto no meio enquanto
+/// tokens são gastos
+#[allow(clippy::too_many_arguments)]
+unsafe fn anel_ia(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, pct: Option<f64>, vivo: bool, fg: Cor) {
+    let sw = 1.9;
+    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.33));
+    rt.DrawEllipse(&comum::ell(pt(cx, cy), r, r), br, sw, None);
+    if let Some(p) = pct.filter(|p| *p > 0.0) {
+        let (cr, cg, cb) = crate::ia_painel::nivel(p);
+        br.SetColor(&rgb(cr as i32, cg as i32, cb as i32, 1.0));
+        // do topo, no sentido horário
+        let fim = std::f32::consts::TAU * (p.min(100.0) / 100.0) as f32;
+        let n = (fim / 0.12).ceil().max(2.0) as usize;
+        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 };
+        let estilo = ui::d2d().CreateStrokeStyle(&props, None).ok();
+        if let Ok(g) = ui::d2d().CreatePathGeometry() {
+            if let Ok(sk) = g.Open() {
+                sk.BeginFigure(pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+                let pts: Vec<Ponto> = (1..=n).map(|i| fim * i as f32 / n as f32).map(|t| pt(cx + r * t.sin(), cy - r * t.cos())).collect();
+                sk.AddLines(&pts);
+                sk.EndFigure(D2D1_FIGURE_END_OPEN);
+                let _ = sk.Close();
+                rt.DrawGeometry(&g, br, sw, estilo.as_ref());
+            }
+        }
+    }
+    if vivo {
+        br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.94));
+        rt.FillEllipse(&comum::ell(pt(cx, cy), 2.2, 2.2), br);
+    }
+}
 fn bar_size(bar: HWND) -> (f32, f32, f32) {
     if let Some((w_, h)) = s().foto {
         let sc = ui::foto_scale();
@@ -1540,6 +1604,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Clock && (notificacoes::is_open() || (liquid::on() && notificacoes::banner_visible())))
             || (k == Kind::Spot && spotlight::is_open())
             || (k == Kind::Siri && siri::aberta())
+            || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
@@ -1871,6 +1936,20 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             }
             br.SetColor(&fg_or_lit());
             txt(rt, &t, &tf_n, rf(bx.left + 20.0, 0.0, bx.right + 2.0, hh), &br);
+        }
+    }
+    // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
+    // nos Ajustes; só aparece com logs de algum provedor
+    if crate::ia_uso::ligado() {
+        if let Some((t, pior, vivo)) = ia_rotulo() {
+            let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
+            let bx = slot(14.0 + tw, Kind::Ia, 0, &mut r);
+            let fg = fg_or_lit();
+            anel_ia(rt, &br, bx.left + 7.0, hh / 2.0, 6.0, pior, vivo, fg);
+            br.SetColor(&fg);
+            if !t.is_empty() {
+                txt(rt, &t, &tf_n, rf(bx.left + 19.0, 0.0, bx.right + 2.0, hh), &br);
+            }
         }
     }
     let px = (17.0 * sc).round() as u32;
@@ -2525,6 +2604,9 @@ fn click(p: Ponto, right: bool) {
     if !(tipo == Some(Kind::Clock) && !right) && notificacoes::is_open() {
         notificacoes::toggle();
     }
+    if tipo != Some(Kind::Ia) && crate::ia_painel::is_open() {
+        crate::ia_painel::toggle(RECT::default());
+    }
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
     }
@@ -2686,6 +2768,11 @@ fn click(p: Ponto, right: bool) {
         Kind::Spot => spotlight::toggle(),
         Kind::Siri => siri::abrir(false),
         Kind::Stats => shell::open_monitor(), // issue #44
+        Kind::Ia => {
+            // o painel do uso do Claude Code e do Codex (ia_painel), embaixo do item
+            let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+            crate::ia_painel::toggle(ir);
+        }
         Kind::Clima => {
             // como o item do Tempo no Mac: o painel com o tempo de agora e as próximas horas logo abaixo do item
             // (clima_barra.rs); o "Abrir o Tempo" dele abre o app. Botão direito: direto o app, como antes
@@ -3187,7 +3274,7 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                     continue;
                 }
                 s().trocando = true;
-                ctxmenu::close();
+                ctxmenu::close_para_trocar();
                 let (cx, cy) = (((t.r.left + t.r.right) / 2.0 * sc).round() as i32, ((t.r.top + t.r.bottom) / 2.0 * sc).round() as i32);
                 let _ = PostMessageW(h, WM_LBUTTONDOWN, WPARAM(1), makelparam(cx, cy));
                 break;
@@ -3325,6 +3412,12 @@ pub fn volume_agora(v: f32, mudo: bool) {
     st.vol = v;
     st.muted = mudo;
     if mudou && s().open < 0 {
+        render_all();
+    }
+}
+/// um painel da barra abriu ou fechou: redesenha (o destaque do item)
+pub fn redesenhar() {
+    if !s().bar.0.is_null() && s().open < 0 {
         render_all();
     }
 }
@@ -3800,6 +3893,7 @@ pub fn create(hi: HINSTANCE) -> bool {
         let _ = SetLayeredWindowAttributes(s().owner, COLORREF(0), 0, LWA_ALPHA);
         let Ok(bar) = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ShellBarraDeMenus"), w!("Barra de menus"), WS_POPUP, 0, 0, GetSystemMetrics(SM_CXSCREEN), height(), None, None, hi, None) else { return false };
         s().bar = bar;
+        BARRA.store(bar.0 as isize, Ordering::Relaxed);
         apps::ours().push(bar);
         apps::ours().push(s().owner);
         bs().s.hwnd = bar;
@@ -3816,6 +3910,17 @@ pub fn create(hi: HINSTANCE) -> bool {
     true
 }
 /// app ativo mudou, relógio, ícones
+/// a barra principal, para pedir um redesenho de outra thread (update_async)
+static BARRA: AtomicIsize = AtomicIsize::new(0);
+/// de outra thread: a barra se redesenha na thread dela
+pub fn update_async() {
+    let b = BARRA.load(Ordering::Relaxed);
+    if b != 0 {
+        unsafe {
+            let _ = PostMessageW(HWND(b as *mut c_void), WM_BARSTATUS, WPARAM(0), LPARAM(0));
+        }
+    }
+}
 pub fn update() {
     unsafe {
         // na foto a janela da frente é a mesa (o Finder ativo), sem olhar o PC

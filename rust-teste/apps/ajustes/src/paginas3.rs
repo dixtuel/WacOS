@@ -126,14 +126,101 @@ pub fn personalizar_dock() -> Page {
         // opt-in: mola interrompível na ampliação e no ocultar automático, rolagem com inércia na galeria de widgets
         flag("Animações com mola", "animacao_molas", "0", "A ampliação e o ocultar automático seguem uma mola que pode ser interrompida; a rolagem da galeria de widgets desliza com inércia."),
     ], "Itens e Animações", ""));
-    p.groups.push(g(vec![button("Ícones próprios", "Abrir a Pasta…", || {
-        let d = icones_dock_dir();
-        if d.is_empty() {
-            return;
-        }
-        let _ = std::fs::create_dir_all(&d);
-        shell_open(&d, None);
-    }, "Ponha um PNG com o nome do .exe (chrome.png, discord.png) ou do app (Google Chrome.png) nesta pasta para trocar o ícone dele no Dock. Imagens de 512 × 512 com a margem do Mac ficam melhores.")], "Ícones", ""));
+    let online_nota = tr_pick(
+        "Desligado por padrão. Quando ligado, Alterar Ícone… busca o catálogo do GitHub sob demanda.",
+        "Off by default. When enabled, Change Icon… searches the GitHub catalog on demand.",
+    );
+    let url_atual = setting(comum::icones_online::KEY_CATALOG_URL, "");
+    let url_rot = if url_atual.trim().is_empty() {
+        tr_pick("Padrão (GitHub)", "Default (GitHub)")
+    } else {
+        url_atual.clone()
+    };
+    let mi_key = comum::siri::le_chave(comum::icones_online::MACOSICONS_KEY_SLOT);
+    let mi_rot = if mi_key.trim().is_empty() {
+        tr_pick("Nenhuma (chave grátis de 50/mês)", "None (50/mo free key)")
+    } else {
+        comum::siri::chave_mascarada(mi_key.trim())
+    };
+    p.groups.push(g(vec![
+        button("Ícones próprios", "Abrir a Pasta…", || {
+            let d = icones_dock_dir();
+            if d.is_empty() {
+                return;
+            }
+            let _ = std::fs::create_dir_all(&d);
+            shell_open(&d, None);
+        }, "Ponha um PNG com o nome do .exe (chrome.png, discord.png) ou do app (Google Chrome.png) nesta pasta para trocar o ícone dele no Dock. Imagens de 512 × 512 com a margem do Mac ficam melhores."),
+        toggle(
+            &tr_pick("Catálogo online de ícones do macOS", "Online macOS icons catalog"),
+            || setting(comum::icones_online::KEY_ONLINE, "0") == "1",
+            |on| set_setting(comum::icones_online::KEY_ONLINE, if on { "1" } else { "0" }),
+            &online_nota,
+        ),
+        button(
+            &tr_pick("URL do catálogo", "Catalog URL"),
+            &tr_pick("Alterar…", "Change…"),
+            move || {
+                let atual = setting(comum::icones_online::KEY_CATALOG_URL, "");
+                let pre = if atual.trim().is_empty() {
+                    comum::icones_online::DEFAULT_CATALOG_URL.to_string()
+                } else {
+                    atual
+                };
+                crate::ask_text(
+                    &tr_pick("URL do catálogo", "Catalog URL"),
+                    &tr_pick(
+                        "Link HTTPS do index.json. Deixe vazio para voltar ao catálogo padrão do GitHub.",
+                        "HTTPS URL for index.json. Leave blank to reset to the default GitHub catalog.",
+                    ),
+                    &tr("Salvar"),
+                    false,
+                    Rc::new(|t: String| {
+                        let t = t.trim();
+                        if t.is_empty() || t == comum::icones_online::DEFAULT_CATALOG_URL {
+                            set_setting(comum::icones_online::KEY_CATALOG_URL, "");
+                        } else if comum::icones_online::parse_https_url(t).is_some() {
+                            set_setting(comum::icones_online::KEY_CATALOG_URL, t);
+                        }
+                        comum::icones_online::clear_cache();
+                        rebuild();
+                    }),
+                    &pre,
+                );
+            },
+            &url_rot,
+        ),
+        button(
+            &tr_pick("Chave da API macOSicons.com (opcional)", "macOSicons.com API key (optional)"),
+            &tr_pick("Definir…", "Set Key…"),
+            move || {
+                crate::ask_text(
+                    &tr_pick("Chave da API macOSicons.com", "macOSicons.com API Key"),
+                    &tr_pick(
+                        "Opcional: cole sua chave grátis (50 pedidos/mês) do macosicons.com. Fica cifrada com DPAPI neste PC. Deixe vazio para remover.",
+                        "Optional: paste your free 50/mo key from macosicons.com. Stored DPAPI-encrypted on this PC. Leave blank to remove.",
+                    ),
+                    &tr("Salvar"),
+                    true,
+                    Rc::new(|t: String| {
+                        comum::icones_online::save_macosicons_key(t.trim());
+                        rebuild();
+                    }),
+                    "",
+                );
+            },
+            &mi_rot,
+        ),
+        button(
+            &tr_pick("Cache de ícones", "Icon cache"),
+            &tr_pick("Limpar Cache", "Clear Cache"),
+            || {
+                comum::icones_online::clear_cache();
+                rebuild();
+            },
+            "",
+        ),
+    ], "Ícones", ""));
     p.groups.push(plain(buttons(vec![("Restaurar o Padrão", f0(|| {
         for k in ["dock_espaco", "dock_margem", "dock_folga", "dock_raio", "dock_opacidade"] {
             set_setting(k, "");
@@ -313,9 +400,20 @@ pub fn mesa_dock() -> Page {
         set_setting("cantos_tela", if on { "1" } else { "0" });
         rebuild();
     }, "Arredonda os cantos de cada monitor, como nas telas do Mac.");
-    let mut cantos_raio = def(slider("Raio dos cantos", 4.0, 40.0, || num_setting("cantos_tela_raio", 12.0), set_num("cantos_tela_raio"), "Pequeno", "Grande"), 12.0);
+    let mut cantos_raio = def(slider("Raio dos cantos", 1.0, 100.0, || num_setting("cantos_tela_raio", 12.0), set_num("cantos_tela_raio"), "Pequeno", "Grande"), 12.0);
     cantos_raio.enabled = cantos_on;
-    p.groups.push(g(vec![cantos, cantos_raio], "Cantos da Tela", ""));
+    // no controle é difícil acertar o número: dá para digitar
+    let raio = || num_setting("cantos_tela_raio", 12.0).round();
+    let mut cantos_exato = link_v("Valor exato", move || {
+        crate::ask_text(&tr("Raio dos cantos em pt (de 1 a 100)"), "", "OK", false, Rc::new(|v: String| {
+            if let Some(pt) = le_raio(&v) {
+                set_setting("cantos_tela_raio", &pt.to_string());
+                rebuild();
+            }
+        }), &raio().to_string());
+    }, 0, 0, move || format!("{} pt", raio()));
+    cantos_exato.enabled = cantos_on;
+    p.groups.push(g(vec![cantos, cantos_raio, cantos_exato], "Cantos da Tela", ""));
     let spi_arranging = |on: bool| unsafe {
         let _ = SystemParametersInfoW(SYSTEM_PARAMETERS_INFO_ACTION(0x0083), on as u32, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
     };
@@ -1071,6 +1169,8 @@ pub fn teclado() -> Page {
                 rebuild();
             }),
             note("Win+Shift+3 tela inteira, Win+Shift+4 região, Win+Shift+5 a barra de Captura de Tela (com as mesmas opções em Opções). Segure Ctrl para copiar em vez de salvar."),
+            flag1("Usar a Captura de Tela do WacOS", "captura_mac", "1"),
+            note("Desligado, Win+Shift+S, Win+Shift+3, 4 e 5 voltam para a ferramenta de captura do Windows."),
         ], "Capturas de Tela", ""));
     }
     p.groups.push(g0(vec![
@@ -1329,7 +1429,15 @@ pub fn experimental() -> Page {
     let mut direita = flag1("Botões da janela à direita", "semaforos_direita", "0");
     direita.detail = "Para quem vem do Windows: minimizar, ampliar e fechar ficam no canto direito da barra de título, com o fechar na ponta. Não vale nos apps com barra própria.".into();
     // pedido no Discord (IggY): escolher os apps que ficam sem os botões do Mac (janelas-excluidas.txt)
-    p.groups.push(g(vec![tit, propria, direita, crate::excluidas::linha()], "Janelas", ""));
+    // os cantos pelo próprio DWM (comum::cantos_dwm): liga pedindo o UAC para instalar o ajudante; recusado, volta
+    let cantos = toggle("Cantos do Mac em todos os apps", || setting("cantos_dwm", "0") == "1", |v| {
+        set_setting("cantos_dwm", if v { "1" } else { "0" });
+        if v && !comum::cantos_dwm::instalar_se_preciso() {
+            set_setting("cantos_dwm", "0");
+        }
+        rebuild();
+    }, "O Windows arredonda os cantos de todas as janelas com o raio do tema, inclusive no Chrome e nos apps Electron, com a borda e a sombra acompanhando. Pede permissão de administrador uma vez.");
+    p.groups.push(g(vec![tit, propria, direita, cantos, crate::excluidas::linha()], "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
     let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
     no_lugar.detail = "Os links para as Configurações do Windows (de apps, do Spotlight, do menu da área de trabalho) abrem a página equivalente daqui. O que só o Windows muda continua abrindo nele pelo botão \"Abrir no Windows…\".".into();
@@ -1664,4 +1772,17 @@ fn estilo_launchpad() -> Row {
     });
     r.detail = "Automático segue o tema: a grade em tela cheia no Sequoia e no Leopard, o painel Apps do Spotlight no Tahoe e no Golden Gate. O Painel Apps só existe no Tahoe e no Golden Gate; nos outros temas fica a grade.".into();
     r
+}
+/// "20", "20pt" ou "20 px", de 1 a 100
+fn le_raio(s: &str) -> Option<i32> {
+    s.trim().trim_end_matches(|c: char| c.is_ascii_alphabetic()).trim().parse::<i32>().ok().map(|v| v.clamp(1, 100))
+}
+
+#[cfg(test)]
+mod testes_cantos {
+    #[test]
+    fn raio_digitado() {
+        let v = ["20", " 8 px ", "15pt", "500", "0", "abc", ""].map(super::le_raio);
+        assert_eq!(v, [Some(20), Some(8), Some(15), Some(100), Some(1), None, None]);
+    }
 }

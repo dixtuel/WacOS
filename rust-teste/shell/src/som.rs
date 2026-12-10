@@ -59,11 +59,11 @@ enum HitId {
     Slider,
     App(usize),
 }
-struct Glass {
-    wnd: HWND,
-    back: HWND,
-    s: ui::GpuSurface,
-    glass: bool,
+pub(crate) struct Glass {
+    pub(crate) wnd: HWND,
+    pub(crate) back: HWND,
+    pub(crate) s: ui::GpuSurface,
+    pub(crate) glass: bool,
 }
 impl Default for Glass {
     fn default() -> Self {
@@ -492,7 +492,7 @@ unsafe extern "system" fn back_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
     }
     DefWindowProcW(h, m, w_, l)
 }
-unsafe fn make_glass(g: &mut Glass, hi: HINSTANCE, cls: PCWSTR, proc_: WNDPROC, click_through: bool, title: PCWSTR) -> bool {
+pub(crate) unsafe fn make_glass(g: &mut Glass, hi: HINSTANCE, cls: PCWSTR, proc_: WNDPROC, click_through: bool, title: PCWSTR) -> bool {
     RegisterClassW(&WNDCLASSW { lpfnWndProc: proc_, hInstance: hi, lpszClassName: cls, hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(), ..Default::default() });
     RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(back_proc), hInstance: hi, lpszClassName: w!("ShellSomFundo"), ..Default::default() });
     let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOREDIRECTIONBITMAP | if click_through { WS_EX_NOACTIVATE | WS_EX_TRANSPARENT } else { WINDOW_EX_STYLE(0) };
@@ -521,7 +521,7 @@ unsafe fn make_glass(g: &mut Glass, hi: HINSTANCE, cls: PCWSTR, proc_: WNDPROC, 
     apps::ours().push(g.back);
     true
 }
-fn glass_shape(g: &Glass, wpx: i32, hpx: i32, rpx: f32, tint: Cor, opacity: f32, scale: f32, cx: f32, cy: f32) {
+pub(crate) fn glass_shape(g: &Glass, wpx: i32, hpx: i32, rpx: f32, tint: Cor, opacity: f32, scale: f32, cx: f32, cy: f32) {
     if !g.glass {
         return;
     }
@@ -532,13 +532,13 @@ fn glass_shape(g: &Glass, wpx: i32, hpx: i32, rpx: f32, tint: Cor, opacity: f32,
     }
     backdrop::fade(g.back, opacity, scale, cx, cy);
 }
-fn glass_place(g: &Glass, x: i32, y: i32, w_: i32, h: i32, activate: bool) {
+pub(crate) fn glass_place(g: &Glass, x: i32, y: i32, w_: i32, h: i32, activate: bool) {
     unsafe {
         let _ = SetWindowPos(g.back, HWND_TOPMOST, x, y, w_, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let _ = SetWindowPos(g.wnd, HWND_TOPMOST, x, y, w_, h, SWP_SHOWWINDOW | if activate { SET_WINDOW_POS_FLAGS(0) } else { SWP_NOACTIVATE });
     }
 }
-fn glass_hide(g: &Glass) {
+pub(crate) fn glass_hide(g: &Glass) {
     unsafe {
         let _ = ShowWindow(g.wnd, SW_HIDE);
         let _ = ShowWindow(g.back, SW_HIDE);
@@ -547,17 +547,17 @@ fn glass_hide(g: &Glass) {
 
 // ================= desenho comum
 const BLUE: Cor = Cor { r: 0.04, g: 0.52, b: 1.0, a: 1.0 };
-struct Pal {
-    tint: Cor,
-    text: Cor,
-    text2: Cor,
-    sep: Cor,
-    hover: Cor,
+pub(crate) struct Pal {
+    pub(crate) tint: Cor,
+    pub(crate) text: Cor,
+    pub(crate) text2: Cor,
+    pub(crate) sep: Cor,
+    pub(crate) hover: Cor,
     track: Cor,
     circle: Cor,
     circle_glyph: Cor,
 }
-fn colors() -> Pal {
+pub(crate) fn colors() -> Pal {
     if ui::dark() {
         return Pal { tint: col(0.13, 0.13, 0.14, 0.62), text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.48), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10), track: col(1.0, 1.0, 1.0, 0.18), circle: col(1.0, 1.0, 1.0, 0.16), circle_glyph: col(1.0, 1.0, 1.0, 0.88) };
     }
@@ -593,7 +593,7 @@ fn tfs() -> &'static [IDWriteTextFormat; 4] {
         [mk(13.0, DWRITE_FONT_WEIGHT_BOLD), mk(12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD), mk(13.0, DWRITE_FONT_WEIGHT_NORMAL), mk(11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD)]
     })
 }
-fn layer(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>) {
+pub(crate) fn layer(dc: &ID2D1DeviceContext, op: f32, mask: Option<ID2D1Geometry>) {
     let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(mask), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
     unsafe { dc.PushLayer(&lp, None) };
 }
@@ -637,7 +637,7 @@ fn sep_y3() -> f32 {
 fn menu_h() -> f32 {
     sep_y3() + 33.0
 }
-fn menu_r() -> f32 {
+pub(crate) fn menu_r() -> f32 {
     if liquid::on() {
         14.0
     } else {

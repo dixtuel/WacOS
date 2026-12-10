@@ -97,7 +97,7 @@ fn exe_of(pid: u32) -> String {
 fn nap_on() -> bool {
     shell::setting("app_nap", "1") != "0"
 }
-const SEMPRE: [&str; 13] = ["wacosshell.exe", "wacoswindow32host.exe", "explorer.exe", "dwm.exe", "searchhost.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe", "lockapp.exe", "taskmgr.exe", "obs64.exe", "obs32.exe"];
+const SEMPRE: [&str; 14] = ["wacosshell.exe", "wacoswindow32host.exe", "explorer.exe", "dwm.exe", "searchhost.exe", "searchapp.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "textinputhost.exe", "applicationframehost.exe", "lockapp.exe", "taskmgr.exe", "obs64.exe", "obs32.exe"];
 fn excluded(exe: &str) -> bool {
     if SEMPRE.contains(&exe) {
         return true;
