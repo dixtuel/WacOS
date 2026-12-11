@@ -969,6 +969,22 @@ fn nav(dir: i32) {
     invalidate();
 }
 
+fn ics_property_time(key: &str, value: &str) -> (i64, bool) {
+    use chrono::TimeZone;
+    let zone = key.split(';').find_map(|part| part.strip_prefix("TZID="));
+    match zone {
+        Some(zone) if value.len() != 8 && !value.ends_with('Z') => {
+            let date = chrono::NaiveDateTime::parse_from_str(value, "%Y%m%dT%H%M%S").ok();
+            let zone = zone.trim_matches('"').parse::<chrono_tz::Tz>().ok();
+            let minutes = date.zip(zone).and_then(|(date, zone)| {
+                zone.from_local_datetime(&date).earliest().map(|t| t.timestamp().div_euclid(60))
+            });
+            (minutes.unwrap_or(0), false)
+        }
+        _ => ics_time(value),
+    }
+}
+
 fn ics_time(v: &str) -> (i64, bool) {
     let all_day = v.len() == 8;
     if v.len() < 8 {
@@ -1059,11 +1075,11 @@ fn import_ics() {
                 n += 1;
             }
         } else if dentro && k == "DTSTART" {
-            let (t, ad) = ics_time(val);
+            let (t, ad) = ics_property_time(key, val);
             cur.start = t;
             cur.all_day = ad || key.contains("VALUE=DATE");
         } else if dentro && k == "DTEND" {
-            cur.end = ics_time(val).0;
+            cur.end = ics_property_time(key, val).0;
         } else if dentro && k == "DURATION" {
             duration = ics_duration(val);
         } else if dentro && k == "SUMMARY" {

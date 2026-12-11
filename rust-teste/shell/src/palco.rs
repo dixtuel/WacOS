@@ -1,18 +1,12 @@
-//! palco.cpp: o Organizador Visual (Stage Manager do Mac). Ligado (organizador=1): só o app da frente fica no palco; os
-//! outros vão para uma faixa à esquerda, com a miniatura ao vivo da janela e o ícone do app, agrupados por app.
-//! O motor é o porte do stage-manager-for-windows de e1roy (licença MIT, Copyright (c) 2026 Renkai: o texto inteiro está
-//! em THIRD-PARTY-NOTICES.md): as janelas que saem do palco são ESTACIONADAS logo fora da área de trabalho (só movidas),
-//! não minimizadas; cada mudança vai para um diário (palco-estacionadas.txt) para voltar depois de uma queda; os diálogos
-//! andam junto com a dona; a que o app trouxe de volta sozinho é estacionada de novo; a que não chega em casa é mandada
-//! de novo e, por fim, encaixada na tela. O modelo (palco, grupos da faixa, de onde o app veio, recentes) segue o
-//! stage.go dele. Só o monitor principal; sem as animações de voo, o arrastar de cartões e a visão geral.
-//! Animação da faixa (pedido no Discord, 04/12/2026: "aparece do lado de forma seca"): cartão novo entra deslizando da
-//! esquerda com fade, os cartões que mudam de lugar andam até o novo com mola, e a faixa trazida pela borda esquerda
-//! (por cima das janelas) desliza para dentro. Tudo no ritmo da tela (ui::frame_clock); Reduzir Movimento corta seco.
+//! palco.rs: Organizador Visual (Stage Manager do macOS Sequoia/Tahoe).
+//! Motor de estacionamento fora da tela (baseado em stage-manager-for-windows de e1roy, licença MIT)
+//! combinado com renderização 3D em GPU (D3D11 4x MSAA + DirectComposition), animações de voo e molas,
+//! pilhas de múltiplas janelas, arrastar para agrupar, menu de contexto e ajustes do macOS.
 #![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use comum::ctxmenu::{self, Item as MItem};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
@@ -26,27 +20,26 @@ use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-use crate::{anim, apps, log, mesa, shell, ui};
-
-/// quadro da animação da faixa (ui::frame_clock)
-const WM_PALCO_FRAME: u32 = WM_APP + 61;
-/// quanto o cartão novo vem de fora, e a faixa trazida pela borda (pt)
-const ENTRA_DX: f32 = 46.0;
-const SOBE_DX: f32 = 120.0;
-/// duração da entrada (fade + deslize) e da subida da faixa pela borda
-const ENTRA_MS: f64 = 320.0;
-const SOBE_MS: f64 = 260.0;
+use crate::palco_gpu::{self, FlyCard, SmSpring, StripTileRender};
+use crate::{anim, apps, dock, log, mesa, shell, ui};
 
 const T_FRENTE: usize = 1;
 const T_REFRESH: usize = 2;
 const T_BORDA: usize = 3;
 const T_LOGO: usize = 4;
-const STRIP_W: f32 = 190.0;
-const THUMB_W: f32 = 138.0;
-const THUMB_H: f32 = 92.0;
+const T_FLY_GUARD: usize = 5;
+const WM_SM_FRAME: u32 = WM_APP + 198;
+/// quadro da animação 2D clássica da faixa (build-67)
+const WM_PALCO_FRAME: u32 = WM_APP + 61;
+const ENTRA_DX: f32 = 46.0;
+const SOBE_DX: f32 = 120.0;
+const ENTRA_MS: f64 = 320.0;
+const SOBE_MS: f64 = 260.0;
+const STRIP_W: f32 = 204.0;
+const THUMB_W: f32 = 148.0;
+const THUMB_H: f32 = 98.0;
 const ICON: f32 = 30.0;
-const GAP: f32 = 26.0;
-const LEFT: f32 = 10.0;
+const GAP: f32 = 24.0;
 const MAX_TILES: usize = 6;
 /// depois de uma troca, o palco não é "podado" nem estaciona nada (stage.SettleTime)
 const ASSENTAR_MS: u32 = 1000;
@@ -55,6 +48,32 @@ const NOVA_MS: u32 = 1500;
 /// closeGrace: fechou uma janela do palco, a frente vai para a outra janela dele
 const FECHOU_MS: u32 = 1000;
 const FOLGA: i32 = 160;
+
+fn show_recent_apps() -> bool {
+    shell::setting("palco_recentes", "1") != "0"
+}
+fn one_at_a_time() -> bool {
+    shell::setting("palco_janelas", "todas") == "uma"
+}
+fn parse_gpu_mode(v: &str) -> bool {
+    v == "macos"
+}
+fn gpu_mode() -> bool {
+    parse_gpu_mode(&shell::setting("palco_visual", "classico"))
+}
+fn classic_slide_dir(right: bool) -> f32 {
+    if right { -1.0 } else { 1.0 }
+}
+fn strip_on_right() -> bool {
+    dock::posicao() == 1
+}
+pub fn window_key(app: &str, h: HWND, one_each: bool) -> String {
+    if one_each {
+        format!("{app}#{:x}", hk(h))
+    } else {
+        app.to_string()
+    }
+}
 
 fn agora() -> u32 {
     unsafe { GetTickCount() }
@@ -71,6 +90,7 @@ fn hw(k: isize) -> HWND {
 struct Jan {
     h: HWND,
     app: String,
+    key: String,
     pid: u32,
     r: RECT,
 }
@@ -179,7 +199,9 @@ fn janela_de_app(h: HWND) -> Option<Jan> {
         }
         let mut r = RECT::default();
         let _ = GetWindowRect(h, &mut r);
-        Some(Jan { h, pid, app: app_de(h, &cls, pid), r })
+        let app = app_de(h, &cls, pid);
+        let key = window_key(&app, h, one_at_a_time());
+        Some(Jan { h, pid, app, key, r })
     }
 }
 fn moldura(h: HWND) -> RECT {
@@ -720,10 +742,24 @@ fn anterior() -> Grupo {
 #[derive(Clone)]
 struct Tile {
     grupo: usize,
+    key: String,
     win: HWND,
+    wins: Vec<HWND>,
     apps: Vec<String>,
+    label: String,
     thumb: RectF,
     icon: RectF,
+    icon_rects: Vec<RectF>,
+}
+#[derive(Clone, Copy)]
+struct TileAnim {
+    y: SmSpring,
+    hover: SmSpring,
+}
+struct PendingBring {
+    entram: Vec<HWND>,
+    foco: HWND,
+    ativar: bool,
 }
 struct S {
     strip: HWND,
@@ -750,9 +786,23 @@ struct S {
     hover: Option<usize>,
     raised: bool,
     icons: HashMap<String, ID2D1Bitmap>,
-    /// animação de cada cartão, pela janela dele: (y de onde sai, y para onde vai, início em ms, é novo)
+    tile_anim: HashMap<String, TileAnim>,
+    slide: SmSpring,
+    clock_on: bool,
+    last_frame_ms: f64,
+    flying_hwnds: HashSet<isize>,
+    pending_bring: Option<PendingBring>,
+    refresh_cursor: usize,
+    drag_tile: Option<usize>,
+    dragging: bool,
+    drag_start: POINT,
+    drag_last_over: bool,
+    last_recentes: bool,
+    last_uma: bool,
+    last_visual: bool,
+    last_right: bool,
+    last_mesa_ic: bool,
     mov: HashMap<isize, (f32, f32, f64, bool)>,
-    /// início da subida da faixa pela borda esquerda (0 = parada)
     sobe_t0: f64,
     animando: bool,
 }
@@ -783,11 +833,83 @@ fn s() -> &'static mut S {
         hover: None,
         raised: false,
         icons: HashMap::new(),
+        tile_anim: HashMap::new(),
+        slide: SmSpring::at(1.0, 18.0),
+        clock_on: false,
+        last_frame_ms: 0.0,
+        flying_hwnds: HashSet::new(),
+        pending_bring: None,
+        refresh_cursor: 0,
+        drag_tile: None,
+        dragging: false,
+        drag_start: POINT::default(),
+        drag_last_over: false,
+        last_recentes: true,
+        last_uma: false,
+        last_visual: true,
+        last_right: false,
+        last_mesa_ic: true,
         mov: HashMap::new(),
         sobe_t0: 0.0,
         animando: false,
     })
 }
+
+pub fn split_group_list(grupos: &mut Vec<Grupo>, gi: usize) -> bool {
+    if gi >= grupos.len() || grupos[gi].len() <= 1 {
+        return false;
+    }
+    let g = grupos.remove(gi);
+    for (offset, k) in g.into_iter().enumerate() {
+        grupos.insert(gi + offset, vec![k]);
+    }
+    true
+}
+
+pub fn split_stage_list(palco: &mut Vec<String>, grupos: &mut Vec<Grupo>, keep_key: &str) -> bool {
+    if palco.len() <= 1 {
+        return false;
+    }
+    let keep = if palco.iter().any(|k| k == keep_key) {
+        keep_key.to_string()
+    } else {
+        palco[0].clone()
+    };
+    let rest: Vec<String> = palco.iter().filter(|k| *k != &keep).cloned().collect();
+    *palco = vec![keep];
+    for (i, k) in rest.into_iter().enumerate() {
+        grupos.insert(i, vec![k]);
+    }
+    true
+}
+
+/// Computes adaptive card rects and icon slot centers in strip DIP coordinates.
+pub fn compute_tile_rects(n: usize, hh: f32, right_side: bool) -> Vec<(RectF, f32)> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let pad_y = 20.0f32;
+    let base_total = n as f32 * THUMB_H + (n.saturating_sub(1) as f32) * GAP;
+    let avail = (hh - pad_y * 2.0).max(60.0);
+    let fit = if base_total > avail { (avail / base_total).clamp(0.45, 1.0) } else { 1.0 };
+    let tw = THUMB_W * fit;
+    let th = THUMB_H * fit;
+    let gap = GAP * fit;
+    let total = n as f32 * th + (n.saturating_sub(1) as f32) * gap;
+    let mut y = pad_y.max((hh - total) * 0.5);
+    let x0 = if right_side {
+        STRIP_W - 22.0 - tw
+    } else {
+        22.0
+    };
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        out.push((rf(x0, y, x0 + tw, y + th), fit));
+        y += th + gap;
+    }
+    out
+}
+
 /// estacionada: pelo monitor da casa
 fn no_principal(j: &Jan) -> bool {
     let r = s().vagas.get(&hk(j.h)).map(|v| v.casa).unwrap_or(j.r);
@@ -803,6 +925,7 @@ fn lista() {
         st.vista.entry(*k).or_insert(now);
     }
     st.vista.retain(|k, _| vivas.contains(k));
+    palco_gpu::prune_textures(&vivas);
 }
 fn acha_jan(h: HWND) -> Option<Jan> {
     s().jan.iter().find(|j| j.h == h).cloned()
@@ -814,23 +937,208 @@ fn estacionada_(h: HWND) -> bool {
 fn apps_presentes() -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
     for j in &s().jan {
-        if !v.contains(&j.app) {
-            v.push(j.app.clone());
+        if !v.contains(&j.key) {
+            v.push(j.key.clone());
         }
     }
     v
 }
+
+fn app_label_for_window(h: HWND, fallback: &str) -> String {
+    if let Some(ap) = apps::of_window(h) {
+        if !ap.name.is_empty() {
+            return ap.name.clone();
+        }
+    }
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetWindowTextW(h, &mut buf) };
+    if n > 0 {
+        let t = String::from_utf16_lossy(&buf[..n as usize]);
+        if !t.is_empty() {
+            return t;
+        }
+    }
+    fallback
+        .rsplit('\\')
+        .next()
+        .unwrap_or(fallback)
+        .trim_end_matches(".EXE")
+        .trim_end_matches(".exe")
+        .to_string()
+}
+
+fn build_tiles() {
+    let st = s();
+    let k = sc().max(0.5);
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(st.strip, &mut wr);
+    }
+    let hh = ((wr.bottom - wr.top) as f32 / k).max(120.0);
+    let right = strip_on_right();
+
+    let mut raw: Vec<Tile> = Vec::new();
+    for gi in 0..st.grupos.len() {
+        if raw.len() >= MAX_TILES {
+            break;
+        }
+        let mut wins: Vec<HWND> = Vec::new();
+        let mut app_ids: Vec<String> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for key in &st.grupos[gi] {
+            for j in st.jan.iter().filter(|j| j.key == *key) {
+                if wins.len() < 3 && !wins.contains(&j.h) {
+                    wins.push(j.h);
+                }
+                if let Some(ap) = apps::of_window(j.h) {
+                    if !app_ids.contains(&ap.id) {
+                        app_ids.push(ap.id.clone());
+                    }
+                }
+                let nm = app_label_for_window(j.h, &j.app);
+                if !nm.is_empty() && !names.contains(&nm) {
+                    names.push(nm);
+                }
+            }
+        }
+        if let Some(&first_win) = wins.first() {
+            let label = match names.len() {
+                0 => String::new(),
+                1 => names[0].clone(),
+                _ => format!("{} + {}", names[0], names[1]),
+            };
+            raw.push(Tile {
+                grupo: gi,
+                key: st.grupos[gi].first().cloned().unwrap_or_default(),
+                win: first_win,
+                wins,
+                apps: app_ids,
+                label,
+                thumb: rf(0.0, 0.0, 0.0, 0.0),
+                icon: rf(0.0, 0.0, 0.0, 0.0),
+                icon_rects: Vec::new(),
+            });
+        }
+    }
+
+    let rects = compute_tile_rects(raw.len(), hh, right);
+    for (i, t) in raw.iter_mut().enumerate() {
+        let (tr, fit) = rects[i];
+        t.thumb = tr;
+        let ic = ICON * fit.max(0.72);
+        let n_ic = t.apps.len().clamp(1, 3) as f32;
+        let step = ic * 0.72;
+        let total_w = ic + (n_ic - 1.0) * step;
+        let cx = (tr.left + tr.right) * 0.5;
+        let start_x = cx - total_w * 0.5;
+        let y_top = tr.bottom - ic * 0.65;
+        t.icon = rf(start_x, y_top, start_x + total_w, y_top + ic);
+        t.icon_rects.clear();
+        for ii in 0..t.apps.len().min(3) {
+            let x0 = start_x + ii as f32 * step;
+            t.icon_rects.push(rf(x0, y_top, x0 + ic, y_top + ic));
+        }
+
+        let target_y = tr.top;
+        let hover_target = if st.hover == Some(i) { 1.0 } else { 0.0 };
+        let entry = st.tile_anim.entry(t.key.clone()).or_insert_with(|| TileAnim {
+            y: SmSpring::at(target_y, 20.0),
+            hover: SmSpring::at(hover_target, 22.0),
+        });
+        entry.y.set_target(target_y);
+        entry.hover.set_target(hover_target);
+    }
+
+    let alive_keys: HashSet<String> = raw.iter().map(|t| t.key.clone()).collect();
+    st.tile_anim.retain(|k, _| alive_keys.contains(k));
+    st.tiles = raw;
+}
+
+fn ensure_strip_clock() {
+    let st = s();
+    if st.strip.0.is_null() || !st.on {
+        return;
+    }
+    let needs = gpu_mode()
+        && (!st.slide.is_settled()
+            || st.tile_anim.values().any(|ta| !ta.y.is_settled() || !ta.hover.is_settled()));
+    if needs && !st.clock_on {
+        st.clock_on = true;
+        st.last_frame_ms = anim::now();
+        ui::frame_clock(st.strip, WM_SM_FRAME, true);
+    } else if !needs && st.clock_on {
+        st.clock_on = false;
+        ui::frame_clock(st.strip, WM_SM_FRAME, false);
+    }
+}
+
+fn window_screen_rect(h: HWND) -> RectF {
+    let r = moldura(h);
+    if r.right > r.left && r.bottom > r.top {
+        rf(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32)
+    } else {
+        let mut wr = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(h, &mut wr);
+        }
+        rf(wr.left as f32, wr.top as f32, wr.right as f32, wr.bottom as f32)
+    }
+}
+
+fn strip_rect_in_screen(thumb: RectF) -> RectF {
+    let st = s();
+    let k = sc().max(0.5);
+    let mut sr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(st.strip, &mut sr);
+    }
+    rf(
+        sr.left as f32 + thumb.left * k,
+        sr.top as f32 + thumb.top * k,
+        sr.left as f32 + thumb.right * k,
+        sr.top as f32 + thumb.bottom * k,
+    )
+}
+
+fn commit_fly_bring() {
+    let Some(pb) = s().pending_bring.take() else { return };
+    traz(&pb.entram);
+    if pb.ativar && !pb.foco.0.is_null() {
+        shell::traz_pra_frente(pb.foco);
+        unsafe {
+            let _ = SetForegroundWindow(pb.foco);
+        }
+    }
+}
+
+fn finish_fly_cb() {
+    let st = s();
+    if !st.strip.0.is_null() {
+        unsafe {
+            let _ = KillTimer(st.strip, T_FLY_GUARD);
+        }
+    }
+    if st.pending_bring.is_some() {
+        commit_fly_bring();
+    }
+    st.flying_hwnds.clear();
+    pinta();
+}
+
 /// leva `prox` ao palco: estaciona as do que sai, traz as do que entra, e a `foco` vai para a frente (se ativar)
 fn troca_palco(prox: Vec<String>, mut foco: HWND, ativar: bool) {
     if s().ocupado {
         return;
     }
     s().ocupado = true;
+    if palco_gpu::is_flying() {
+        palco_gpu::finish_fly();
+    }
     lista();
     let vem = |a: &str| prox.iter().any(|p| p == a);
     let (mut saem, mut entram) = (Vec::new(), Vec::new());
     for j in &s().jan {
-        if vem(&j.app) {
+        if vem(&j.key) {
             if estacionada_(j.h) {
                 entram.push(j.h);
             }
@@ -839,14 +1147,145 @@ fn troca_palco(prox: Vec<String>, mut foco: HWND, ativar: bool) {
         }
     }
     if ativar && foco.0.is_null() {
-        if let Some(j) = s().jan.iter().find(|j| vem(&j.app)) {
+        if let Some(j) = s().jan.iter().find(|j| vem(&j.key)) {
             foco = j.h;
         }
     }
-    // a que vai para a frente vem primeiro (as outras na ordem em que estavam)
     if let Some(i) = entram.iter().position(|&h| h == foco) {
         entram[..=i].rotate_right(1);
     }
+
+    let use_fly = gpu_mode()
+        && !anim::reduce_motion()
+        && palco_gpu::available()
+        && (!saem.is_empty() || !entram.is_empty());
+
+    let mut fly_cards: Vec<FlyCard> = Vec::new();
+    let right = strip_on_right();
+    let dir = if right { -1.0f32 } else { 1.0f32 };
+    let yaw_strip = (24.0 * dir).to_radians();
+
+    let k = sc().max(0.5);
+    if use_fly {
+        build_tiles();
+
+        // Snapshot pre-switch strip positions & captures for incoming windows
+        for &eh in &entram {
+            let _ = palco_gpu::capture_window(eh, true);
+            let casa = s().vagas.get(&hk(eh)).map(|v| na_mesa(v.casa)).unwrap_or_else(|| {
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(eh, &mut r);
+                }
+                r
+            });
+            let to = rf(casa.left as f32, casa.top as f32, casa.right as f32, casa.bottom as f32);
+            let from = s()
+                .tiles
+                .iter()
+                .find(|t| t.wins.contains(&eh))
+                .map(|t| strip_rect_in_screen(t.thumb))
+                .unwrap_or_else(|| {
+                    let wa = area_principal();
+                    let sx = if right { wa.right as f32 - 170.0 * k } else { wa.left as f32 + 22.0 * k };
+                    let sy = (wa.top + wa.bottom) as f32 * 0.5 - 48.0 * k;
+                    rf(sx, sy, sx + 148.0 * k, sy + 98.0 * k)
+                });
+            fly_cards.push(FlyCard {
+                hwnd: eh,
+                from,
+                to,
+                from_yaw: yaw_strip,
+                to_yaw: 0.0,
+                from_r: 10.0,
+                to_r: 8.0,
+                arc_x: 18.0 * dir,
+                arc_y: -26.0,
+                incoming: true,
+                spring: SmSpring::at(0.0, 15.5),
+            });
+        }
+
+        // Snapshot live visible positions & fresh captures for outgoing windows
+        let mut out_from: Vec<(HWND, RectF)> = Vec::new();
+        for &sh in &saem {
+            if sh != foco {
+                let _ = palco_gpu::capture_window(sh, true);
+                out_from.push((sh, window_screen_rect(sh)));
+            }
+        }
+
+        // Apply logical switch and compute post-switch strip destination rects
+        troca(&prox);
+        build_tiles();
+
+        for (sh, from) in out_from {
+            let to = s()
+                .tiles
+                .iter()
+                .find(|t| t.wins.contains(&sh))
+                .map(|t| strip_rect_in_screen(t.thumb))
+                .unwrap_or_else(|| {
+                    let wa = area_principal();
+                    let sx = if right { wa.right as f32 - 170.0 * k } else { wa.left as f32 + 22.0 * k };
+                    let sy = wa.top as f32 + 40.0 * k;
+                    rf(sx, sy, sx + 148.0 * k, sy + 98.0 * k)
+                });
+            fly_cards.push(FlyCard {
+                hwnd: sh,
+                from,
+                to,
+                from_yaw: 0.0,
+                to_yaw: yaw_strip,
+                from_r: 8.0,
+                to_r: 10.0,
+                arc_x: -14.0 * dir,
+                arc_y: 18.0,
+                incoming: false,
+                spring: SmSpring::at(0.0, 16.5),
+            });
+        }
+
+        for fc in &mut fly_cards {
+            fc.spring.set_target(1.0);
+            s().flying_hwnds.insert(hk(fc.hwnd));
+        }
+
+        let mon = mon_info(principal()).rcMonitor;
+        let k = sc().max(0.5);
+        s().pending_bring = Some(PendingBring { entram: entram.clone(), foco, ativar });
+
+        if palco_gpu::start_fly(mon, k, fly_cards, commit_fly_bring, finish_fly_cb) {
+            for &h in &saem {
+                if h != foco {
+                    estaciona(h);
+                }
+            }
+            if !s().strip.0.is_null() {
+                unsafe {
+                    SetTimer(s().strip, T_FLY_GUARD, 700, None);
+                }
+            }
+            let nomes: Vec<String> = prox
+                .iter()
+                .map(|a| {
+                    s().jan
+                        .iter()
+                        .find(|j| j.key == *a)
+                        .map(|j| app_label_for_window(j.h, &j.app))
+                        .unwrap_or_else(|| a.clone())
+                })
+                .collect();
+            log!("organizador: no palco {} ({} saem, {} entram, {} estacionadas)", nomes.join(", "), saem.len(), entram.len(), s().vagas.len());
+            s().ocupado = false;
+            pinta();
+            return;
+        } else {
+            s().flying_hwnds.clear();
+            s().pending_bring = None;
+        }
+    }
+
     traz(&entram);
     for &h in &saem {
         if h != foco {
@@ -860,7 +1299,16 @@ fn troca_palco(prox: Vec<String>, mut foco: HWND, ativar: bool) {
             let _ = SetForegroundWindow(foco);
         }
     }
-    let nomes: Vec<String> = prox.iter().map(|a| s().jan.iter().find(|j| j.app == *a).and_then(|j| apps::of_window(j.h)).map(|ap| ap.name.clone()).unwrap_or_else(|| a.clone())).collect();
+    let nomes: Vec<String> = prox
+        .iter()
+        .map(|a| {
+            s().jan
+                .iter()
+                .find(|j| j.key == *a)
+                .map(|j| app_label_for_window(j.h, &j.app))
+                .unwrap_or_else(|| a.clone())
+        })
+        .collect();
     log!("organizador: no palco {} ({} saem, {} entram, {} estacionadas)", nomes.join(", "), saem.len(), entram.len(), s().vagas.len());
     s().ocupado = false;
     pinta();
@@ -874,15 +1322,14 @@ fn atualiza() {
     persegue();
     lista();
     for h in fugidas() {
-        // voltou sozinha: se o app não está no palco, estaciona de novo
         if let Some(j) = acha_jan(h) {
-            if h != unsafe { GetForegroundWindow() } && !no_palco(&j.app) {
+            if h != unsafe { GetForegroundWindow() } && !no_palco(&j.key) {
                 estaciona(h);
             }
         }
     }
     let now = agora();
-    let visiveis: HashSet<String> = s().jan.iter().filter(|j| !estacionada_(j.h)).map(|j| j.app.clone()).collect();
+    let visiveis: HashSet<String> = s().jan.iter().filter(|j| !estacionada_(j.h)).map(|j| j.key.clone()).collect();
     // o app do palco fechou (ou foi minimizado): sai, e o anterior volta (refill)
     if !assentando() {
         let foram: Vec<String> = s().palco.iter().filter(|a| !visiveis.contains(*a)).cloned().collect();
@@ -892,7 +1339,6 @@ fn atualiza() {
         if !foram.is_empty() && s().palco.is_empty() {
             let fg = dono_raiz(unsafe { GetForegroundWindow() });
             if acha_jan(fg).is_none_or(|j| estacionada_(j.h)) {
-                // a frente não ficou com outra janela deste monitor
                 let ant = anterior();
                 if !ant.is_empty() {
                     faixa_com(&apps_presentes());
@@ -908,7 +1354,7 @@ fn atualiza() {
         let js = s().jan.clone();
         for j in js {
             let vista = s().vista.get(&hk(j.h)).copied().unwrap_or(now);
-            if !no_palco(&j.app) && !estacionada_(j.h) && j.h != fg && now.wrapping_sub(vista) > NOVA_MS {
+            if !no_palco(&j.key) && !estacionada_(j.h) && j.h != fg && now.wrapping_sub(vista) > NOVA_MS {
                 estaciona(j.h);
             }
         }
@@ -957,7 +1403,6 @@ fn assenta_frente() {
     let raiz = dono_raiz(h);
     lista();
     let Some(j) = acha_jan(raiz) else {
-        // ainda não é janela de app (abrindo): tenta mais algumas vezes
         st.fg_tentativas += 1;
         if st.fg_tentativas < 6 && unsafe { IsWindow(h).as_bool() } {
             unsafe { SetTimer(st.strip, T_FRENTE, 70, None) };
@@ -967,7 +1412,7 @@ fn assenta_frente() {
         return;
     };
     st.fg_pendente = HWND::default();
-    if no_palco(&j.app) {
+    if no_palco(&j.key) {
         st.fechou = None;
         if estacionada_(j.h) {
             traz(&[j.h]);
@@ -978,7 +1423,7 @@ fn assenta_frente() {
     // fechou uma janela do palco e o Windows passou a frente para outro app: o palco fica com a outra janela dele
     if let Some((fh, em)) = st.fechou {
         if agora().wrapping_sub(em) < FECHOU_MS {
-            if let Some(o) = st.jan.iter().find(|o| o.h != fh && !estacionada_(o.h) && no_palco(&o.app)) {
+            if let Some(o) = st.jan.iter().find(|o| o.h != fh && !estacionada_(o.h) && no_palco(&o.key)) {
                 st.fechou = None;
                 shell::traz_pra_frente(o.h);
                 unsafe {
@@ -989,7 +1434,7 @@ fn assenta_frente() {
         }
     }
     st.fechou = None;
-    troca_palco(grupo_completo(&j.app), j.h, false);
+    troca_palco(grupo_completo(&j.key), j.h, false);
 }
 unsafe extern "system" fn na_frente(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
     let st = s();
@@ -997,7 +1442,7 @@ unsafe extern "system" fn na_frente(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32,
         return;
     }
     if mesa::is_desk_window(h) || apps::is_shell_window(h) {
-        return; // a mesa e as janelas do WacOS não mudam o palco
+        return;
     }
     st.fg_pendente = h;
     st.fg_tentativas = 0;
@@ -1009,16 +1454,15 @@ unsafe extern "system" fn no_objeto(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32
         return;
     }
     if ev == EVENT_OBJECT_DESTROY || ev == EVENT_OBJECT_HIDE {
-        // noteClosed
         if let Some(j) = acha_jan(h) {
-            if !estacionada_(h) && no_palco(&j.app) {
+            if !estacionada_(h) && no_palco(&j.key) {
                 st.fechou = Some((h, agora()));
             }
         }
     } else if GetAncestor(h, GA_ROOT) != h {
         return;
     }
-    SetTimer(st.strip, T_LOGO, 120, None); // refreshSoon
+    SetTimer(st.strip, T_LOGO, 120, None);
 }
 // ---------------------------------------------------------------- a faixa
 fn sc() -> f32 {
@@ -1034,11 +1478,12 @@ fn clear_thumbs() {
         }
     }
 }
-/// logo acima da mesa: abaixo de todas as janelas dos apps
+/// logo acima da mesa: abaixo de todas as janelas dos apps (esquerda ou direita conforme Dock)
 fn place_strip() {
     let st = s();
     let wa = area_principal();
     let w_ = (STRIP_W * sc()).round() as i32;
+    let x_pos = if strip_on_right() { wa.right - w_ } else { wa.left };
     unsafe {
         let mut desk = HWND::default();
         let mut x = GetWindow(GetDesktopWindow(), GW_CHILD).unwrap_or_default();
@@ -1052,70 +1497,49 @@ fn place_strip() {
         if after == st.strip {
             after = HWND::default();
         }
-        // Issue #141 (a faixa piscava com o Organizador ligado): a atualização roda a cada 1,5 s e a cada evento de janela,
-        // e cada chamada reposicionava e reordenava a faixa mesmo parada no lugar certo: o DWM recompunha a pilha e a faixa
-        // (e as miniaturas) piscavam. Só mexe quando o retângulo, a visibilidade ou a ordem de fato mudaram.
         let mut cur = RECT::default();
         let _ = GetWindowRect(st.strip, &mut cur);
-        let mesmo_ret = cur.left == wa.left && cur.top == wa.top && cur.right - cur.left == w_ && cur.bottom - cur.top == wa.bottom - wa.top;
+        let mesmo_ret = cur.left == x_pos && cur.top == wa.top && cur.right - cur.left == w_ && cur.bottom - cur.top == wa.bottom - wa.top;
         let ordem_ok = after.0.is_null() || GetWindow(st.strip, GW_HWNDPREV).unwrap_or_default() == after;
         if mesmo_ret && ordem_ok && IsWindowVisible(st.strip).as_bool() {
             return;
         }
         let flags = SWP_NOACTIVATE | SWP_SHOWWINDOW | if after.0.is_null() { SWP_NOZORDER } else { SET_WINDOW_POS_FLAGS(0) };
-        let _ = SetWindowPos(st.strip, if after.0.is_null() { HWND_BOTTOM } else { after }, wa.left, wa.top, w_, wa.bottom - wa.top, flags);
+        let _ = SetWindowPos(st.strip, if after.0.is_null() { HWND_BOTTOM } else { after }, x_pos, wa.top, w_, wa.bottom - wa.top, flags);
     }
 }
-fn pinta() {
+
+fn ensure_tile_icons(k: f32) {
     let st = s();
-    if st.strip.0.is_null() || !st.on {
-        return;
+    let Some(dc) = ui::gpu() else { return };
+    let rt: ID2D1RenderTarget = dc.cast().unwrap();
+    for t in &st.tiles {
+        for id in &t.apps {
+            if !st.icons.contains_key(id) {
+                if let Some(a) = apps::list().iter_mut().find(|a| a.id == *id) {
+                    apps::ensure_icon(a, (ICON * 2.0 * k).round() as i32);
+                    if let Some(b) = ui::bitmap(&rt, a.iw, a.ih, &a.icon) {
+                        st.icons.insert(id.clone(), b);
+                    }
+                }
+            }
+        }
     }
+}
+
+fn pinta_classic() {
+    let st = s();
     let k = sc();
     let mut wr = RECT::default();
     unsafe {
         let _ = GetWindowRect(st.strip, &mut wr);
     }
     let (wpx, hpx) = (wr.right - wr.left, wr.bottom - wr.top);
-    st.tiles.clear();
-    for gi in 0..st.grupos.len() {
-        if st.tiles.len() >= MAX_TILES {
-            break;
-        }
-        let mut t = Tile { grupo: gi, win: HWND::default(), apps: Vec::new(), thumb: rf(0.0, 0.0, 0.0, 0.0), icon: rf(0.0, 0.0, 0.0, 0.0) };
-        for a in &st.grupos[gi] {
-            // a janela mais à frente de cada app do cartão
-            if let Some(j) = st.jan.iter().find(|j| j.app == *a) {
-                if t.win.0.is_null() {
-                    t.win = j.h;
-                }
-                if let Some(ap) = apps::of_window(j.h) {
-                    if !t.apps.contains(&ap.id) {
-                        t.apps.push(ap.id.clone());
-                    }
-                }
-            }
-        }
-        if !t.win.0.is_null() {
-            st.tiles.push(t);
-        }
-    }
-    let hh = hpx as f32 / k;
-    let n = st.tiles.len() as f32;
-    let total = n * THUMB_H + if n > 0.0 { (n - 1.0) * GAP } else { 0.0 };
-    let mut y = 16.0f32.max((hh - total) / 2.0);
-    for t in st.tiles.iter_mut() {
-        t.thumb = rf(LEFT + 22.0, y, LEFT + 22.0 + THUMB_W, y + THUMB_H);
-        t.icon = rf(LEFT, y + THUMB_H - ICON + 8.0, LEFT + ICON, y + THUMB_H + 8.0);
-        y += THUMB_H + GAP;
-    }
-    // animação: cada cartão desenhado deslocado (dx, dy) e com opacidade `a`; o lugar final (t.thumb) fica para o clique
     let agora_ms = anim::now();
     let reduz = anim::reduce_motion();
     let mut mov: HashMap<isize, (f32, f32, f64, bool)> = HashMap::new();
     let mut desl: Vec<(f32, f32, f32)> = Vec::with_capacity(st.tiles.len());
     let mut vivo = false;
-    // a faixa trazida pela borda esquerda entra deslizando
     let sobe = if st.sobe_t0 > 0.0 && !reduz {
         let p = ((agora_ms - st.sobe_t0) / SOBE_MS).clamp(0.0, 1.0) as f32;
         if p >= 1.0 {
@@ -1127,12 +1551,12 @@ fn pinta() {
     } else {
         1.0
     };
+    let slide_dir = classic_slide_dir(strip_on_right());
     for t in st.tiles.iter() {
         let alvo = t.thumb.top;
         let rec = match st.mov.get(&hk(t.win)) {
-            None => (alvo, alvo, agora_ms, true), // cartão novo: entra deslizando da esquerda
+            None => (alvo, alvo, agora_ms, true),
             Some(&(de, para, t0, nova)) if (para - alvo).abs() > 0.5 => {
-                // mudou de lugar no meio do caminho: parte de onde está agora
                 let p = anim::spring(((agora_ms - t0) / 1000.0) as f32, 0.42, 0.9).min(1.0);
                 (de + (para - de) * p, alvo, agora_ms, nova && agora_ms - t0 < ENTRA_MS)
             }
@@ -1145,13 +1569,13 @@ fn pinta() {
             let p = anim::spring((el / 1000.0) as f32, 0.42, 0.9).min(1.0);
             let pe = anim::ease_out((el / ENTRA_MS).min(1.0) as f32);
             let dy = (rec.0 - rec.1) * (1.0 - p);
-            let (dx, a) = if rec.3 { (-ENTRA_DX * (1.0 - pe), pe) } else { (0.0, 1.0) };
+            let (dx, a) = if rec.3 { (-ENTRA_DX * slide_dir * (1.0 - pe), pe) } else { (0.0, 1.0) };
             if p < 0.999 || (rec.3 && el < ENTRA_MS) {
                 vivo = true;
             }
             (dx, dy, a)
         };
-        desl.push((dx - SOBE_DX * (1.0 - sobe), dy, a * sobe));
+        desl.push((dx - SOBE_DX * slide_dir * (1.0 - sobe), dy, a * sobe));
         mov.insert(hk(t.win), rec);
     }
     st.mov = mov;
@@ -1159,7 +1583,7 @@ fn pinta() {
         st.animando = vivo;
         ui::frame_clock(st.strip, WM_PALCO_FRAME, vivo);
     }
-    // miniaturas ao vivo (a janela estacionada continua viva fora da tela; o DWM desenha por cima da faixa)
+
     let mut keep: HashMap<isize, isize> = HashMap::new();
     for (i, t) in st.tiles.iter().enumerate() {
         let (odx, ody, oa) = desl[i];
@@ -1194,10 +1618,8 @@ fn pinta() {
     let Some(dc) = ui::gpu_begin(&mut st.s, wpx, hpx, k) else { return };
     let rt: ID2D1RenderTarget = dc.cast().unwrap();
     for (ti, t) in st.tiles.iter().enumerate() {
-        // os ícones dos apps do cartão, um ao lado do outro no canto de baixo
         let (odx, ody, oa) = desl[ti];
-        let mut dx = odx;
-        for id in &t.apps {
+        for (ii, id) in t.apps.iter().enumerate() {
             if !st.icons.contains_key(id) {
                 if let Some(a) = apps::list().iter_mut().find(|a| a.id == *id) {
                     apps::ensure_icon(a, (ICON * 2.0 * k).round() as i32);
@@ -1206,27 +1628,197 @@ fn pinta() {
                     }
                 }
             }
-            if let Some(b) = st.icons.get(id) {
-                unsafe { dc.DrawBitmap(b, Some(&rf(t.icon.left + dx, t.icon.top + ody, t.icon.right + dx, t.icon.bottom + ody)), oa.clamp(0.0, 1.0), D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
+            if let (Some(b), Some(ir)) = (st.icons.get(id), t.icon_rects.get(ii)) {
+                let rr = rf(ir.left + odx, ir.top + ody, ir.right + odx, ir.bottom + ody);
+                unsafe { dc.DrawBitmap(b, Some(&rr), oa.clamp(0.0, 1.0), D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) };
             }
-            dx += ICON * 0.7;
         }
     }
     ui::gpu_end(&mut st.s);
+}
+
+fn pinta() {
+    let st = s();
+    if st.strip.0.is_null() || !st.on {
+        return;
+    }
     if !st.raised {
         place_strip();
     }
+    build_tiles();
+    let k = sc().max(0.5);
+    let mut wr = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(st.strip, &mut wr);
+    }
+    let (wpx, hpx) = (wr.right - wr.left, wr.bottom - wr.top);
+    let right = strip_on_right();
+
+    if gpu_mode() && palco_gpu::available() {
+        if st.animando {
+            st.animando = false;
+            ui::frame_clock(st.strip, WM_PALCO_FRAME, false);
+        }
+        clear_thumbs();
+        ui::gpu_free(&mut st.s);
+        ensure_tile_icons(k);
+
+        let slide_off = if right {
+            (1.0 - st.slide.value) * (STRIP_W + 28.0) * k
+        } else {
+            -(1.0 - st.slide.value) * (STRIP_W + 28.0) * k
+        };
+        let drag_idx = if st.dragging { st.drag_tile } else { None };
+        let render_tiles: Vec<StripTileRender> = st
+            .tiles
+            .iter()
+            .map(|t| {
+                let anim = st.tile_anim.get(&t.key).copied().unwrap_or(TileAnim {
+                    y: SmSpring::at(t.thumb.top, 20.0),
+                    hover: SmSpring::at(0.0, 22.0),
+                });
+                let y_off = anim.y.value - t.thumb.top;
+                let icons = t.apps.iter().filter_map(|id| st.icons.get(id).cloned()).collect();
+                StripTileRender {
+                    wins: t.wins.clone(),
+                    thumb_rect: t.thumb,
+                    y_offset: y_off,
+                    hover_t: anim.hover.value,
+                    icon_rects: t.icon_rects.clone(),
+                    icons,
+                    label: t.label.clone(),
+                }
+            })
+            .collect();
+
+        if palco_gpu::render_strip(st.strip, wpx, hpx, k, slide_off, right, &render_tiles, &st.flying_hwnds, drag_idx) {
+            ensure_strip_clock();
+            return;
+        }
+    }
+
+    palco_gpu::free_strip_gpu();
+    pinta_classic();
+    ensure_strip_clock();
 }
+
 fn hit_tile(x: f32, y: f32) -> Option<usize> {
-    s().tiles.iter().position(|t| in_rect(&t.thumb, x, y) || (x >= t.icon.left && x < t.icon.right + ICON && y >= t.icon.top && y < t.icon.bottom))
+    s().tiles.iter().position(|t| {
+        in_rect(&t.thumb, x, y) || in_rect(&t.icon, x, y)
+    })
 }
+
+fn step_strip_springs() {
+    let st = s();
+    if !st.on || st.strip.0.is_null() {
+        return;
+    }
+    let now = anim::now();
+    let dt = ((now - st.last_frame_ms) / 1000.0).clamp(0.001, 0.05) as f32;
+    st.last_frame_ms = now;
+    st.slide.step(dt);
+    for ta in st.tile_anim.values_mut() {
+        ta.y.step(dt);
+        ta.hover.step(dt);
+    }
+    if st.raised && st.slide.target <= 0.01 && st.slide.is_settled() {
+        st.raised = false;
+        unsafe {
+            let _ = SetWindowPos(st.strip, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        place_strip();
+    }
+    pinta();
+}
+
+fn strip_zone_covered() -> bool {
+    let st = s();
+    let wa = area_principal();
+    let w_ = (STRIP_W * sc()).round() as i32;
+    let zone = if strip_on_right() {
+        RECT { left: wa.right - w_, top: wa.top, right: wa.right, bottom: wa.bottom }
+    } else {
+        RECT { left: wa.left, top: wa.top, right: wa.left + w_, bottom: wa.bottom }
+    };
+    for j in &st.jan {
+        if !estacionada_(j.h) && no_palco(&j.key) {
+            let fr = moldura(j.h);
+            if intersect(&fr, &zone).is_some() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn open_tile_context_menu(h: HWND, screen: POINT, tile_idx: usize) {
+    let st = s();
+    let Some(g) = st.grupos.get(st.tiles[tile_idx].grupo).cloned() else { return };
+    let can_split_group = g.len() > 1;
+    let can_split_stage = st.palco.len() > 1;
+    let auto_hide = !show_recent_apps();
+    let one_win = one_at_a_time();
+    let win = st.tiles[tile_idx].win;
+    let gi = st.tiles[tile_idx].grupo;
+
+    let items = vec![
+        MItem::new(tr_pick("Adicionar ao Palco Atual", "Add to Current Stage"), 1),
+        MItem::new(tr_pick("Separar Grupo", "Split Group"), 2).disabled(!can_split_group),
+        MItem::new(tr_pick("Separar Palco Atual", "Split Current Stage"), 3).disabled(!can_split_stage),
+        MItem::sep(),
+        MItem::new(tr_pick("Ocultar Apps Recentes Automaticamente", "Auto-Hide Recent Apps"), 4).checked(auto_hide),
+        MItem::new(tr_pick("Mostrar Uma Janela por Vez", "Show Windows One at a Time"), 5).checked(one_win),
+    ];
+
+    match ctxmenu::show_items(h, screen, &items) {
+        1 => {
+            let mut prox = s().palco.clone();
+            for a in g {
+                if !no_palco(&a) {
+                    prox.push(a);
+                }
+            }
+            s().raised = false;
+            troca_palco(prox, win, true);
+        }
+        2 => {
+            if split_group_list(&mut s().grupos, gi) {
+                pinta();
+            }
+        }
+        3 => {
+            let keep = dono_raiz(unsafe { GetForegroundWindow() });
+            let keep_key = acha_jan(keep).map(|j| j.key).unwrap_or_default();
+            let (mut palco, mut grupos) = (s().palco.clone(), s().grupos.clone());
+            if split_stage_list(&mut palco, &mut grupos, &keep_key) {
+                s().grupos = grupos;
+                troca_palco(palco, keep, true);
+            }
+        }
+        4 => {
+            shell::set_setting("palco_recentes", if auto_hide { "1" } else { "0" });
+            sync();
+        }
+        5 => {
+            shell::set_setting("palco_janelas", if one_win { "todas" } else { "uma" });
+            sync();
+        }
+        _ => {}
+    }
+}
+
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = s();
     let k = sc();
     match m {
+        WM_SM_FRAME => {
+            ui::frame_ack(h, WM_SM_FRAME);
+            step_strip_springs();
+            LRESULT(0)
+        }
         WM_PALCO_FRAME => {
             ui::frame_ack(h, WM_PALCO_FRAME);
-            pinta(); // desliga o relógio sozinho quando nada mais anda
+            pinta();
             LRESULT(0)
         }
         WM_TIMER => {
@@ -1247,42 +1839,146 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     } else {
                         persegue();
                     }
+                    if gpu_mode() && !palco_gpu::is_flying() && !st.dragging && !st.tiles.is_empty() {
+                        let idx = st.refresh_cursor % st.tiles.len();
+                        st.refresh_cursor = st.refresh_cursor.wrapping_add(1);
+                        let wh = st.tiles[idx].win;
+                        if !st.flying_hwnds.contains(&(wh.0 as isize)) && palco_gpu::capture_window(wh, true) {
+                            pinta();
+                        }
+                    }
                 }
                 T_BORDA => {
-                    // janela grande por cima da faixa: o mouse na borda esquerda traz a faixa (como no Mac)
                     let mut c = POINT::default();
                     let _ = GetCursorPos(&mut c);
                     let wa = area_principal();
                     let mut sr = RECT::default();
                     let _ = GetWindowRect(h, &mut sr);
-                    let edge = c.x <= wa.left + 1 && c.y >= wa.top && c.y < wa.bottom && GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0;
-                    let dentro = c.x >= sr.left && c.x < sr.right && c.y >= sr.top && c.y < sr.bottom;
-                    if !st.raised && edge && !st.tiles.is_empty() && !tela_cheia_na_frente() {
-                        st.raised = true;
-                        // a faixa desliza para dentro (antes ela só pulava para a frente)
-                        st.sobe_t0 = anim::now();
-                        pinta();
-                        let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                    } else if st.raised && !dentro {
-                        st.raised = false;
-                        let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-                        place_strip();
+                    let right = strip_on_right();
+                    let btn_up = GetAsyncKeyState(VK_LBUTTON.0 as i32) >= 0;
+                    let edge = if right {
+                        c.x >= wa.right - 2
+                    } else {
+                        c.x <= wa.left + 2
+                    } && c.y >= wa.top
+                        && c.y < wa.bottom
+                        && btn_up;
+                    let pad = (16.0 * k).round() as i32;
+                    let dentro = if right {
+                        c.x >= sr.left - pad && c.x <= wa.right
+                    } else {
+                        c.x >= wa.left && c.x <= sr.right + pad
+                    } && c.y >= sr.top
+                        && c.y < sr.bottom;
+
+                    let auto_hide = !show_recent_apps() || strip_zone_covered();
+                    if auto_hide && !st.dragging {
+                        if !st.raised && edge && !st.tiles.is_empty() && !tela_cheia_na_frente() {
+                            st.raised = true;
+                            if !gpu_mode() {
+                                st.sobe_t0 = anim::now();
+                                pinta();
+                            }
+                            let _ = SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            st.slide.set_target(1.0);
+                            ensure_strip_clock();
+                        } else if st.raised && !dentro && btn_up {
+                            st.slide.set_target(0.0);
+                            ensure_strip_clock();
+                            if !gpu_mode() || anim::reduce_motion() {
+                                st.raised = false;
+                                let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                                place_strip();
+                            }
+                        } else if !st.raised {
+                            st.slide.set_target(0.0);
+                            ensure_strip_clock();
+                        }
+                    } else {
+                        if st.raised && !dentro && btn_up {
+                            st.raised = false;
+                            let _ = SetWindowPos(h, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                            place_strip();
+                        }
+                        if (st.slide.target - 1.0).abs() > 0.01 {
+                            st.slide.set_target(1.0);
+                            ensure_strip_clock();
+                        }
                     }
+                }
+                T_FLY_GUARD => {
+                    let _ = KillTimer(h, T_FLY_GUARD);
+                    palco_gpu::finish_fly();
                 }
                 _ => {}
             }
             LRESULT(0)
         }
         WM_NCHITTEST => {
+            if st.slide.value < 0.25 && !st.raised {
+                return LRESULT(HTTRANSPARENT as isize);
+            }
             let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
             let _ = ScreenToClient(h, &mut p);
             LRESULT(if hit_tile(p.x as f32 / k, p.y as f32 / k).is_some() { HTCLIENT as isize } else { HTTRANSPARENT as isize })
         }
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        WM_LBUTTONDOWN => {
+            let x = get_x_lparam(l) as f32 / k;
+            let y = get_y_lparam(l) as f32 / k;
+            if let Some(i) = hit_tile(x, y) {
+                let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                let _ = ClientToScreen(h, &mut sp);
+                st.drag_tile = Some(i);
+                st.dragging = false;
+                st.drag_start = sp;
+                st.drag_last_over = false;
+                let _ = SetCapture(h);
+            }
+            LRESULT(0)
+        }
         WM_MOUSEMOVE => {
+            if let Some(ti) = st.drag_tile {
+                if GetCapture() == h {
+                    let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                    let _ = ClientToScreen(h, &mut sp);
+                    let dx = (sp.x - st.drag_start.x) as f32;
+                    let dy = (sp.y - st.drag_start.y) as f32;
+                    if !st.dragging && (dx * dx + dy * dy).sqrt() > 8.0 * k {
+                        st.dragging = true;
+                        if let Some(t) = st.tiles.get(ti) {
+                            let _ = palco_gpu::capture_window(t.win, false);
+                        }
+                        pinta();
+                    }
+                    if st.dragging {
+                        if let Some(t) = st.tiles.get(ti) {
+                            let wa = area_principal();
+                            let w_px = (STRIP_W * k).round() as i32;
+                            let over_stage = if strip_on_right() {
+                                sp.x < wa.right - w_px
+                            } else {
+                                sp.x > wa.left + w_px
+                            };
+                            st.drag_last_over = over_stage;
+                            let mon = mon_info(principal()).rcMonitor;
+                            let bw = (t.thumb.right - t.thumb.left) * 1.15;
+                            let bh = (t.thumb.bottom - t.thumb.top) * 1.15;
+                            let yaw = if over_stage { 0.0 } else { (if strip_on_right() { -12.0 } else { 12.0f32 }).to_radians() };
+                            let _ = palco_gpu::update_drag_overlay(mon, k, t.win, sp.x as f32, sp.y as f32, bw, bh, yaw, over_stage);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+            }
             let i = hit_tile(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k);
             if i != st.hover {
                 st.hover = i;
+                for (idx, t) in st.tiles.iter().enumerate() {
+                    if let Some(ta) = st.tile_anim.get_mut(&t.key) {
+                        ta.hover.set_target(if Some(idx) == i { 1.0 } else { 0.0 });
+                    }
+                }
                 pinta();
             }
             let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
@@ -1291,17 +1987,50 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_MOUSELEAVE => {
             if st.hover.take().is_some() {
+                for ta in st.tile_anim.values_mut() {
+                    ta.hover.set_target(0.0);
+                }
                 pinta();
             }
             LRESULT(0)
         }
         WM_LBUTTONUP => {
-            // o cartão vai para o palco; com Shift, entra junto com o que já está (dois apps lado a lado)
+            let was_dragging = st.dragging;
+            let drag_ti = st.drag_tile.take();
+            let over_stage = st.drag_last_over;
+            st.dragging = false;
+            st.drag_last_over = false;
+            if GetCapture() == h {
+                let _ = ReleaseCapture();
+            }
+            palco_gpu::end_drag_overlay();
+
+            if was_dragging {
+                if let Some(ti) = drag_ti {
+                    if over_stage {
+                        if let Some(t) = st.tiles.get(ti).cloned() {
+                            if let Some(g) = st.grupos.get(t.grupo).cloned() {
+                                let mut prox = st.palco.clone();
+                                for a in g {
+                                    if !no_palco(&a) {
+                                        prox.push(a);
+                                    }
+                                }
+                                st.raised = false;
+                                troca_palco(prox, t.win, true);
+                                return LRESULT(0);
+                            }
+                        }
+                    }
+                }
+                pinta();
+                return LRESULT(0);
+            }
+
             let Some(i) = hit_tile(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k) else { return LRESULT(0) };
             let Some(g) = st.grupos.get(st.tiles[i].grupo).cloned() else { return LRESULT(0) };
             let mut prox = g.clone();
             if w_.0 & 0x0004 != 0 {
-                // MK_SHIFT
                 prox = st.palco.clone();
                 for a in g {
                     if !no_palco(&a) {
@@ -1312,6 +2041,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             st.raised = false;
             let win = st.tiles[i].win;
             troca_palco(prox, win, true);
+            LRESULT(0)
+        }
+        WM_RBUTTONUP => {
+            let x = get_x_lparam(l) as f32 / k;
+            let y = get_y_lparam(l) as f32 / k;
+            if let Some(i) = hit_tile(x, y) {
+                let mut sp = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                let _ = ClientToScreen(h, &mut sp);
+                open_tile_context_menu(h, sp, i);
+            }
             LRESULT(0)
         }
         WM_DPICHANGED | WM_DISPLAYCHANGE => {
@@ -1342,24 +2081,35 @@ fn turn_on() {
     st.recentes.clear();
     st.acima.clear();
     st.vista.clear();
+    st.tile_anim.clear();
+    st.flying_hwnds.clear();
+    st.pending_bring = None;
     st.raised = false;
-    // o palco começa com o app da frente (Init); os outros vão para a faixa no primeiro refresh
+    st.clock_on = false;
+    st.last_recentes = show_recent_apps();
+    st.last_uma = one_at_a_time();
+    st.last_visual = gpu_mode();
+    st.last_right = strip_on_right();
+    st.last_mesa_ic = shell::setting("palco_mesa_icones", "1") != "0";
+    st.slide.snap(if st.last_recentes { 1.0 } else { 0.0 });
+
     lista();
     if let Some(j) = acha_jan(dono_raiz(unsafe { GetForegroundWindow() })) {
-        s().palco = vec![j.app];
+        s().palco = vec![j.key];
     }
     let st = s();
     st.trocou_em = 0;
     for v in st.vista.values_mut() {
-        *v = 0; // as que já estavam abertas podem ir para a faixa já
+        *v = 0;
     }
     unsafe {
         st.hook_frente = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(na_frente), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         st.hook_obj = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(no_objeto), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-        SetTimer(st.strip, T_REFRESH, 1500, None);
-        SetTimer(st.strip, T_BORDA, 100, None);
+        SetTimer(st.strip, T_REFRESH, 650, None);
+        SetTimer(st.strip, T_BORDA, 33, None);
     }
-    log!("organizador: ligado (motor do stage-manager-for-windows: janelas estacionadas fora da tela)");
+    log!("organizador: ligado (macOS 1:1 GPU + estacionamento)");
+    mesa::settings_changed();
     atualiza();
 }
 fn turn_off() {
@@ -1368,6 +2118,17 @@ fn turn_off() {
         return;
     }
     st.on = false;
+    if st.clock_on && !st.strip.0.is_null() {
+        ui::frame_clock(st.strip, WM_SM_FRAME, false);
+        st.clock_on = false;
+    }
+    if st.animando && !st.strip.0.is_null() {
+        ui::frame_clock(st.strip, WM_PALCO_FRAME, false);
+    }
+    st.animando = false;
+    st.mov.clear();
+    st.sobe_t0 = 0.0;
+    palco_gpu::free_all();
     unsafe {
         if !st.hook_frente.is_invalid() {
             let _ = UnhookWinEvent(st.hook_frente);
@@ -1380,12 +2141,6 @@ fn turn_off() {
     }
     clear_thumbs();
     st.icons.clear();
-    if st.animando {
-        ui::frame_clock(st.strip, WM_PALCO_FRAME, false);
-    }
-    st.animando = false;
-    st.mov.clear();
-    st.sobe_t0 = 0.0;
     ui::gpu_free(&mut st.s);
     if !st.strip.0.is_null() {
         let sp = st.strip;
@@ -1396,14 +2151,18 @@ fn turn_off() {
         st.strip = HWND::default();
     }
     let n = st.vagas.len();
-    traz_todas(); // todas as estacionadas em casa, atrás da da frente
+    traz_todas();
     let st = s();
     st.palco.clear();
     st.grupos.clear();
     st.recentes.clear();
     st.tiles.clear();
     st.jan.clear();
+    st.tile_anim.clear();
+    st.flying_hwnds.clear();
+    st.pending_bring = None;
     log!("organizador: desligado ({n} janelas de volta)");
+    mesa::settings_changed();
 }
 /// Organizador Visual ligado
 pub fn on() -> bool {
@@ -1411,7 +2170,47 @@ pub fn on() -> bool {
 }
 pub fn sync() {
     if shell::setting("organizador", "0") == "1" {
-        turn_on();
+        if !s().on {
+            turn_on();
+            return;
+        }
+        let st = s();
+        let rec = show_recent_apps();
+        let uma = one_at_a_time();
+        let vis = gpu_mode();
+        let right = strip_on_right();
+        let mic = shell::setting("palco_mesa_icones", "1") != "0";
+
+        if uma != st.last_uma {
+            st.last_uma = uma;
+            lista();
+            let fg_key = acha_jan(dono_raiz(unsafe { GetForegroundWindow() })).map(|j| j.key);
+            if let Some(fk) = fg_key {
+                st.palco = vec![fk];
+            } else {
+                st.palco.clear();
+            }
+            st.grupos.clear();
+            st.recentes.clear();
+            faixa_com(&apps_presentes());
+        }
+        if right != st.last_right {
+            st.last_right = right;
+            place_strip();
+        }
+        if rec != st.last_recentes {
+            st.last_recentes = rec;
+            st.slide.set_target(if rec { 1.0 } else { 0.0 });
+            ensure_strip_clock();
+        }
+        if vis != st.last_visual {
+            st.last_visual = vis;
+        }
+        if mic != st.last_mesa_ic {
+            st.last_mesa_ic = mic;
+            mesa::settings_changed();
+        }
+        pinta();
     } else {
         turn_off();
     }
@@ -1455,5 +2254,52 @@ pub fn recupera() {
     let _ = std::fs::remove_file(&f);
     if n > 0 {
         log!("organizador: {n} janelas estacionadas por uma execução anterior voltaram para a tela");
+    }
+}
+
+#[cfg(test)]
+mod palco_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_strip_layout_fits_small_and_tall_screens() {
+        let small = compute_tile_rects(6, 768.0, false);
+        assert_eq!(small.len(), 6);
+        assert!(small[0].0.top >= 19.0);
+        assert!(small[5].0.bottom <= 749.0);
+        assert!((small[0].0.left - 22.0).abs() < 0.01);
+
+        let tall = compute_tile_rects(6, 1440.0, true);
+        assert_eq!(tall.len(), 6);
+        assert!((tall[0].0.right - (STRIP_W - 22.0)).abs() < 0.01);
+        assert!((tall[0].1 - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn window_key_all_at_once_vs_one_at_a_time_and_split() {
+        let h1 = HWND(0x1234 as *mut _);
+        let h2 = HWND(0x5678 as *mut _);
+        assert_eq!(window_key("C:\\APP.EXE", h1, false), "C:\\APP.EXE");
+        assert_eq!(window_key("C:\\APP.EXE", h1, false), window_key("C:\\APP.EXE", h2, false));
+        assert_ne!(window_key("C:\\APP.EXE", h1, true), window_key("C:\\APP.EXE", h2, true));
+
+        let mut grupos = vec![vec!["A".into(), "B".into(), "C".into()]];
+        assert!(split_group_list(&mut grupos, 0));
+        assert_eq!(grupos, vec![vec!["A".to_string()], vec!["B".to_string()], vec!["C".to_string()]]);
+
+        let mut palco = vec!["X".into(), "Y".into()];
+        let mut g2 = vec![vec!["Z".into()]];
+        assert!(split_stage_list(&mut palco, &mut g2, "Y"));
+        assert_eq!(palco, vec!["Y".to_string()]);
+        assert_eq!(g2, vec![vec!["X".to_string()], vec!["Z".to_string()]]);
+    }
+
+    #[test]
+    fn classic_mode_is_default_and_slide_direction_follows_strip_side() {
+        assert!(!parse_gpu_mode("classico"));
+        assert!(!parse_gpu_mode(""));
+        assert!(parse_gpu_mode("macos"));
+        assert_eq!(classic_slide_dir(false), 1.0);
+        assert_eq!(classic_slide_dir(true), -1.0);
     }
 }

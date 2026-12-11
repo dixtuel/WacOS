@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-68",
-  "name": "build-68",
-  "published_at": "2026-12-07T23:10:01Z",
+  "tag_name": "build-69",
+  "name": "build-69",
+  "published_at": "2026-12-10T22:00:46Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "d276d29b289f79d6be14796191476b967d43b279",
-  "body": "- RAM no longer grows over time; smoother Dock and lighter animations.\n- Weather in the menu bar with a macOS-style panel.\n- System Settings now covers most of Windows Settings.\n- New apps: Archive Utility, Maps and App Store. Arabic and an installer in your language.\n- Win key and Win+Shift+S work with Notification Center, Control Center or the Weather panel open.\n- Dynamic Island no longer blocks clicks at the top of the screen.\n- Finder: Recents works, Compress no longer fails, Mac alert for name conflicts.\n- Dozens of fixes for the experimental Mac title bar (Chrome, Discord, WhatsApp, Office).\n\nAlso: Mac-style Windows dialogs (optional), clipboard history (Win+V), Alt+` window cycling, Dock and desktop options, sleep and mute light fixed, Steam opens from the Dock, no more Visual C++ Redistributable needed. Archive Utility is now optional (Settings > General > Default Apps). Thanks to all the contributors!",
+  "commit": "8accc5424577446d66ff823457fa9ede1964c09e",
+  "body": "- Restart WacOS from the Apple menu, without restarting the PC.\n- New apps: Maps, App Store and Archive Utility (optional).\n- GPU glass (optional): Liquid Glass drawn with a Direct3D shader, with real glass Dock icons.\n- Alt+Tab over games opens the WacOS switcher; less stutter on 8 GB graphics cards.\n- Menu bar: Wi-Fi panel, network speed, battery styles, scroll on the sound icon for volume.\n- Shortcuts no longer fall through to Windows on the desktop, Spotlight or Control Center.\n- Genie keeps rounded corners; Trash and Spaces no longer freeze WacOS.\n- 80+ bug fixes and a big batch of community pull requests. Thanks to all the contributors!",
   "assets": [
     {
-      "name": "WacOS-build-68.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-68.zip",
-      "digest": "sha256:b73af2a5d4ceef9f097b983f7c3f7187ce2a9af2dcc903ebdf4915aebf8b0328",
-      "size": 203658407
+      "name": "WacOS-build-69.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-69.zip",
+      "digest": "sha256:48bdadbdc24d1bf25799654bcfaf3e4006227f208fcc23f8fd711179460200a5",
+      "size": 209836493
     }
   ]
 }

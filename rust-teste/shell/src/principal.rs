@@ -21,7 +21,7 @@ use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::HiDpi::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
-use comum::windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RID_INPUT, RIM_TYPEKEYBOARD};
+use comum::windows::Win32::UI::Input::{GetRawInputData, RegisterRawInputDevices, HRAWINPUT, RAWINPUT, RAWINPUTDEVICE, RAWINPUTHEADER, RIDEV_INPUTSINK, RIDEV_REMOVE, RID_INPUT, RIM_TYPEKEYBOARD};
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
@@ -52,6 +52,8 @@ const WM_APP_MACKEY: u32 = WM_APP + 43;
 const WM_APP_EXPOSE: u32 = WM_APP + 44;
 const WM_APP_SIRI: u32 = WM_APP + 45;
 const WM_APP_CICLA: u32 = WM_APP + 47; // GitLab #12: Alt+` (wParam 1 = para trás)
+/// do processo vigia do teclado (--teclado-vigia) para a janela ShellVigiaTeclado: uma tecla vista pelo Raw Input
+const WM_APP_TECLA_CRUA: u32 = WM_APP + 101;
 /// alternar_janelas_app (padrão ligado), lido com os ajustes
 static ALT_CRASE: AtomicBool = AtomicBool::new(true);
 /// monitor_padrao (GitHub #14, padrão ligado): Ctrl+Shift+Esc abre o nosso Monitor de Atividade; desligado, o Windows
@@ -490,6 +492,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         // a tecla segue para o Windows desde que desce (AltSnap e afins a veem segurada); ao soltar, a tecla muda (0xE8)
         // antes do Win: o Windows não vê um Win "sozinho" e o Iniciar não abre
         if down {
+            GANCHO_WIN_AT.store(GetTickCount().max(1), Ordering::Relaxed);
             if !st.win_down {
                 // o 2º toque do Win, o que fecha o Launchpad/Spotlight (build-65): o Win que descia para o Windows com o
                 // nosso painel na frente e o painel fechando no soltar abria também o Iniciar. Com o painel aberto, o Win
@@ -848,6 +851,8 @@ fn mods_agora() -> bool {
 /// Win que chegou como WM_KEYDOWN a uma janela nossa em foco, sem passar pelo gancho (o vk; 0 = nenhum) e quando
 static WIN_JANELA: AtomicU32 = AtomicU32::new(0);
 static WIN_JANELA_AT: AtomicU32 = AtomicU32::new(0);
+/// quando o gancho viu o Win descer por último (GetTickCount; 0 = nunca)
+static GANCHO_WIN_AT: AtomicU32 = AtomicU32::new(0);
 /// pedido de 07/12/2026: com a Central de Notificações aberta (janela nossa em primeiro plano), a tecla Windows e a
 /// Captura (Win+Shift+S/3/4) iam para o Windows: o gancho do teclado não recebe as teclas enquanto uma janela do Shell
 /// está em foco (o mesmo do Spotlight/Launchpad, ver shell::win_no_painel; o log mostra "o gancho do teclado parou de
@@ -861,6 +866,13 @@ pub fn win_na_janela(vk: u16) -> bool {
     }
     if !FULL_HOOK.load(Ordering::Relaxed) || bloqueio::active() {
         return false; // a tecla Windows deixada para o Windows (tecla_windows_launchpad=0): como com a janela fechada
+    }
+    // GitHub #85 (PR #102): com o Raw Input fora do Shell, o gancho vê as teclas com uma janela nossa na frente; se ele
+    // já viu este Win descer (o WM_KEYDOWN chega à janela logo depois do gancho, e a repetição da tecla também passa
+    // por ele), o Win é dele: nada de tecla muda a mais nem de tirar a janela da frente
+    let visto = GANCHO_WIN_AT.load(Ordering::Relaxed);
+    if visto != 0 && unsafe { GetTickCount() }.wrapping_sub(visto) < 500 {
+        return false;
     }
     inject(0xE8, false);
     inject(0xE8, true);
@@ -994,26 +1006,13 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
         crate::spotlight::fecha_iniciar_windows();
     }
 }
-unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
-    if m != WM_INPUT {
-        return DefWindowProcW(h, m, w_, l);
-    }
-    let mut buf = [0u8; 64];
-    let mut n = buf.len() as u32;
-    let hdr = std::mem::size_of::<RAWINPUTHEADER>() as u32;
-    if GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr() as *mut _), &mut n, hdr) == u32::MAX || n < hdr {
-        return DefWindowProcW(h, m, w_, l);
-    }
-    let ri = &*(buf.as_ptr() as *const RAWINPUT);
-    if ri.header.dwType != RIM_TYPEKEYBOARD.0 {
-        return DefWindowProcW(h, m, w_, l);
-    }
-    let kb = ri.data.keyboard;
-    let solta = kb.Flags as u32 & RI_KEY_BREAK != 0;
+/// GitHub #85 (PR #102, qivarnq3g): uma tecla vista pelo Raw Input do processo vigia (--teclado-vigia), repassada à
+/// janela ShellVigiaTeclado da thread do gancho. `t` é o GetMessageTime do WM_INPUT lá
+unsafe fn trata_tecla_crua(vkey: u16, solta: bool, dispositivo_real: bool, t: u32) {
     // pedido de 02/12/2026: o Win sozinho (desceu e subiu sem outra tecla), visto pelo Raw Input mesmo quando o gancho não
     // o viu. O vigia do Iniciar (iniciar_evento) fecha o Iniciar/Pesquisa do Windows que abrir logo depois dele
-    if kb.VKey != 0xFF && kb.VKey != 0xE8 {
-        let e_win = kb.VKey == VK_LWIN.0 || kb.VKey == VK_RWIN.0;
+    if vkey != 0xFF && vkey != 0xE8 {
+        let e_win = vkey == VK_LWIN.0 || vkey == VK_RWIN.0;
         if e_win && !solta {
             if !WIN_SOZINHO.swap(true, Ordering::Relaxed) {
                 win_marca_desceu();
@@ -1033,14 +1032,14 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
         }
     }
     // teclas falsas (0xFF) e as nossas injetadas (a tecla muda 0xE8) não contam
-    if solta || kb.VKey == 0xFF || kb.VKey == 0xE8 || ri.header.hDevice.0.is_null() {
-        return DefWindowProcW(h, m, w_, l);
+    if solta || vkey == 0xFF || vkey == 0xE8 || !dispositivo_real {
+        return;
     }
-    let t = GetMessageTime() as u32;
     let visto = GANCHO_VISTO.load(Ordering::Relaxed);
-    // o gancho roda antes do Raw Input desta mesma tecla (mesma thread): visto há mais de 300 ms = não passou por ele
+    // o gancho roda antes do Raw Input desta mesma tecla (o Windows só segue com a tecla depois dos ganchos): visto há
+    // mais de 300 ms = não passou por ele
     if (t.wrapping_sub(visto) as i32) <= 300 {
-        return DefWindowProcW(h, m, w_, l);
+        return;
     }
     // build-63 (#539 #530 #535): repor o gancho a cada duas teclas perdidas punha o WacOS na frente de outras
     // ferramentas com gancho próprio (ExplorerPatcher, PowerToys, AutoHotkey), que comem algumas teclas antes dele, e a
@@ -1051,7 +1050,7 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
     static VISTO_NA_1A: AtomicU32 = AtomicU32::new(0);
     static ULT_LOG: AtomicU32 = AtomicU32::new(0);
     static ULT_POS: AtomicU32 = AtomicU32::new(0);
-    let alt_tab = kb.VKey == VK_TAB.0 && GetAsyncKeyState(VK_MENU.0 as i32) < 0;
+    let alt_tab = vkey == VK_TAB.0 && GetAsyncKeyState(VK_MENU.0 as i32) < 0;
     let agora = GetTickCount();
     if let Some(exe) = frente_elevada() {
         FALTAS.store(0, Ordering::Relaxed);
@@ -1061,7 +1060,7 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
                 "teclado: {exe} (de administrador) na frente: o Windows não passa as teclas dela ao Shell; o Alt+Tab foi o do Windows"
             ));
         }
-        return DefWindowProcW(h, m, w_, l);
+        return;
     }
     // a sequência recomeça se o gancho viu qualquer tecla desde a primeira falta (então ele está vivo)
     if FALTAS.load(Ordering::Relaxed) == 0 || VISTO_NA_1A.load(Ordering::Relaxed) != visto {
@@ -1072,8 +1071,9 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
     let f = FALTAS.fetch_add(1, Ordering::Relaxed) + 1;
     // build-65: o Win físico que não passou pelo gancho vai inteiro para o Windows e abre o Iniciar junto com o
     // Launchpad/Spotlight; quem só aperta o Win nunca chegava às 8 teclas: um Win perdido já repõe (a cada 10 s no máximo)
-    let win = kb.VKey == VK_LWIN.0 || kb.VKey == VK_RWIN.0;
-    let morto = (f >= 8 && t.wrapping_sub(FALTA_DESDE.load(Ordering::Relaxed)) >= 2000 && agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 30000) || (win && agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 10000);
+    let win = vkey == VK_LWIN.0 || vkey == VK_RWIN.0;
+    let morto = (f >= 8 && t.wrapping_sub(FALTA_DESDE.load(Ordering::Relaxed)) >= 2000 && agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 30000)
+        || (win && agora.wrapping_sub(ULT_POS.load(Ordering::Relaxed)) > 10000);
     if morto {
         ULT_POS.store(agora, Ordering::Relaxed);
         FALTAS.store(0, Ordering::Relaxed);
@@ -1083,7 +1083,154 @@ unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> 
             "teclado: o gancho do teclado parou de receber as teclas ({f} seguidas sem ele): posto de novo"
         ));
     }
+}
+/// a tecla crua no wParam do WM_APP_TECLA_CRUA: vk nos 16 bits de baixo, bit 16 = soltou, bit 17 = teclado de verdade
+fn empacota_tecla(vkey: u16, solta: bool, real: bool) -> usize {
+    (vkey as usize) | ((solta as usize) << 16) | ((real as usize) << 17)
+}
+fn desempacota_tecla(w: usize) -> (u16, bool, bool) {
+    ((w & 0xFFFF) as u16, w & (1 << 16) != 0, w & (1 << 17) != 0)
+}
+/// a janela ShellVigiaTeclado (thread do gancho) recebe do processo vigia as teclas vistas pelo Raw Input
+unsafe extern "system" fn vigia_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m == WM_APP_TECLA_CRUA {
+        let (vkey, solta, real) = desempacota_tecla(w_.0);
+        trata_tecla_crua(vkey, solta, real, l.0 as u32);
+        return LRESULT(0);
+    }
     DefWindowProcW(h, m, w_, l)
+}
+/// o evento que manda o processo vigia do teclado sair (sinalizado no restore e no fim da thread do gancho)
+static VIGIA_TECLADO_FIM: AtomicIsize = AtomicIsize::new(0);
+fn para_vigia_teclado() {
+    let ev = VIGIA_TECLADO_FIM.swap(0, Ordering::Relaxed);
+    if ev != 0 {
+        unsafe {
+            let h = HANDLE(ev as *mut _);
+            let _ = SetEvent(h);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+/// GitHub #85 (PR #102, qivarnq3g): no Windows 11, um processo que registra o Raw Input do teclado e tem o
+/// WH_KEYBOARD_LL deixa de receber as teclas no gancho enquanto uma janela dele está na frente (a mesa, o Spotlight, o
+/// Launchpad, as Centrais): os atalhos iam para o Windows. O Raw Input (o vigia do gancho, acima) fica num outro
+/// WacOSShell.exe (--teclado-vigia <pid> <janela>), sem janela que possa ir à frente e sem gancho, que repassa cada
+/// tecla para a janela ShellVigiaTeclado deste processo
+unsafe fn abre_vigia_teclado(v: HWND) {
+    let pid = GetCurrentProcessId();
+    let nome = wz(&format!("ShellTecladoVigiaFim-{pid}"));
+    match CreateEventW(None, true, false, pc(&nome)) {
+        Ok(ev) => {
+            let velho = VIGIA_TECLADO_FIM.swap(ev.0 as isize, Ordering::Relaxed);
+            if velho != 0 {
+                let _ = CloseHandle(HANDLE(velho as *mut _));
+            }
+        }
+        Err(_) => log_fora("teclado: sem o evento de fim do vigia do teclado (ele sai com o Shell)".into()),
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    use std::os::windows::process::CommandExt;
+    if let Err(e) = std::process::Command::new(&exe).arg("--teclado-vigia").arg(pid.to_string()).arg((v.0 as usize).to_string()).creation_flags(0x0800_0000).spawn() {
+        log_fora(format!("teclado: sem o vigia do gancho (--teclado-vigia não abriu: {e})"));
+    }
+}
+fn args_vigia_teclado(args: &[String]) -> Option<(u32, usize)> {
+    let i = args.iter().position(|a| a == "--teclado-vigia")?;
+    let pid: u32 = args.get(i + 1)?.parse().ok()?;
+    let janela: usize = args.get(i + 2)?.parse().ok()?;
+    (pid != 0 && janela != 0).then_some((pid, janela))
+}
+static VIGIA_TECLADO_ALVO: AtomicIsize = AtomicIsize::new(0);
+/// no processo vigia: o WM_INPUT do teclado vai, empacotado, para a janela ShellVigiaTeclado do Shell
+unsafe extern "system" fn vigia_teclado_filho_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    if m != WM_INPUT {
+        return DefWindowProcW(h, m, w_, l);
+    }
+    let mut buf = [0u8; 64];
+    let mut n = buf.len() as u32;
+    let hdr = std::mem::size_of::<RAWINPUTHEADER>() as u32;
+    if GetRawInputData(HRAWINPUT(l.0 as *mut _), RID_INPUT, Some(buf.as_mut_ptr() as *mut _), &mut n, hdr) != u32::MAX && n >= hdr {
+        let ri = &*(buf.as_ptr() as *const RAWINPUT);
+        if ri.header.dwType == RIM_TYPEKEYBOARD.0 {
+            let kb = ri.data.keyboard;
+            if kb.VKey != 0xFF && kb.VKey != 0xE8 {
+                let solta = kb.Flags as u32 & RI_KEY_BREAK != 0;
+                let alvo = HWND(VIGIA_TECLADO_ALVO.load(Ordering::Relaxed) as *mut _);
+                let t = GetMessageTime() as u32;
+                if PostMessageW(alvo, WM_APP_TECLA_CRUA, WPARAM(empacota_tecla(kb.VKey, solta, !ri.header.hDevice.0.is_null())), LPARAM(t as isize)).is_err() && !IsWindow(alvo).as_bool() {
+                    PostQuitMessage(0); // a janela do Shell sumiu
+                }
+            }
+        }
+    }
+    DefWindowProcW(h, m, w_, l) // o WM_INPUT precisa do DefWindowProc para o sistema limpar
+}
+/// WacOSShell.exe --teclado-vigia <pid> <janela>: o Raw Input do teclado fora do processo do Shell (ver abre_vigia_teclado).
+/// Sai quando o Shell avisa (evento), quando o processo dele termina (até caído) ou quando a janela dele some
+pub fn vigia_teclado(args: &[String]) -> bool {
+    if !args.iter().any(|a| a == "--teclado-vigia") {
+        return false;
+    }
+    let Some((pid, alvo_raw)) = args_vigia_teclado(args) else { return true };
+    unsafe {
+        let Ok(proc_) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) else { return true };
+        let alvo = HWND(alvo_raw as *mut _);
+        // a janela tem de ser do Shell que abriu este vigia (o número de uma janela pode ser reaproveitado)
+        let alvo_vale = || {
+            let mut dono = 0u32;
+            IsWindow(alvo).as_bool() && {
+                GetWindowThreadProcessId(alvo, Some(&mut dono));
+                dono == pid
+            }
+        };
+        if !alvo_vale() {
+            let _ = CloseHandle(proc_);
+            return true;
+        }
+        let nome = wz(&format!("ShellTecladoVigiaFim-{pid}"));
+        let ev = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&nome)).ok();
+        let hi = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
+        RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(vigia_teclado_filho_proc), hInstance: hi, lpszClassName: w!("ShellVigiaTecladoFilho"), ..Default::default() });
+        if let Ok(hw) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("ShellVigiaTecladoFilho"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, hi, None) {
+            VIGIA_TECLADO_ALVO.store(alvo.0 as isize, Ordering::Relaxed);
+            let d = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: hw };
+            if RegisterRawInputDevices(&[d], std::mem::size_of::<RAWINPUTDEVICE>() as u32).is_ok() {
+                let mut hs = vec![proc_];
+                if let Some(e) = ev {
+                    hs.push(e);
+                }
+                let n = hs.len() as u32;
+                'vigia: loop {
+                    let r = MsgWaitForMultipleObjects(Some(&hs), false, 1000, QS_ALLINPUT);
+                    if r == WAIT_TIMEOUT {
+                        if !alvo_vale() {
+                            break;
+                        }
+                        continue;
+                    }
+                    if r.0 != WAIT_OBJECT_0.0 + n {
+                        break; // o Shell saiu, avisou o fim, ou a espera falhou
+                    }
+                    let mut m = MSG::default();
+                    while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                        if m.message == WM_QUIT {
+                            break 'vigia;
+                        }
+                        DispatchMessageW(&m);
+                    }
+                }
+                let tira = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() };
+                let _ = RegisterRawInputDevices(&[tira], std::mem::size_of::<RAWINPUTDEVICE>() as u32);
+            }
+            let _ = DestroyWindow(hw);
+        }
+        if let Some(e) = ev {
+            let _ = CloseHandle(e);
+        }
+        let _ = CloseHandle(proc_);
+    }
+    true
 }
 fn key_thread() {
     shell::thread_de_gancho();
@@ -1108,29 +1255,18 @@ fn key_thread() {
         });
         let hi = GetModuleHandleW(None).map(|m| HINSTANCE(m.0)).unwrap_or_default();
         RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(vigia_proc), hInstance: hi, lpszClassName: w!("ShellVigiaTeclado"), ..Default::default() });
-        if let Ok(v) = CreateWindowExW(
-            WINDOW_EX_STYLE(0),
-            w!("ShellVigiaTeclado"),
-            w!(""),
-            WINDOW_STYLE(0),
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            None,
-            hi,
-            None,
-        ) {
-            let d = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_INPUTSINK, hwndTarget: v };
-            if RegisterRawInputDevices(&[d], std::mem::size_of::<RAWINPUTDEVICE>() as u32).is_err() {
-                log_fora("teclado: sem o vigia do gancho (Raw Input recusado)".into());
+        // GitHub #85: o Raw Input do teclado NÃO é registrado neste processo (com ele, o gancho não recebe as teclas com
+        // uma janela do Shell na frente); quem o lê é o processo vigia, que repassa as teclas a esta janela
+        if let Ok(v) = CreateWindowExW(WINDOW_EX_STYLE(0), w!("ShellVigiaTeclado"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, HWND_MESSAGE, None, hi, None) {
+            if !QUITTING.load(Ordering::Relaxed) {
+                abre_vigia_teclado(v);
             }
         }
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
             DispatchMessageW(&m);
         }
+        para_vigia_teclado();
         let h = KB_HOOK.load(Ordering::Relaxed);
         if h != 0 {
             let _ = UnhookWindowsHookEx(HHOOK(h as *mut _));
@@ -1500,6 +1636,7 @@ fn restore() {
     if QUITTING.swap(true, Ordering::Relaxed) {
         return;
     }
+    para_vigia_teclado();
     tray::stop();
     menus::stop();
     dialogs::stop();
@@ -1573,6 +1710,7 @@ pub fn quit(why: &str) {
     if why != "reiniciar" {
         sai_por_inteiro();
         gestos::sair(); // o touchpad volta a ter o gesto do Windows
+        crate::mouse_atalhos::stop();
     }
     pastas::stop();
     limites::stop();
@@ -2125,6 +2263,7 @@ fn ajustes_mudaram() {
     gestos::sync();
     crate::cantos_tela::sync();
     crate::copiados::sync();
+    crate::mouse_atalhos::reload();
     if !shell::so_dock() && !jogo::ativo() {
         revelar::start();
     }
@@ -2748,7 +2887,7 @@ pub fn rodar(args: &[String]) -> i32 {
                 }
             }
         }
-        if bloqueio::watchdog(args) || mesa::watchdog(args) {
+        if bloqueio::watchdog(args) || mesa::watchdog(args) || vigia_teclado(args) {
             return 0;
         }
         let single = CreateMutexW(None, true, w!("ShellProprioUmaInstancia")).unwrap_or_default();
@@ -2817,6 +2956,10 @@ pub fn rodar(args: &[String]) -> i32 {
         }
         boot::progress(0.2);
         let ok = menubar::create(hi) && dock::create(hi) && launchpad::create(hi) && missioncontrol::create(hi) && central::create(hi) && spotlight::create(hi) && alertas::create(hi) && sobre::create(hi) && seletor::create(hi) && som::create(hi);
+        // o deslize entre Mesas (opcional, desligado por padrão, GitHub #76) não impede o Shell de subir
+        if !crate::espaco_slide::create(hi) {
+            log!("espaço: janela do deslize não criada; o deslize fica desligado");
+        }
         if !ok {
             log!("erro criando as janelas");
             restore();
@@ -2872,6 +3015,7 @@ pub fn rodar(args: &[String]) -> i32 {
         crate::neve::start(); // a thread confere o ajuste sozinha; desligado, a janela fica escondida
         brilho::start();
         gestos::sync();
+        crate::mouse_atalhos::start(hi);
         boot::progress(0.7);
         tray::start(Box::new(menubar::update));
         mesa::start(hi, g_msg);
@@ -2970,5 +3114,28 @@ mod tests {
         assert!(key_thread_needed(true, false, false, false, false, false, 1, false, false));
         assert!(key_thread_needed(true, false, false, false, false, false, 0, true, false));
         assert!(key_thread_needed(false, false, true, false, false, false, 0, false, false));
+    }
+
+    #[test]
+    fn tecla_crua_empacotada_volta_igual() {
+        for vk in [0u16, 0x20, 0x5B, 0xE8, 0xFFFF] {
+            for solta in [false, true] {
+                for real in [false, true] {
+                    assert_eq!(super::desempacota_tecla(super::empacota_tecla(vk, solta, real)), (vk, solta, real));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn args_do_vigia_do_teclado() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::args_vigia_teclado(&a(&["--teclado-vigia", "1234", "5678"])), Some((1234, 5678)));
+        assert_eq!(super::args_vigia_teclado(&a(&["--teclado-vigia", "0", "5678"])), None);
+        assert_eq!(super::args_vigia_teclado(&a(&["--teclado-vigia", "1234"])), None);
+        assert_eq!(super::args_vigia_teclado(&a(&["--mesa-vigia", "1234", "5678"])), None);
+        assert!(!super::vigia_teclado(&a(&["--mesa-vigia", "1234"])));
+        // argumentos ruins: o modo é reconhecido e sai na hora, sem virar um Shell
+        assert!(super::vigia_teclado(&a(&["--teclado-vigia", "x"])));
     }
 }

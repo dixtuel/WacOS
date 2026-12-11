@@ -3522,6 +3522,54 @@ struct DockDrop {
     /// PR #355: o Dock desta janela (0 = o principal)
     view: usize,
 }
+/// GitHub #199: a operação de arquivo do Dock numa thread própria; no fim, o ícone da Lixeira (cheia/vazia) é relido
+fn operacao_de_arquivo(func: u32, from: Vec<u16>, to: Vec<u16>, flags: u16) {
+    let dono = d().icons.0 as isize;
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let mut op = SHFILEOPSTRUCTW { hwnd: HWND(dono as *mut c_void), wFunc: func, pFrom: PCWSTR(from.as_ptr()), pTo: PCWSTR(to.as_ptr()), fFlags: flags, ..Default::default() };
+        let r = SHFileOperationW(&mut op);
+        if r != 0 {
+            log!("dock: operação de arquivo {func} terminou com {r:#x}");
+        } else if func == FO_DELETE && !op.fAnyOperationsAborted.as_bool() {
+            shell::na_interface(Box::new(|| shell::sound("move_to_trash")));
+        }
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        shell::na_interface(Box::new(|| {
+            pedir_lixeira();
+        }));
+    });
+}
+/// os nomes de destino que a origem pede (formato "FileNameMapW": um por arquivo do CF_HDROP, na mesma ordem). A
+/// Lixeira manda os nomes originais por ele, já que no CF_HDROP vão os arquivos $Rxxxx de dentro dela.
+pub(crate) fn nomes_mapeados(dobj: Option<&IDataObject>) -> Option<Vec<String>> {
+    let dobj = dobj?;
+    unsafe {
+        let cf = comum::windows::Win32::System::DataExchange::RegisterClipboardFormatW(w!("FileNameMapW"));
+        if cf == 0 {
+            return None;
+        }
+        let fe = FORMATETC { cfFormat: cf as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+        let mut sm = dobj.GetData(&fe).ok()?;
+        let tam = comum::windows::Win32::System::Memory::GlobalSize(sm.u.hGlobal) / 2;
+        let p = comum::windows::Win32::System::Memory::GlobalLock(sm.u.hGlobal) as *const u16;
+        let mut nomes = Vec::new();
+        if !p.is_null() {
+            let v = std::slice::from_raw_parts(p, tam);
+            for nome in v.split(|&c| c == 0) {
+                if nome.is_empty() {
+                    break; // fim da lista (dois nulos)
+                }
+                nomes.push(String::from_utf16_lossy(nome));
+            }
+            let _ = comum::windows::Win32::System::Memory::GlobalUnlock(sm.u.hGlobal);
+        }
+        ReleaseStgMedium(&mut sm);
+        (!nomes.is_empty()).then_some(nomes)
+    }
+}
 pub(crate) fn files_of(dobj: Option<&IDataObject>) -> Vec<String> {
     let mut files = Vec::new();
     let Some(dobj) = dobj else { return files };
@@ -3628,9 +3676,13 @@ impl IDropTarget_Impl for DockDrop_Impl {
         if !files.is_empty() && i >= 0 && d().items[i as usize].kind == Kind::Folder {
             // pasta do usuário no Dock (issue #108, PR #110): move para ela
             if let Some(dest) = folder_at(&d().items[i as usize]) {
+                // itens arrastados da Lixeira chegam com o nome do arquivo nela ($Rxxxx.ext); o nome de verdade vem no
+                // FileNameMapW (o mesmo que o Explorador usa): sem ele o arquivo "devolvido" ficava com o nome $R
+                let mapa = nomes_mapeados(d_).filter(|m| m.len() == files.len());
                 let mut from: Vec<u16> = Vec::new();
+                let mut to: Vec<u16> = Vec::new();
                 let mut n = 0;
-                for f in &files {
+                for (k, f) in files.iter().enumerate() {
                     // issue #100: pasta especial ou raiz de disco não é movida (nem por engano)
                     if shell::pasta_protegida(f) {
                         log!("dock: '{f}' é uma pasta do sistema: não é movida");
@@ -3638,17 +3690,24 @@ impl IDropTarget_Impl for DockDrop_Impl {
                     }
                     from.extend(f.encode_utf16());
                     from.push(0);
+                    if let Some(m) = &mapa {
+                        to.extend(format!("{}\\{}", dest.trim_end_matches('\\'), m[k]).encode_utf16());
+                        to.push(0);
+                    }
                     n += 1;
                 }
                 from.push(0);
-                let mut to: Vec<u16> = dest.encode_utf16().collect();
-                to.extend([0, 0]);
+                let multi = mapa.is_some();
+                if !multi {
+                    to.extend(dest.encode_utf16());
+                    to.push(0);
+                }
+                to.push(0);
                 if n > 0 {
-                    // com desfazer, como na Lixeira
-                    let mut op = SHFILEOPSTRUCTW { hwnd: d().icons, wFunc: FO_MOVE, pFrom: PCWSTR(from.as_ptr()), pTo: PCWSTR(to.as_ptr()), fFlags: FOF_ALLOWUNDO.0 as u16, ..Default::default() };
-                    unsafe {
-                        SHFileOperationW(&mut op);
-                    }
+                    // com desfazer, como na Lixeira; numa thread (GitHub #199: o SHFileOperation segurava o Dock e a mesa)
+                    let flags = FOF_ALLOWUNDO.0 as u16 | if multi { FOF_MULTIDESTFILES.0 as u16 } else { 0 };
+                    operacao_de_arquivo(FO_MOVE, from, to, flags);
+                    unsafe { *e = DROPEFFECT_NONE }; // feito por nós: a origem não apaga nada depois
                 }
             }
         } else if !files.is_empty() && i >= 0 && d().items[i as usize].kind == Kind::Trash {
@@ -3661,6 +3720,9 @@ impl IDropTarget_Impl for DockDrop_Impl {
                     log!("dock: '{f}' é uma pasta do sistema: não vai para a Lixeira");
                     continue;
                 }
+                if f.to_ascii_lowercase().contains("\\$recycle.bin\\") {
+                    continue; // já está na Lixeira (arrastado da Lixeira do Finder): apagar daqui seria apagar de vez
+                }
                 log!("dock: para a Lixeira (soltado na Lixeira do Dock): {f}");
                 from.extend(f.encode_utf16());
                 from.push(0);
@@ -3668,10 +3730,11 @@ impl IDropTarget_Impl for DockDrop_Impl {
             }
             from.push(0);
             if n > 0 {
-                let mut op = SHFILEOPSTRUCTW { hwnd: d().icons, wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()), fFlags: FOF_ALLOWUNDO.0 as u16, ..Default::default() };
-                unsafe {
-                    SHFileOperationW(&mut op);
-                }
+                // GitHub #199: numa thread. Aqui dentro do arrastar da mesa (a mesma thread), o SHFileOperation travava a
+                // mesa, o Dock e a barra até o fim, e o progresso do Windows aparecia sem o visual do Mac. Pergunta antes
+                // de apagar de vez o que não cabe na Lixeira (FOF_WANTNUKEWARNING); o desfazer continua (FOF_ALLOWUNDO).
+                operacao_de_arquivo(FO_DELETE, from, vec![0, 0], (FOF_ALLOWUNDO.0 | FOF_WANTNUKEWARNING.0) as u16);
+                unsafe { *e = DROPEFFECT_NONE }; // feito por nós: a origem não apaga nada depois
             }
             build_items();
         } else if !files.is_empty() && i >= 0 && d().items[i as usize].kind == Kind::App {
@@ -3753,8 +3816,10 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             // acima dos ícones (fora da ampliação) já é fora do Dock: solta a faixa na hora
+            // Dock oculto também é fora: o mouse perto da barrinha ampliava os ícones, que apareciam na borda e sumiam
+            // sem parar (o TIMER_SAIDA desfazia e o próximo movimento ampliava de novo)
             let head = if st.magnify { st.large - st.tile } else { 0.0 };
-            if y < st.bg.top - head || x < st.bg.left - st.tile || x > st.bg.right + st.tile {
+            if (st.hidden && st.reveal < 0.5) || y < st.bg.top - head || x < st.bg.left - st.tile || x > st.bg.right + st.tile {
                 if st.mouse_x >= 0.0 || st.hover >= 0 {
                     st.mouse_x = -1.0;
                     st.hover = -1;

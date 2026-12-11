@@ -430,11 +430,11 @@ unsafe fn draw_chrome(dc: &ID2D1DeviceContext, h: HWND, w: u32, px: &[u8], flags
 }
 /// a janela maximizada também tem canto (cantos do Mac pelo DWM com "Arredondar também as janelas maximizadas"):
 /// a foto da animação usa o mesmo canto, senão ela aparece reta e a janela de verdade troca para redonda no fim
-fn canto_na_maximizada() -> bool {
+pub(crate) fn canto_na_maximizada() -> bool {
     shell::setting("cantos_dwm", "0") == "1" && shell::setting("cantos_maximizada", "1") != "0" && comum::cantos_dwm::instalado()
 }
 /// o raio que o DWM dá às janelas (o mesmo de comum::cantos_dwm::raio_do_tema), em pixels
-fn raio_janela(h: HWND) -> f32 {
+pub(crate) fn raio_janela(h: HWND) -> f32 {
     (if liquid::on() { 16.0 } else { 12.0 }) * dpi_of(h) / 96.0
 }
 /// Foto da janela no retângulo `vis` (tela), com os botões e o título, numa camada nova (ainda sem movimento).

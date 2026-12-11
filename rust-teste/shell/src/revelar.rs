@@ -471,6 +471,7 @@ fn step() {
         ui::frame_clock(st.wnd, WM_RV_FRAME, false);
         if back {
             st.revealed = false;
+            mesa::settings_changed();
             if let Some(f) = st.moved.first() {
                 let h = HWND(f.h as *mut _);
                 if unsafe { IsWindow(h).as_bool() } {
@@ -525,6 +526,7 @@ fn reveal() {
         return;
     }
     st.revealed = true;
+    mesa::settings_changed();
     st.from_k = 0.0;
     show_overlay(0.0);
     st.phase = Phase::Out;
@@ -710,6 +712,9 @@ pub fn foreground(h: HWND) {
 /// as maximizadas não são mais minimizadas neste porte (vão para a borda, como no Mac): nenhuma é "nossa"
 pub fn owns(_h: HWND) -> bool {
     false
+}
+pub fn active() -> bool {
+    s().revealed
 }
 pub fn stop() {
     let st = s();

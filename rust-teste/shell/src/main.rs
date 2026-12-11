@@ -33,6 +33,7 @@ mod dialogs;
 mod dica;
 mod dock;
 mod encaixe;
+mod espaco_slide;
 mod fixas; // a barra de menus, o Dock e a mesa voltam na hora se alguém minimizar tudo
 mod espacos;
 mod espectro; // o espectro da música para o visualizador da Ilha
@@ -44,6 +45,8 @@ mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
 mod ilha;
+mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
+mod spotify; // controle de volume do Spotify na Ilha
 mod indice;
 mod instalados;
 mod janelas;
@@ -62,11 +65,13 @@ mod mesas;
 mod migrar;
 mod missioncontrol;
 mod neve; // a neve da barra de menus e do Dock (neve=1)
+mod mouse_atalhos;
 mod notarapida;
 mod notificacoes;
 mod novidades; // "Novidades do WacOS" depois de atualizar
 mod paineis; // Cor e Fonte do Windows -> Painel de Cores e de Fontes do Mac (cores_mac=1, fontes_mac=1)
 mod palco;
+mod palco_gpu;
 mod pastas;
 mod pilhas;
 mod ponteiro;
@@ -89,7 +94,6 @@ mod sobre;
 mod som;
 mod sombras;
 mod spot_cursor;
-mod spotify; // o volume do próprio Spotify pelo painel da Ilha (UI Automation)
 mod spotlight;
 mod tempo;
 mod ui;

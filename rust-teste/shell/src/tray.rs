@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -348,9 +348,47 @@ pub fn app_bars() -> Vec<(HWND, u32)> {
     v.retain(|a| unsafe { IsWindow(HWND(a.0 as *mut c_void)).as_bool() });
     v.iter().map(|a| (HWND(a.0 as *mut c_void), a.1)).collect()
 }
+/// onde foi o último clique num ícone da bandeja (tela), para responder ao Shell_NotifyIconGetRect
+static ULTIMO_CLIQUE: AtomicI64 = AtomicI64::new(i64::MIN);
+/// Shell_NotifyIconGetRect (WM_COPYDATA com dwData 3): o app pergunta onde o ícone dele está. Vem em duas mensagens: a 2
+/// pede o tamanho e a 1, o canto de cima à esquerda, cada um num LRESULT (dois valores de 16 bits). Antes ia para a
+/// barra escondida do Explorador, que respondia 0 (falha); alguns apps (os feitos com a biblioteca tray-icon do Rust)
+/// ignoram o clique inteiro sem essa resposta: nem o menu nem a janela abriam. A resposta é um quadrado de 22 px em volta
+/// do último clique num ícone (ou do ponteiro), que é onde o ícone está na barra de menus
+unsafe fn responde_retangulo(cd: &COPYDATASTRUCT) -> Option<LRESULT> {
+    if cd.cbData < 24 || cd.lpData.is_null() {
+        return None;
+    }
+    let d = cd.lpData as *const u32;
+    if *d != 0x3475_3423 {
+        return None;
+    }
+    // magia, pedido, cbSize, (reservado), hWnd em 32 bits, uID, guidItem
+    let (hwnd, uid) = (*d.add(4) as usize, *d.add(5));
+    if !s().icons.iter().any(|c| c.hwnd.0 as usize & 0xFFFF_FFFF == hwnd && c.uid == uid) {
+        return None;
+    }
+    let u = ULTIMO_CLIQUE.load(Ordering::Relaxed);
+    let (cx, cy) = if u != i64::MIN {
+        ((u >> 32) as i32, u as i32)
+    } else {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        (p.x, p.y)
+    };
+    let (l, t) = (cx - 11, (cy - 11).max(0));
+    let par = |x: i32, y: i32| LRESULT(((x as u16 as u32) | ((y as u16 as u32) << 16)) as isize);
+    // o Windows pede primeiro o tamanho (2) e, se veio, o canto de cima à esquerda (1)
+    Some(if *d.add(1) == 2 { par(22, 22) } else { par(l, t) })
+}
 unsafe extern "system" fn tray_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     if m == WM_COPYDATA && l.0 != 0 {
         let cd = &*(l.0 as *const COPYDATASTRUCT);
+        if cd.dwData == 3 {
+            if let Some(r) = responde_retangulo(cd) {
+                return r;
+            }
+        }
         if cd.dwData == 0 {
             anota_appbar(cd);
         }
@@ -605,6 +643,7 @@ pub fn click(i: usize, button: u32, p: POINT) {
         keybd_event(0xE8, 0, KEYEVENTF_KEYUP, 0);
         let _ = AllowSetForegroundWindow(pid);
         let left = button == WM_LBUTTONUP;
+        ULTIMO_CLIQUE.store(((p.x as i64) << 32) | (p.y as u32 as i64), Ordering::Relaxed);
         // os ícones do próprio Windows (volume, rede, bateria) falam a versão 4 mesmo quando a mensagem dela não chegou
         let versao = if c.version == 0 && crate::apps::exe_of_pid(pid).to_lowercase().ends_with("\\explorer.exe") { 4 } else { c.version };
         if !left {

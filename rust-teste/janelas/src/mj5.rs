@@ -765,6 +765,7 @@ pub fn attach(h: HWND, mode: i32) {
             i.overlay = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("MacJanelaBarra"), w!(""), WS_POPUP, 0, 0, 1, 1, h, None, g_mod(), None).unwrap_or_default();
         }
         if !i.overlay.0.is_null() {
+            limpa_fundo_auxiliar(i.overlay);
             comum::util::set_wlp(i.overlay, GWLP_USERDATA, ip as isize);
             i.fast_until = tick().wrapping_add(900);
             SetTimer(i.overlay, 1, 16, None);

@@ -1376,13 +1376,17 @@ fn barra_menus() -> Page {
     ));
     // uso do Claude Code e do Codex, lido dos logs deles no PC; desligado por padrão. As outras opções só valem com ele
     let ia_on = setting("barra_ia", "0") == "1";
-    let ia_estilo = with_icon(popup("Rótulo na barra de menus", &["Texto e porcentagem", "Só as porcentagens", "Só o ícone"], || match setting("barra_ia_estilo", "nomes").as_str() {
+    let ia_estilo = with_icon(popup("Modo de exibição", &["Texto completo", "Texto em porcentagem", "Texto compacto", "Anel de progresso", "Barra de progresso"], || match setting("barra_ia_estilo", "nomes").as_str() {
         "porcentagens" => 1,
-        "icone" => 2,
+        "texto" => 2,
+        "anel" => 3,
+        "barra" => 4,
         _ => 0,
     }, |i| set_setting("barra_ia_estilo", match i {
         1 => "porcentagens",
-        2 => "icone",
+        2 => "texto",
+        3 => "anel",
+        4 => "barra",
         _ => "nomes",
     })), 0xE8C1, C_GRAY);
     let ia_5h = with_icon(toggle("Mostrar a cota de 5 horas", not0("barra_ia_5h", "1"), flag_set("barra_ia_5h"), ""), 0xE916, C_GRAY);
@@ -1391,7 +1395,7 @@ fn barra_menus() -> Page {
     for r in ia_rows.iter_mut().skip(1) {
         r.enabled = ia_on;
     }
-    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code e o Codex estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites. Lido só dos arquivos deles neste PC; nada é enviado pela rede. O Codex informa os próprios limites; o Claude Code não, então o Claude aparece só com os tokens."));
+    p.groups.push(g(ia_rows, "Uso de IA na Barra de Menus", "Mostra quanto o Claude Code, o Codex e o Antigravity estão gastando: tokens por segundo, as últimas 24 horas, as sessões e os limites. Lido só dos arquivos deles neste PC; nada é enviado pela rede. O Codex informa os próprios limites; Claude Code e Antigravity não, então aparecem só com os tokens."));
     p
 }
 
@@ -1515,24 +1519,11 @@ pub fn ilha_dinamica() -> Page {
         ));
         ilha.push(toggle("Mostrar o volume na ilha", is1("ilha_volume", "1"), flag_set_rb("ilha_volume"), ""));
         // a capa pela internet (01/12/2026: o Spotify às vezes não manda a capa para o Windows)
-        ilha.push(toggle(
-            "Buscar a capa na internet",
-            is1("ilha_capa_busca", "1"),
-            flag_set_rb("ilha_capa_busca"),
-            "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes.",
-        ));
-        ilha.push(toggle(
-            "Avisar “Copiado” ao copiar",
-            is1("ilha_copiado", "1"),
-            flag_set_rb("ilha_copiado"),
-            "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos.",
-        ));
-        ilha.push(toggle(
-            "Mascote na ilha",
-            is1("ilha_mascote", "0"),
-            flag_set_rb("ilha_mascote"),
-            "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta.",
-        ));
+        ilha.push(toggle("Buscar a capa na internet", is1("ilha_capa_busca", "1"), flag_set_rb("ilha_capa_busca"), "Quando o app não manda a capa da música, a ilha procura pelo nome da faixa e do artista na busca do iTunes."));
+        ilha.push(toggle("Avisar “Copiado” ao copiar", is1("ilha_copiado", "1"), flag_set_rb("ilha_copiado"), "Um aviso rápido na ilha quando você copia um texto, uma imagem ou arquivos."));
+        // o Claude Code trabalhando e o uso dele (tokens e custo estimado), lidos só dos arquivos locais do Claude Code
+        ilha.push(toggle("Mostrar o Claude na ilha", is1("ilha_claude", "0"), flag_set_rb("ilha_claude"), "Enquanto o Claude Code (no terminal ou no app Claude) trabalha, a ilha mostra a estrela do Claude girando. Aberta, a aba Claude mostra os tokens da sessão, da janela de 5 horas e do dia, com o custo estimado pelo preço da API. Só lê os arquivos do Claude Code neste PC; nada sai daqui."));
+        ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
     if !on || setting("ilha_estilo", "notch") == "notificacao" {

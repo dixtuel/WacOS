@@ -154,6 +154,8 @@ struct S {
     s: ui::GpuSurface,
     hook: HWINEVENTHOOK,
     hook_fg: HWINEVENTHOOK,
+    /// GitHub #199: as operações do próprio Shell (Lixeira da mesa e do Dock), que o gancho acima pula
+    hook_proprio: HWINEVENTHOOK,
     loc_hooks: BTreeMap<u32, HWINEVENTHOOK>,
     rows: Vec<Row>,
     seen: HashSet<String>,
@@ -1245,6 +1247,11 @@ pub fn create(hi: HINSTANCE) -> bool {
         std::thread::spawn(worker);
         st.hook = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
         st.hook_fg = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio());
+        if shell::sem_proprio() != 0 {
+            // GitHub #199: mandar para a Lixeira pela mesa ou pelo Dock abre a janela de progresso aqui dentro do Shell
+            // (as operações rodam numa thread própria, a interface segue livre para trocar ela pela do Mac)
+            st.hook_proprio = SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_SHOW, None, Some(on_event), GetCurrentProcessId(), 0, WINEVENT_OUTOFCONTEXT);
+        }
         // as que já estavam abertas quando o Shell começou
         let _ = EnumWindows(Some(ja_abertas_cb), LPARAM(0));
     }
@@ -1253,7 +1260,7 @@ pub fn create(hi: HINSTANCE) -> bool {
 pub fn stop() {
     let st = s();
     unsafe {
-        for hk in [&mut st.hook, &mut st.hook_fg] {
+        for hk in [&mut st.hook, &mut st.hook_fg, &mut st.hook_proprio] {
             if !hk.is_invalid() {
                 let _ = UnhookWinEvent(*hk);
                 *hk = HWINEVENTHOOK::default();

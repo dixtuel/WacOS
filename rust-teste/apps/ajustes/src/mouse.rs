@@ -196,6 +196,26 @@ pub fn page() -> Page {
         "",
     );
     line_speed.enabled = current_lines != PAGE_SCROLL;
+    let mk_mouse = |label: String, key: &'static str| {
+        popup_v(
+            &label,
+            vec![
+                comum::tr_pick("Desativado", "Off"),
+                comum::tr_pick("Mission Control", "Mission Control"),
+                comum::tr_pick("Janelas do Aplicativo", "Application Windows"),
+                comum::tr_pick("Mostrar a Mesa", "Show Desktop"),
+                comum::tr_pick("Launchpad", "Launchpad"),
+            ],
+            move || match crate::setting(key, "nada").as_str() {
+                "mission" => 1,
+                "janelas" => 2,
+                "mesa" => 3,
+                "launchpad" => 4,
+                _ => 0,
+            },
+            move |i| crate::set_setting(key, ["nada", "mission", "janelas", "mesa", "launchpad"][i.clamp(0, 4) as usize]),
+        )
+    };
     Page {
         groups: vec![
             g(
@@ -277,6 +297,21 @@ pub fn page() -> Page {
                 ],
                 "Rolagem",
                 HID_NOTE,
+            ),
+            g(
+                vec![
+                    mk_mouse(comum::tr_pick("Botão do meio", "Middle Click"), "mouse_botao_meio"),
+                    mk_mouse(comum::tr_pick("Botão lateral 1 (Voltar)", "Mouse Button 4 (Back)"), "mouse_botao_x1"),
+                    mk_mouse(comum::tr_pick("Botão lateral 2 (Avançar)", "Mouse Button 5 (Forward)"), "mouse_botao_x2"),
+                    toggle(
+                        &comum::tr_pick("Rolagem suave com inércia em apps Win32", "Smooth inertial wheel scroll in Win32 apps"),
+                        || crate::setting("rolagem_suave_win32", "0") == "1",
+                        |on| crate::set_setting("rolagem_suave_win32", if on { "1" } else { "0" }),
+                        "",
+                    ),
+                ],
+                &comum::tr_pick("Mission Control e Atalhos", "Mission Control & Shortcuts"),
+                "",
             ),
             g0(vec![
                 link(

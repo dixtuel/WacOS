@@ -6,7 +6,8 @@ pub fn apply_region(i: &mut Info) {
     unsafe {
         // barra própria (Chromium/Electron): nunca recorta (a região não corta o conteúdo da GPU e desligava o quadro do
         // DWM). Os cantos são os do DWM (modo leve).
-        if i.custom {
+        // idem Chromium com a barra do Windows (Stremio Enhanced): sem o quadro do DWM, a borda invisível aparecia pintada
+        if i.custom || class_name(h) == "Chrome_WidgetWin_1" {
             if i.rgn.cx != 0 {
                 i.rgn = SIZE::default();
                 let _ = SetWindowRgn(h, None, true);
@@ -146,6 +147,7 @@ pub fn show_preview(i: &mut Info, mut t: RECT) {
             if i.preview.0.is_null() {
                 return;
             }
+            limpa_fundo_auxiliar(i.preview);
         }
         let (ww, hh) = (t.right - t.left, t.bottom - t.top);
         if ww <= 0 || hh <= 0 {

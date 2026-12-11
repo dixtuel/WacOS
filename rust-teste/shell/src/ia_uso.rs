@@ -1,5 +1,5 @@
-//! Uso de IA na barra de menus (ajuste `barra_ia`, desligado por padrão): quanto o Claude Code e o Codex estão gastando,
-//! lido dos logs deles no próprio PC.
+//! Uso de IA na barra de menus (ajuste `barra_ia`, desligado por padrão): quanto o Claude Code, o Codex e o
+//! Antigravity estão gastando, lido dos logs deles no próprio PC.
 //!
 //! - Claude Code: `%USERPROFILE%\.claude\projects\**\*.jsonl`, uma linha por mensagem da API com `message.usage`. A
 //!   mesma mensagem em vários blocos repete o uso: conta uma vez por `message.id` + `requestId`. Tokens = entrada +
@@ -8,6 +8,9 @@
 //!   começam na hora da primeira mensagem e duram 5 h.
 //! - Codex: `%USERPROFILE%\.codex\sessions\**\*.jsonl`, linhas `token_count` com o uso da vez e os limites do próprio
 //!   servidor (`rate_limits`: porcentagem usada, janela, quando zera). Tokens = entrada fora do cache + saída.
+//! - Antigravity: `%USERPROFILE%\.gemini\antigravity\brain\<id>\.system_generated\logs\transcript.jsonl`, linhas com
+//!   `input_tokens` / `output_tokens` e `created_at`. Assim como o Claude Code, não grava limites nos logs locais e
+//!   fica só com os tokens (sem consultar daemon nem credenciais).
 //!
 //! Uma thread relê a cada 10 s (30 s na bateria), só o que foi acrescentado desde a última vez (posição por arquivo), e só
 //! com o ajuste ligado (desligado, a thread termina); guarda 7 dias de eventos e publica um `Resumo` que a barra e o
@@ -104,12 +107,13 @@ pub struct Resumo {
     pub agora: i64,
     pub claude: Option<Provedor>,
     pub codex: Option<Provedor>,
+    pub antigravity: Option<Provedor>,
     /// sessões com tokens nos últimos 30 minutos, a mais nova primeiro
     pub sessoes: Vec<Sessao>,
 }
 impl Resumo {
     pub fn provedores(&self) -> impl Iterator<Item = &Provedor> {
-        self.claude.iter().chain(self.codex.iter())
+        self.claude.iter().chain(self.codex.iter()).chain(self.antigravity.iter())
     }
     pub fn taxa5(&self) -> f64 {
         self.provedores().map(|p| p.taxa5()).sum()
@@ -263,9 +267,16 @@ impl EstSessao {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fonte {
+    Claude,
+    Codex,
+    Antigravity,
+}
+
 struct Estado {
     casa: PathBuf,
-    /// chave "c:<sessionId>" (Claude) / "x:<id da conversa>" (Codex)
+    /// chave "c:<sessionId>" (Claude) / "x:<id da conversa>" (Codex) / "a:<id da conversa>" (Antigravity)
     sessoes: HashMap<String, EstSessao>,
     /// arquivo do Codex -> o id da conversa (da linha session_meta)
     codex_ids: HashMap<PathBuf, String>,
@@ -276,12 +287,13 @@ struct Estado {
     codex: Vec<(i64, u64)>,
     /// o último total de cada arquivo do Codex, para não contar a mesma linha repetida
     codex_total: HashMap<PathBuf, u64>,
+    antigravity: Vec<(i64, u64)>,
     rl: Vec<Amostra>,
     codex_plano: Option<String>,
     /// passadas desde a última varredura completa
     desde_varrer: u32,
-    /// logs escritos na hora antes da última varredura (true = Claude), relidos a cada passada até a próxima
-    quentes: Vec<(PathBuf, bool)>,
+    /// logs escritos na hora antes da última varredura, relidos a cada passada até a próxima
+    quentes: Vec<(PathBuf, Fonte)>,
 }
 impl Estado {
     fn novo() -> Estado {
@@ -295,6 +307,7 @@ impl Estado {
             claude_ids: HashSet::new(),
             codex: Vec::new(),
             codex_total: HashMap::new(),
+            antigravity: Vec::new(),
             rl: Vec::new(),
             codex_plano: None,
             desde_varrer: u32::MAX,
@@ -306,7 +319,8 @@ impl Estado {
         let desde = SystemTime::now() - Duration::from_secs(GUARDA_S as u64);
         let dir_claude = std::env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".claude")).join("projects");
         let dir_codex = std::env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| self.casa.join(".codex")).join("sessions");
-        let (tem_claude, tem_codex) = (dir_claude.is_dir(), dir_codex.is_dir());
+        let dir_agy = self.casa.join(".gemini").join("antigravity").join("brain");
+        let (tem_claude, tem_codex, tem_agy) = (dir_claude.is_dir(), dir_codex.is_dir(), dir_agy.is_dir());
         // varrer as pastas (centenas de projetos, quase todos só com memory/) custa caro: a varredura completa, que
         // acha os logs novos, roda a cada VARRER_A_CADA passadas; entre elas só os logs escritos há pouco são relidos
         self.desde_varrer = self.desde_varrer.saturating_add(1);
@@ -316,13 +330,24 @@ impl Estado {
             self.quentes.clear();
             let recente = SystemTime::now() - Duration::from_secs(3600);
             let mut vivos: HashSet<PathBuf> = HashSet::new();
-            for (dir, claude) in [(&dir_claude, true), (&dir_codex, false)] {
+            for (dir, fonte) in [(&dir_claude, Fonte::Claude), (&dir_codex, Fonte::Codex)] {
                 let mut v = Vec::new();
                 andar(dir, desde, &mut v);
                 for (p, t) in v {
-                    self.ler(&p, claude);
+                    self.ler(&p, fonte);
                     if t >= recente {
-                        self.quentes.push((p.clone(), claude));
+                        self.quentes.push((p.clone(), fonte));
+                    }
+                    vivos.insert(p);
+                }
+            }
+            if tem_agy {
+                let mut v = Vec::new();
+                andar_antigravity(&dir_agy, desde, &mut v);
+                for (p, t) in v {
+                    self.ler(&p, Fonte::Antigravity);
+                    if t >= recente {
+                        self.quentes.push((p.clone(), Fonte::Antigravity));
                     }
                     vivos.insert(p);
                 }
@@ -333,9 +358,9 @@ impl Estado {
             self.codex_total.retain(|p, _| vivos.contains(p));
             self.codex_ids.retain(|p, _| vivos.contains(p));
         } else {
-            for (p, claude) in std::mem::take(&mut self.quentes) {
-                self.ler(&p, claude);
-                self.quentes.push((p, claude));
+            for (p, fonte) in std::mem::take(&mut self.quentes) {
+                self.ler(&p, fonte);
+                self.quentes.push((p, fonte));
             }
         }
         self.ler_titulos_codex(&indice);
@@ -343,12 +368,14 @@ impl Estado {
         let corte = agora - GUARDA_S;
         self.claude.retain(|e| e.0 >= corte);
         self.codex.retain(|e| e.0 >= corte);
+        self.antigravity.retain(|e| e.0 >= corte);
         self.rl.retain(|e| e.ts >= corte);
         if self.claude_ids.len() > 200_000 {
             self.claude_ids.clear(); // os ids velhos só serviriam para linhas relidas, e as posições já evitam isso
         }
         self.claude.sort_unstable_by_key(|e| e.0);
         self.codex.sort_unstable_by_key(|e| e.0);
+        self.antigravity.sort_unstable_by_key(|e| e.0);
         self.rl.sort_unstable_by_key(|e| e.ts);
 
         let off = fuso();
@@ -360,11 +387,16 @@ impl Estado {
             if st.recentes.is_empty() {
                 continue;
             }
-            let codex = chave.starts_with("x:");
+            let (provedor_nome, titulo) = if let Some(id) = chave.strip_prefix("x:") {
+                ("Codex", self.codex_titulos.get(id).cloned())
+            } else if chave.starts_with("a:") {
+                ("Antigravity", st.titulo.clone())
+            } else {
+                ("Claude Code", st.titulo.clone())
+            };
             let projeto = st.cwd.as_deref().map(nome_da_pasta).unwrap_or_default();
-            let titulo = if codex { self.codex_titulos.get(&chave[2..]).cloned() } else { st.titulo.clone() };
             r.sessoes.push(Sessao {
-                provedor: if codex { "Codex" } else { "Claude Code" },
+                provedor: provedor_nome,
                 titulo: titulo.filter(|t| !t.trim().is_empty()).unwrap_or_else(|| if projeto.is_empty() { tr("Sessão") } else { projeto.clone() }),
                 projeto,
                 modelo: st.modelo.clone(),
@@ -387,9 +419,14 @@ impl Estado {
             p.plano = self.codex_plano.clone();
             r.codex = Some(p);
         }
+        if tem_agy && !self.antigravity.is_empty() {
+            let mut p = provedor("Antigravity", &self.antigravity, agora, off);
+            p.bloco = bloco_atual(&self.antigravity, agora);
+            r.antigravity = Some(p);
+        }
         r
     }
-    fn ler(&mut self, p: &Path, claude: bool) {
+    fn ler(&mut self, p: &Path, fonte: Fonte) {
         let Ok(mut f) = std::fs::File::open(p) else { return };
         let tam = f.metadata().map(|m| m.len()).unwrap_or(0);
         let mut ini = *self.pos.get(p).unwrap_or(&0);
@@ -411,10 +448,10 @@ impl Estado {
                     }
                     lido += n as u64;
                     if let Ok(s) = std::str::from_utf8(&linha) {
-                        if claude {
-                            self.linha_claude(s);
-                        } else {
-                            self.linha_codex(s, p);
+                        match fonte {
+                            Fonte::Claude => self.linha_claude(s),
+                            Fonte::Codex => self.linha_codex(s, p),
+                            Fonte::Antigravity => self.linha_antigravity(s, p),
                         }
                     }
                 }
@@ -531,6 +568,48 @@ impl Estado {
             }
         }
     }
+    /// ~/.gemini/antigravity/brain/<id>/.system_generated/logs/transcript.jsonl
+    fn linha_antigravity(&mut self, s: &str, p: &Path) {
+        let conv_id = p
+            .parent()
+            .and_then(|d| d.parent())
+            .and_then(|d| d.parent())
+            .and_then(|d| d.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if s.contains("\"USER_INPUT\"") {
+            if !conv_id.is_empty() {
+                let chave = format!("a:{conv_id}");
+                if self.sessoes.get(&chave).and_then(|st| st.titulo.as_ref()).is_none() {
+                    if let Ok(v) = serde_json::from_str::<Value>(s) {
+                        if let Some(c) = v["content"].as_str() {
+                            if let Some(t) = titulo_antigravity(c) {
+                                self.sessoes.entry(chave).or_default().titulo = Some(t);
+                            }
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        if !s.contains("\"input_tokens\"") && !s.contains("\"output_tokens\"") {
+            return;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(s) else { return };
+        let Some(ts) = v["created_at"].as_str().and_then(iso) else { return };
+        let tok = v["input_tokens"].as_u64().unwrap_or(0) + v["output_tokens"].as_u64().unwrap_or(0);
+        if tok == 0 {
+            return;
+        }
+        self.antigravity.push((ts, tok));
+        if !conv_id.is_empty() {
+            let st = self.sessoes.entry(format!("a:{conv_id}")).or_default();
+            st.soma(ts, tok);
+            if let Some(md) = v["model"].as_str().filter(|m| !m.is_empty()) {
+                st.modelo = Some(md.to_string());
+            }
+        }
+    }
     /// ~/.codex/session_index.jsonl: {"id", "thread_name", "updated_at"} por linha, acrescentada a cada nome novo
     fn ler_titulos_codex(&mut self, p: &Path) {
         let Ok(mut f) = std::fs::File::open(p) else { return };
@@ -575,6 +654,32 @@ pub fn nome_do_modelo(m: &str) -> String {
         n
     } else {
         format!("{n} {}", versao.join("."))
+    }
+}
+/// extrai a primeira linha útil dentro de `<USER_REQUEST>...</USER_REQUEST>` para usar como título da sessão
+fn titulo_antigravity(content: &str) -> Option<String> {
+    let body = content
+        .split_once("<USER_REQUEST>")
+        .map(|(_, rest)| rest.split("</USER_REQUEST>").next().unwrap_or(rest))
+        .unwrap_or(content);
+    let line = body.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let mut out = String::new();
+    for ch in line.chars().take(60) {
+        out.push(ch);
+    }
+    if out.is_empty() { None } else { Some(out) }
+}
+/// cada pasta em `~/.gemini/antigravity/brain/<id>` tem `.system_generated/logs/transcript.jsonl`
+fn andar_antigravity(dir: &Path, desde: SystemTime, out: &mut Vec<(PathBuf, SystemTime)>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        if !e.file_type().map(|ft| ft.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let p = e.path().join(".system_generated").join("logs").join("transcript.jsonl");
+        if let Some(t) = std::fs::metadata(&p).and_then(|m| m.modified()).ok().filter(|t| *t >= desde) {
+            out.push((p, t));
+        }
     }
 }
 /// os *.jsonl dentro de `dir` mudados desde `desde`, com a hora da mudança

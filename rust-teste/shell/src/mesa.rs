@@ -156,6 +156,8 @@ struct S {
     /// os retângulos dos widgets da última arrumação (issue #504)
     widgets_vistos: Vec<RECT>,
     live: bool,
+    // janela posta na frente pelo botao direito com papel de parede animado: o menu abre com ela de dona
+    ctx_dono: HWND,
     live_last: u32,
     force_rebuild: bool,
     rebuild_later: bool,
@@ -228,6 +230,7 @@ fn s() -> &'static mut S {
         blocked: Vec::new(),
         widgets_vistos: Vec::new(),
         live: false,
+        ctx_dono: HWND::default(),
         live_last: 0,
         force_rebuild: false,
         rebuild_later: false,
@@ -292,7 +295,13 @@ fn livre() -> bool {
     shell::setting("mesa_grade", "0") != "1"
 }
 fn icones_on() -> bool {
-    shell::setting("mesa_icones", "1") != "0"
+    if shell::setting("mesa_icones", "1") == "0" {
+        return false;
+    }
+    if crate::palco::on() && shell::setting("palco_mesa_icones", "1") == "0" && !crate::revelar::active() {
+        return false;
+    }
+    true
 }
 fn lower(t: &str) -> String {
     t.to_lowercase()
@@ -755,7 +764,8 @@ fn work() -> RECT {
 }
 fn cols() -> i32 {
     let (w, k, m) = (work(), sc(), &s().m);
-    (((w.right - w.left) as f32 - 2.0 * MARGIN_R * k) / (m.cell_w * k)).max(1.0) as i32
+    // margem só à direita: reservar também à esquerda jogava fora uma coluna inteira por poucos pixels
+    (((w.right - w.left) as f32 - MARGIN_R * k) / (m.cell_w * k)).max(1.0) as i32
 }
 fn rows() -> i32 {
     let (w, k, m) = (work(), sc(), &s().m);
@@ -2207,9 +2217,13 @@ fn open_selection() {
     }
 }
 fn file_op(f: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<bool> {
+    file_op_em(dono_operacoes(), f)
+}
+/// a operação com a dona já escolhida (serve fora da thread da interface: a dona é criada nela)
+fn file_op_em(dono: HWND, f: impl FnOnce(&IFileOperation) -> Result<()>) -> Result<bool> {
     unsafe {
         let op: IFileOperation = CoCreateInstance(&FileOperation, None, CLSCTX_ALL)?;
-        op.SetOwnerWindow(dono_operacoes())?;
+        op.SetOwnerWindow(dono)?;
         f(&op)?;
         op.PerformOperations()?;
         Ok(!op.GetAnyOperationsAborted()?.as_bool())
@@ -2237,19 +2251,32 @@ fn delete_selection(permanent: bool) {
     if paths.is_empty() {
         return;
     }
-    let r = file_op(|op| unsafe {
-        op.SetOperationFlags(if permanent { FOF_WANTNUKEWARNING } else { FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0 | FOF_NOCONFIRMATION.0) })?;
-        for p in &paths {
-            if let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&wz(p)), None) {
-                op.DeleteItem(&si, None)?;
+    // GitHub #199: a operação roda numa thread própria (STA). Na thread da interface o PerformOperations segurava a mesa,
+    // o Dock e a barra (o mesmo processo) até o último arquivo chegar na Lixeira; e com a interface parada o progresso
+    // do Mac (progresso.rs, que também roda nela) não tinha como trocar a janela do Windows.
+    let dono = dono_operacoes().0 as isize;
+    let n = paths.len();
+    std::thread::spawn(move || unsafe {
+        let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        let r = file_op_em(HWND(dono as *mut _), |op| {
+            // FOF_WANTNUKEWARNING também na Lixeira: o que não cabe nela (grande demais, disco sem Lixeira) pergunta antes
+            // de apagar de vez, em vez de sumir calado por causa do FOF_NOCONFIRMATION
+            op.SetOperationFlags(if permanent { FOF_WANTNUKEWARNING } else { FILEOPERATION_FLAGS(FOF_ALLOWUNDO.0 | FOFX_RECYCLEONDELETE.0 | FOF_NOCONFIRMATION.0 | FOF_WANTNUKEWARNING.0) })?;
+            for p in &paths {
+                if let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem>(pc(&wz(p)), None) {
+                    op.DeleteItem(&si, None)?;
+                }
             }
+            Ok(())
+        });
+        if ci.is_ok() {
+            CoUninitialize();
         }
-        Ok(())
+        log!("mesa: {n} item(ns) {} ({:?})", if permanent { "apagados" } else { "para a Lixeira" }, r.as_ref().map(|_| ()));
+        if r.is_ok_and(|feito| feito) && !permanent {
+            shell::na_interface(Box::new(|| shell::sound("move_to_trash")));
+        }
     });
-    if r.is_ok() && !permanent {
-        shell::sound("move_to_trash");
-    }
-    log!("mesa: {} item(ns) {} ({:?})", paths.len(), if permanent { "apagados" } else { "para a Lixeira" }, r.map(|_| ()));
 }
 fn new_folder(client: POINT) {
     let st = s();
@@ -3217,6 +3244,7 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             } else {
                 focus_wallpaper_host(host);
             }
+            st.ctx_dono = host; // a frente ficou com o papel de parede: o menu abre com ele de dona (ctxmenu exige dona na frente)
             if !is_primary {
                 return LRESULT(0);
             }
@@ -3255,10 +3283,12 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             if i >= 0 && st.items[i as usize].stack {
                 i = -1; // pilha: o menu da mesa (com "Usar Pilhas")
             }
+            let dono = std::mem::take(&mut st.ctx_dono);
+            let dono = if dono.0.is_null() { h } else { dono };
             if i >= 0 {
-                item_menu(h, sp, i as usize);
+                item_menu(dono, sp, i as usize);
             } else {
-                background_menu(h, sp);
+                background_menu(dono, sp);
             }
             return LRESULT(0);
         }

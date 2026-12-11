@@ -568,7 +568,7 @@ pub fn of_window(h: HWND) -> Option<&'static mut App> {
     if chrome_exe(&exe) {
         return None; // PR #355: um perfil do Chrome não cai no ícone de outro
     }
-    list().iter_mut().find(|a| !a.exe.is_empty() && a.exe == exe)
+    list().iter_mut().find(|a| !a.exe.is_empty() && same_app_exe(&lower(&a.exe), &exe))
 }
 /// grava atômica (.tmp + troca); nunca no modo foto
 fn gravar_texto(path: &str, s: &str) {
@@ -668,16 +668,82 @@ fn mapas_no_dock() -> bool {
     log!("dock: Mapas fixado (padrão)");
     true
 }
+/// browsers and browser PWA hosts that share one .exe across multiple apps or profiles
+fn is_shared_browser_exe(exe_lower: &str) -> bool {
+    let b = base_name(exe_lower);
+    matches!(
+        b,
+        "chrome.exe"
+            | "chrome_proxy.exe"
+            | "msedge.exe"
+            | "msedge_proxy.exe"
+            | "brave.exe"
+            | "brave_proxy.exe"
+            | "vivaldi.exe"
+            | "opera.exe"
+            | "opera_gx.exe"
+            | "chromium.exe"
+            | "thorium.exe"
+            | "arc.exe"
+            | "yandex.exe"
+            | "browser.exe"
+            | "firefox.exe"
+            | "zen.exe"
+            | "floorp.exe"
+            | "waterfox.exe"
+    )
+}
+/// strip a trailing versioned app folder (`...\app-1.2.3\foo.exe` -> `...\foo.exe`)
+fn strip_app_version_dir(exe_lower: &str) -> String {
+    let Some(slash) = exe_lower.rfind('\\') else { return exe_lower.to_string() };
+    let parent = &exe_lower[..slash];
+    let Some(prev) = parent.rfind('\\') else { return exe_lower.to_string() };
+    let seg = &parent[prev + 1..];
+    let is_ver_seg = seg.strip_prefix("app-").is_some_and(|v| v.chars().next().is_some_and(|c| c.is_ascii_digit()))
+        || (seg.contains('.') && seg.chars().all(|c| c.is_ascii_digit() || c == '.'));
+    if is_ver_seg {
+        format!("{}\\{}", &parent[..prev], &exe_lower[slash + 1..])
+    } else {
+        exe_lower.to_string()
+    }
+}
+/// true when two .exe paths belong to the same single-app install (exact, stub <-> app-x.y.z, or Squirrel Update.exe)
+pub(super) fn same_app_exe(pinned_lower: &str, win_lower: &str) -> bool {
+    if pinned_lower.is_empty() || win_lower.is_empty() {
+        return false;
+    }
+    if pinned_lower == win_lower {
+        return true;
+    }
+    if is_shared_browser_exe(pinned_lower) || is_shared_browser_exe(win_lower) {
+        return false;
+    }
+    if strip_app_version_dir(pinned_lower) == strip_app_version_dir(win_lower) {
+        return true;
+    }
+    // Squirrel Update.exe stub (`...\discord\update.exe`) <-> `...\discord\app-1.0.9270\discord.exe`
+    let (ps, ws) = (pinned_lower.rfind('\\'), win_lower.rfind('\\'));
+    if let (Some(pi), Some(wi)) = (ps, ws) {
+        if &pinned_lower[pi + 1..] == "update.exe" {
+            let pdir = &pinned_lower[..pi];
+            let wnorm = strip_app_version_dir(win_lower);
+            if let Some(wni) = wnorm.rfind('\\') {
+                return &wnorm[..wni] == pdir;
+            }
+        }
+        if &win_lower[wi + 1..] == "update.exe" {
+            let wdir = &win_lower[..wi];
+            let pnorm = strip_app_version_dir(pinned_lower);
+            if let Some(pni) = pnorm.rfind('\\') {
+                return &pnorm[..pni] == wdir;
+            }
+        }
+    }
+    false
+}
 /// issue #49: um .exe que é um app só (não navegador Chromium, não app da Loja nem o hospedeiro UWP)
 fn exe_de_um_app(exe_lower: &str) -> bool {
-    static CACHE: Global<Option<HashMap<String, bool>>> = Global::new(None);
-    let c = CACHE.get().get_or_insert_with(HashMap::new);
-    if let Some(v) = c.get(exe_lower) {
-        return *v;
-    }
-    let um = !exe_lower.is_empty() && !exe_lower.contains("\\windowsapps\\") && !exe_lower.contains("applicationframehost.exe") && !jogos::programa_chromium(exe_lower);
-    c.insert(exe_lower.into(), um);
-    um
+    !exe_lower.is_empty() && !exe_lower.contains("\\windowsapps\\") && !exe_lower.contains("applicationframehost.exe") && !is_shared_browser_exe(exe_lower)
 }
 fn assinatura() -> String {
     let mut s_ = String::new();
@@ -716,9 +782,10 @@ pub fn refresh() -> bool {
         if !id_fixo {
             // PR #355: o Chrome só cai no ícone fixo do próprio .exe com o perfil padrão; os outros perfis ficam à parte
             if let Some(a) = list().iter().find(|a| {
+                let a_exe = lower(&a.exe);
                 a.id != id
-                    && !a.exe.is_empty()
-                    && lower(&a.exe) == exe
+                    && !a_exe.is_empty()
+                    && same_app_exe(&a_exe, &exe)
                     && if chrome_exe(&exe) { a.pinned && a.id == exe && id == "aumid:chrome" } else { !id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)) }
             }) {
                 id = a.id.clone();
@@ -797,6 +864,15 @@ pub fn refresh() -> bool {
         if !a.wins.is_empty() {
             a.launched_at = 0.0;
             a.recent = false;
+            if a.pinned {
+                if let Some(win_exe) = exe_of.get(&a.id).filter(|e| !e.is_empty()) {
+                    let cur_exe = lower(&a.exe);
+                    if cur_exe.is_empty() || (!is_shared_browser_exe(win_exe) && cur_exe != *win_exe && same_app_exe(&cur_exe, win_exe)) {
+                        a.exe = win_exe.clone();
+                        salvar_perfis = true;
+                    }
+                }
+            }
         }
         chrome_icone(a, &mut dirty_icons, &mut salvar_perfis);
     }
@@ -1732,6 +1808,35 @@ fn newest_version(path: &str) -> String {
         prefix += &format!("\\{}", parts[i]);
     }
     let r = format!("{prefix}\\{}", parts.last().unwrap());
+    // stub launcher (`...\Gemini\Gemini.exe` or `...\Discord\Discord.exe`) -> newest `app-*\<file>` if present
+    if let Some(slash) = r.rfind('\\') {
+        let dir = &r[..slash];
+        let file = &r[slash + 1..];
+        let mut best_sub = String::new();
+        let mut best_v = Vec::new();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if !e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let n = e.file_name().to_string_lossy().into_owned();
+                if !n.to_lowercase().starts_with("app-") {
+                    continue;
+                }
+                let cand = format!("{dir}\\{n}\\{file}");
+                if exists(&cand) {
+                    let v = ver_nums(&n);
+                    if v > best_v {
+                        best_v = v;
+                        best_sub = cand;
+                    }
+                }
+            }
+        }
+        if !best_sub.is_empty() {
+            return best_sub;
+        }
+    }
     if exists(&r) {
         r
     } else {
@@ -2159,7 +2264,7 @@ pub fn pin_path(path: &str, at: i32) -> bool {
     } else {
         low.clone()
     };
-    if let Some(a) = list().iter().find(|a| !a.finder && (a.id == id || (!t.is_empty() && !chrome_exe(&t) && lower(&a.exe) == t))) {
+    if let Some(a) = list().iter().find(|a| !a.finder && (a.id == id || (!t.is_empty() && !chrome_exe(&t) && same_app_exe(&lower(&a.exe), &t)))) {
         if !a.pinned {
             let i = a.id.clone();
             fixa_em(&i, at);
@@ -2207,7 +2312,21 @@ pub fn pin_apps_folder(parsing: &str, name: &str, at: i32) -> bool {
         }
         return true;
     }
-    let x = App { id, launch: format!("shell:AppsFolder\\{parsing}"), name: name.to_string(), pinned: true, ..Default::default() };
+    let mut exe = String::new();
+    let full = format!("shell:AppsFolder\\{parsing}");
+    unsafe {
+        let fw = wz(&full);
+        if let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&fw), None) {
+            if let Ok(p) = si.GetString(&PKEY_Link_TargetParsingPath) {
+                let raw = from_w(p.as_wide());
+                CoTaskMemFree(Some(p.0 as *const c_void));
+                if raw.to_lowercase().ends_with(".exe") {
+                    exe = lower(&newest_version(&raw));
+                }
+            }
+        }
+    }
+    let x = App { id, launch: full, exe, name: name.to_string(), pinned: true, ..Default::default() };
     let pinned_end = list().iter().rposition(|a| a.finder || a.pinned).map(|i| i + 1).unwrap_or(0);
     let pos = if at < 1 || at as usize > pinned_end { pinned_end } else { at as usize };
     list().insert(pos, x);
@@ -2268,4 +2387,48 @@ pub fn show_in_finder(a: &App) {
         target = a.launch.clone();
     }
     shell::abrir(Some("open"), &s().finder_exe.clone(), &format!("\"{target}\""), "", SW_SHOWNORMAL);
+}
+
+#[cfg(test)]
+mod dock_match_tests {
+    use super::*;
+
+    #[test]
+    fn electron_apps_are_single_app_exes_while_browsers_are_not() {
+        assert!(exe_de_um_app(r"c:\users\u\appdata\local\discord\app-1.0.9270\discord.exe"));
+        assert!(exe_de_um_app(r"c:\users\u\appdata\local\google\gemini\app-1.24.1\gemini.exe"));
+        assert!(exe_de_um_app(r"c:\program files\windhawk\ui\vscodium.exe"));
+        assert!(!exe_de_um_app(r"c:\program files\google\chrome\application\chrome.exe"));
+        assert!(!exe_de_um_app(r"c:\program files\google\chrome\application\chrome_proxy.exe"));
+        assert!(!exe_de_um_app(r"c:\program files (x86)\microsoft\edge\application\msedge_proxy.exe"));
+        assert!(!exe_de_um_app(r"c:\windows\system32\applicationframehost.exe"));
+    }
+
+    #[test]
+    fn same_app_exe_matches_stubs_and_versions_without_false_positives() {
+        assert!(same_app_exe(
+            r"c:\users\u\appdata\local\discord\discord.exe",
+            r"c:\users\u\appdata\local\discord\app-1.0.9270\discord.exe"
+        ));
+        assert!(same_app_exe(
+            r"c:\users\u\appdata\local\discord\app-1.0.9271\discord.exe",
+            r"c:\users\u\appdata\local\discord\app-1.0.9270\discord.exe"
+        ));
+        assert!(same_app_exe(
+            r"c:\users\u\appdata\local\discord\update.exe",
+            r"c:\users\u\appdata\local\discord\app-1.0.9270\discord.exe"
+        ));
+        assert!(same_app_exe(
+            r"c:\users\u\appdata\local\google\gemini\gemini.exe",
+            r"c:\users\u\appdata\local\google\gemini\app-1.24.1\gemini.exe"
+        ));
+        assert!(!same_app_exe(
+            r"c:\program files\microsoft office\root\office16\winword.exe",
+            r"c:\program files\microsoft office\root\office16\excel.exe"
+        ));
+        assert!(!same_app_exe(
+            r"c:\program files\google\chrome\application\chrome.exe",
+            r"c:\program files\google\chrome\application\130.0.0.0\chrome.exe"
+        ));
+    }
 }

@@ -143,6 +143,15 @@ pub mod rg {
         ritmo: AtomicI32,
         /// último quadro que mudou atrás de alguma peça
         toque_at: AtomicU64,
+        /// GitHub #9/#140 (o Shell travava e era reiniciado ao trocar de área de trabalho): o FrameArrived roda dentro do
+        /// ProcessFrame da captura, que segura a trava do dispositivo D3D, e lá o Recreate (janela mudou de tamanho) pede
+        /// a trava da sessão; o Close da sessão, na thread de fechar, segura a da sessão e pede a do dispositivo. Os dois
+        /// juntos travavam para sempre, e a thread da interface (o mesmo dispositivo, no BeginDraw do D2D) parava junto
+        /// (minidump travou-235948: Recreate x GraphicsCaptureSession::Close). Trocar de área esconde várias janelas
+        /// de uma vez (as capturas delas fecham) enquanto as outras ainda mandam quadros. Esta trava separa os dois: o
+        /// fechar espera o quadro em andamento terminar, e quadro que chega durante o fechar é ignorado (try_lock: o
+        /// FrameArrived nunca espera)
+        uso: Arc<Mutex<()>>,
     }
     impl WinCap {
         fn hwnd(&self) -> HWND {
@@ -158,7 +167,9 @@ pub mod rg {
             if s.is_none() && p.is_none() && f.is_none() {
                 return;
             }
+            let uso = self.uso.clone();
             std::thread::spawn(move || {
+                let _uso = uso.lock().unwrap_or_else(|e| e.into_inner());
                 if let Some(s) = s {
                     let _ = s.Close();
                 }
@@ -547,10 +558,18 @@ pub mod rg {
                 preto: AtomicI32::new(-1),
                 ritmo: AtomicI32::new(0),
                 toque_at: AtomicU64::new(tick64()),
+                uso: Arc::new(Mutex::new(())),
             });
             let wk: Weak<WinCap> = Arc::downgrade(&c); // quadro atrasado depois de fechar não encontra nada
             pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |pl, _| {
                 let Some(c) = wk.upgrade() else { return Ok(()) };
+                // fechando (ou fechada): não mexe mais na sessão nem no pool (ver WinCap::uso)
+                let uso = c.uso.clone();
+                let _uso = match uso.try_lock() {
+                    Ok(g) => g,
+                    Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => return Ok(()),
+                };
                 let Some(pl) = pl.as_ref() else { return Ok(()) };
                 let Ok(f) = pl.TryGetNextFrame() else { return Ok(()) };
                 let cs = f.ContentSize().unwrap_or_default();

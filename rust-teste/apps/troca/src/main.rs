@@ -104,7 +104,7 @@ const FUNCOES: &str = r#"
 function Log($m) { Add-Content -Encoding utf8 (Join-Path $Dados 'beta.log') ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $m) }
 # processos de uma edição: o exe na pasta dela, ou o rundll32 com a DLL de 32 bits de lá (menos este WacOSTroca)
 function Procs($pasta) { @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $Eu -and ("$($_.ExecutablePath)" -like "$pasta\*" -or ($_.Name -eq 'rundll32.exe' -and "$($_.CommandLine)" -like "*$pasta\*")) }) }
-function ShellDe($pasta) { @(Procs $pasta | Where-Object { $_.Name -eq 'WacOSShell.exe' -and "$($_.CommandLine)" -notmatch '--mesa-vigia|--foto|--sair' }) }
+function ShellDe($pasta) { @(Procs $pasta | Where-Object { $_.Name -eq 'WacOSShell.exe' -and "$($_.CommandLine)" -notmatch '--mesa-vigia|--teclado-vigia|--foto|--sair' }) }
 # a DialogoMac (64 e 32 bits) e o Winlogon Shell: só se apontam para a pasta $de
 function Reaponta($de, $para) {
   foreach ($raiz in 'HKCU:\Software\Classes\CLSID', 'HKCU:\Software\Classes\WOW6432Node\CLSID') {

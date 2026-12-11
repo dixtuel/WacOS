@@ -463,7 +463,10 @@ pub fn start_drag_out() {
     if paths.is_empty() {
         return;
     }
-    let Ok(d) = shellmenu::get_ui_object::<IDataObject>(s().hwnd, &paths) else { return };
+    // Lixeira (Discord, #199): o objeto da própria Lixeira, que leva o nome original; o dos arquivos $Rxxxx soltos
+    // "devolvia" o arquivo com o nome de dentro dela
+    let d = if s().tag_view == VIEW_TRASH { crate::pasta::trash_data_object(&paths).ok_or(Error::from(E_FAIL)) } else { shellmenu::get_ui_object::<IDataObject>(s().hwnd, &paths) };
+    let Ok(d) = d else { return };
     unsafe {
         let _ = ReleaseCapture();
         s().drag = Drag::None;

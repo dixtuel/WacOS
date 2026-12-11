@@ -426,12 +426,17 @@ fn candidate(h: HWND) -> i32 {
         let _ = GetWindowRect(h, &mut wr);
         let mut c = POINT::default();
         let _ = ClientToScreen(h, &mut c);
-        if st.contains(WS_CAPTION) && c.y - wr.top >= 18 {
+        let cls = class_of(h);
+        // com o ajuste "botões do Mac em apps com barra própria" ligado, as famílias de jogos::classe_barra_propria
+        // (Bloco de Notas, Office, Firefox, WinUI 3) contam como barra própria mesmo com WS_CAPTION: o atalho da
+        // barra do Windows abaixo as pegava antes e o ajuste nunca as alcançava
+        if st.contains(WS_CAPTION) && c.y - wr.top >= 18
+            && !(shell::setting("barra_mac_propria", "0") == "1" && jogos::classe_barra_propria(&cls))
+        {
             return 1; // barra de título do Windows (a DLL confere de novo, com o DPI do programa)
         }
         // barra própria (Chrome, Discord, Electron; e as famílias de jogos::classe_barra_propria: WinUI 3,
         // Bloco de Notas, Office, Firefox/Zen)
-        let cls = class_of(h);
         if cls == "MozillaDialogClass" && !ex.contains(WS_EX_NOACTIVATE) && !ex.contains(WS_EX_TOPMOST) && wr.right - wr.left >= 400 && wr.bottom - wr.top >= 300 {
             return 2; // Zen Settings (dialogo com barra própria, resizable=no)
         }

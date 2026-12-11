@@ -599,6 +599,8 @@ pub unsafe fn draw_lights(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush) {
     let bb = br(b);
     for k in 0..3 {
         let c = light_center(k as i32);
+        // issue #169: no Abrir/Salvar (modal) o minimizar fica apagado, como numa folha do Mac
+        let lit = lit && !(k == 1 && s().pick.on);
         b.SetColor(&if lit {
             fill[k]
         } else if dark {
@@ -616,7 +618,7 @@ pub unsafe fn draw_lights(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush) {
             col(0.729, 0.729, 0.737, 1.0)
         });
         rt.DrawEllipse(&ell(c, 6.75, 6.75), b, 0.5, None);
-        if !s().hover_lights {
+        if !s().hover_lights || !lit {
             continue;
         }
         b.SetColor(&gl[k]);

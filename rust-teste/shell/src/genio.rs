@@ -39,6 +39,9 @@ const MAX_LEVELS: usize = 6;
 const T_BACK: usize = 1;
 const T_END: usize = 2;
 const T_SETTLE: usize = 3;
+const T_FADE: usize = 4;
+/// ms: a camada some aos poucos no fim do restaurar, com a janela de verdade já pronta por baixo (issue #155)
+const FADE_MS: f32 = 140.0;
 const PW_RENDERFULLCONTENT: u32 = 2;
 
 #[derive(Default)]
@@ -107,6 +110,8 @@ struct Comp {
     active: bool,
     strips: Vec<Strip>,
     gen: u32,
+    /// placa de vídeo integrada/fraca (pouca memória própria): menos faixas (issue #150)
+    leve: bool,
 }
 #[derive(Default)]
 struct S {
@@ -277,9 +282,13 @@ fn comp_init(hi: HINSTANCE) -> bool {
         cm.dev = Some(dev);
         cm.target = Some(target);
         cm.root = Some(root);
+        // issue #150 (Intel HD 630): cada faixa é um visual com uma transformação 3D animada, que o DWM compõe a cada
+        // quadro. Placa integrada (menos de 1 GB de memória própria, como as Intel HD/UHD e o WARP) fica com menos
+        let mem = d3d.cast::<IDXGIDevice>().and_then(|dx| dx.GetAdapter()).and_then(|ad| ad.GetDesc()).map(|d| d.DedicatedVideoMemory).ok();
+        cm.leve = mem.is_some_and(|m| m < 1 << 30);
     }
     cm.ok = true;
-    log!("gênio (compositor): pronto");
+    log!("gênio (compositor): pronto{}", if cm.leve { " (placa integrada: menos faixas)" } else { "" });
     true
 }
 /// curva suave pelos pontos (Hermite com as inclinações de Catmull-Rom): o compositor interpola sozinho
@@ -317,6 +326,62 @@ fn hide_cap() {
     }
     unsafe {
         let _ = ShowWindow(cm.cap, SW_HIDE);
+        let f = HWND(FOTO.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+        if !f.0.is_null() {
+            let _ = ShowWindow(f, SW_HIDE);
+        }
+    }
+}
+unsafe extern "system" fn foto_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
+    DefWindowProcW(h, m, w_, l)
+}
+static FOTO: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// a foto tratada (cantos do tema, sem margem) no lugar da janela, numa janela em camadas por cima de tudo, até o
+/// compositor entrar; esticada para o tamanho visível da janela, como o compositor a desenha no primeiro quadro
+fn mostra_foto(px: &[u32], w_: i32, hh: i32, vis: RECT) {
+    let (vw, vh) = (vis.right - vis.left, vis.bottom - vis.top);
+    if w_ < 1 || hh < 1 || vw < 1 || vh < 1 || vw > 16384 || vh > 16384 {
+        return;
+    }
+    unsafe {
+        let mut f = HWND(FOTO.load(std::sync::atomic::Ordering::Relaxed) as *mut _);
+        if f.0.is_null() {
+            let hi = shell::inst();
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(foto_proc), hInstance: hi, lpszClassName: w!("ShellGenioFoto"), ..Default::default() });
+            let ex = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
+            f = CreateWindowExW(ex, w!("ShellGenioFoto"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
+            if f.0.is_null() {
+                return;
+            }
+            apps::ours().push(f);
+            FOTO.store(f.0 as isize, std::sync::atomic::Ordering::Relaxed);
+        }
+        let sdc = GetDC(None);
+        let mdc = CreateCompatibleDC(sdc);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: vw, biHeight: -vh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let out = std::slice::from_raw_parts_mut(bits as *mut u32, (vw * vh) as usize);
+            let (wu, vwu) = (w_ as usize, vw as usize);
+            for y in 0..vh as usize {
+                let sy = (y * hh as usize / vh as usize).min(hh as usize - 1);
+                for x in 0..vwu {
+                    out[y * vwu + x] = px[sy * wu + (x * wu / vwu).min(wu - 1)];
+                }
+            }
+            let old = SelectObject(mdc, bm);
+            let pos = POINT { x: vis.left, y: vis.top };
+            let zero = POINT::default();
+            let size = SIZE { cx: vw, cy: vh };
+            let bf = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let _ = UpdateLayeredWindow(f, sdc, Some(&pos), Some(&size), mdc, Some(&zero), COLORREF(0), Some(&bf), ULW_ALPHA);
+            let _ = SetWindowPos(f, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SelectObject(mdc, old);
+            let _ = DeleteObject(bm);
+        }
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, sdc);
+        dock::raise();
     }
 }
 fn clear() {
@@ -357,6 +422,7 @@ fn finish_comp() {
         let _ = KillTimer(cm.wnd, T_BACK);
         let _ = KillTimer(cm.wnd, T_END);
         let _ = KillTimer(cm.wnd, T_SETTLE);
+        let _ = KillTimer(cm.wnd, T_FADE);
     }
     clear();
     unsafe {
@@ -365,6 +431,50 @@ fn finish_comp() {
     c().active = false;
     s().running = false;
     end_common();
+}
+/// fim do restaurar: a última imagem some aos poucos por cima da janela de verdade (que já redesenhou por baixo), em vez
+/// de sair de uma vez; assim o contorno e o que mudou na janela aparecem num esmaecer (issue #155). false: sai já
+fn fade_out() -> bool {
+    let ms = FADE_MS * anim::velocidade();
+    if ms < 1.0 {
+        return false;
+    }
+    const K: usize = 8;
+    let v: Vec<f32> = (0..K).map(|k| 1.0 - smooth(0.0, 1.0, k as f32 / (K - 1) as f32)).collect();
+    let Some(an) = curve(&v, ms / 1000.0) else { return false };
+    let cm = c();
+    let (Some(dev), Some(fx)) = (cm.dev.as_ref(), cm.fx.as_ref()) else { return false };
+    unsafe {
+        if fx.SetOpacity(&an).is_err() || dev.Commit().is_err() {
+            return false;
+        }
+        SetTimer(cm.wnd, T_FADE, ms.round() as u32 + 20, None);
+    }
+    true
+}
+/// diagnóstico (arquivo bin\genio-diag presente): grava a imagem que vai para a placa, para ver os cantos
+fn diag_grava(nome: &str, px: &[u32], w_: i32, hh: i32) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    if !dir.join("genio-diag").exists() {
+        return;
+    }
+    let mut b = Vec::with_capacity(54 + px.len() * 4);
+    let tam = 54 + px.len() as u32 * 4;
+    b.extend_from_slice(b"BM");
+    b.extend_from_slice(&tam.to_le_bytes());
+    b.extend_from_slice(&0u32.to_le_bytes());
+    b.extend_from_slice(&54u32.to_le_bytes());
+    b.extend_from_slice(&40u32.to_le_bytes());
+    b.extend_from_slice(&w_.to_le_bytes());
+    b.extend_from_slice(&(-hh).to_le_bytes());
+    b.extend_from_slice(&1u16.to_le_bytes());
+    b.extend_from_slice(&32u16.to_le_bytes());
+    b.extend_from_slice(&[0u8; 24]);
+    for c_ in px {
+        b.extend_from_slice(&c_.to_le_bytes());
+    }
+    let _ = std::fs::write(dir.join(format!("genio-{nome}.bmp")), b);
 }
 fn upload(px: &[u32], w_: i32, hh: i32) -> Option<IDCompositionSurface> {
     let cm = c();
@@ -394,6 +504,20 @@ fn half(inp: &[u32], w_: i32, h: i32) -> (Vec<u32>, i32, i32) {
     }
     (out, ow, h)
 }
+/// metade da altura: cada pixel é a média dos 2 de cima e de baixo (o efeito escala encolhe nas duas direções)
+fn half_v(inp: &[u32], w_: i32, h: i32) -> (Vec<u32>, i32) {
+    let (wu, hu) = (w_ as usize, h as usize);
+    let oh = ((h + 1) / 2).max(1);
+    let mut out = vec![0u32; wu * oh as usize];
+    for y in 0..oh as usize {
+        let (r0, r1) = (2 * y * wu, (2 * y + 1).min(hu - 1) * wu);
+        for x in 0..wu {
+            let (a, b) = (inp[r0 + x], inp[r1 + x]);
+            out[y * wu + x] = (a | b) - (((a ^ b) & 0xFEFE_FEFE) >> 1); // média byte a byte
+        }
+    }
+    (out, oh)
+}
 /// cópia em que as linhas de cada uma das n faixas viram a média delas
 fn row_avg(inp: &[u32], w_: i32, h: i32, n: i32) -> Vec<u32> {
     let (w_, h) = (w_ as usize, h as usize);
@@ -418,17 +542,141 @@ fn row_avg(inp: &[u32], w_: i32, h: i32, n: i32) -> Vec<u32> {
                 acc[x * 4 + 3] += c_ >> 24;
             }
         }
-        let cnt = (y1 - y0) as u32;
-        let hf = cnt / 2;
+        // a cor é a média da faixa, mas a forma (o alfa) é a de cada ponto: com o alfa em média, a cópia (que fica por
+        // baixo da faixa) enchia a curva do canto e a janela ficava quadrada no meio do gênio (gravado em 10/12)
         for x in 0..w_ {
-            out[y0 * w_ + x] = (acc[x * 4] + hf) / cnt | ((acc[x * 4 + 1] + hf) / cnt) << 8 | ((acc[x * 4 + 2] + hf) / cnt) << 16 | ((acc[x * 4 + 3] + hf) / cnt) << 24;
-        }
-        for y in y0 + 1..y1 {
-            out.copy_within(y0 * w_..y0 * w_ + w_, y * w_);
+            let sa = acc[x * 4 + 3];
+            for y in y0..y1 {
+                let a = inp[y * w_ + x] >> 24;
+                out[y * w_ + x] = if sa == 0 || a == 0 {
+                    0
+                } else {
+                    let ch = |k: usize| (acc[x * 4 + k] * a + sa / 2) / sa;
+                    ch(0).min(a) | ch(1).min(a) << 8 | ch(2).min(a) << 16 | a << 24
+                };
+            }
         }
         y0 = y1;
     }
     out
+}
+/// a cor do contorno que o DWM desenha na janela (B, G, R), quando dá para saber: a que o app pôs (se o DWM a devolver)
+/// ou a do contorno do Mac que a DLL das janelas põe (mj5::canto_leve, marcada na propriedade MacJanelaCanto)
+fn cor_do_contorno(h: HWND) -> Option<(u32, u32, u32)> {
+    unsafe {
+        let mut c_ = 0u32;
+        // 0xFFFFFFFF = padrão, 0xFFFFFFFE = sem contorno: só uma COLORREF de verdade vale
+        if DwmGetWindowAttribute(h, DWMWINDOWATTRIBUTE(34), &mut c_ as *mut _ as *mut _, 4).is_ok() && c_ != 0 && c_ & 0xFF00_0000 == 0 {
+            return Some(((c_ >> 16) & 0xFF, (c_ >> 8) & 0xFF, c_ & 0xFF));
+        }
+        match GetPropW(h, w!("MacJanelaCanto")).0 as isize {
+            1 => Some((0xC5, 0xC2, 0xC2)), // janela clara: rgb(C2, C2, C5)
+            2 => Some((0x4D, 0x4A, 0x4A)), // escura: rgb(4A, 4A, 4D)
+            _ => None,                     // 3 = tela cheia, sem contorno
+        }
+    }
+}
+/// contorno de 1 px na borda da foto (já recortada com o canto de raio r, cores pré-multiplicadas), como o do DWM
+fn contorno(px: &mut [u32], w_: i32, hh: i32, r: f32, (cb, cg, cr): (u32, u32, u32)) {
+    let (wu, hu) = (w_ as usize, hh as usize);
+    if wu < 4 || hu < 4 {
+        return;
+    }
+    // cs: quanto do pixel é contorno; keep: quanto do conteúdo (pré-multiplicado) fica
+    let mix = |c_: u32, cs: f32, keep: f32| -> u32 {
+        let ch = |sh: u32, b: u32| ((((c_ >> sh) & 0xFF) as f32 * keep + b as f32 * cs).round().min(255.0)) as u32;
+        ch(24, 255) << 24 | ch(16, cr) << 16 | ch(8, cg) << 8 | ch(0, cb)
+    };
+    let rr = (r.max(0.0).ceil() as usize).min(wu / 2).min(hu / 2);
+    for x in rr..wu - rr {
+        px[x] = mix(px[x], 1.0, 0.0);
+        px[(hu - 1) * wu + x] = mix(px[(hu - 1) * wu + x], 1.0, 0.0);
+    }
+    for y in rr..hu - rr {
+        px[y * wu] = mix(px[y * wu], 1.0, 0.0);
+        px[y * wu + wu - 1] = mix(px[y * wu + wu - 1], 1.0, 0.0);
+    }
+    for y in 0..rr {
+        for x in 0..rr {
+            let (dx, dy) = (r - (x as f32 + 0.5), r - (y as f32 + 0.5));
+            let d = (dx * dx + dy * dy).sqrt();
+            let (a_out, a_in) = ((r + 0.5 - d).clamp(0.0, 1.0), (r - 0.5 - d).clamp(0.0, 1.0));
+            if a_out <= 0.0 || a_in >= 1.0 {
+                continue;
+            }
+            let (cs, keep) = (a_out - a_in, a_in / a_out);
+            for i in [y * wu + x, y * wu + (wu - 1 - x), (hu - 1 - y) * wu + x, (hu - 1 - y) * wu + (wu - 1 - x)] {
+                px[i] = mix(px[i], cs, keep);
+            }
+        }
+    }
+}
+/// A miniatura do DWM vem maior que a parte visível da janela: uma margem transparente de alguns px nas laterais, no pé
+/// e no alto (medido em 10/12: 4 px a 100%), além do canto arredondado da própria janela. O alfa vira opaco logo antes,
+/// então isso saía como uma linha preta nas laterais e no pé e uma lasca preta curva nos cantos de cima durante o gênio
+/// inteiro (gravado quadro a quadro), e a foto ficava 8 px mais larga que a janela. Aqui as margens pretas inteiras são
+/// cortadas (a foto passa a ter o tamanho visível da janela) e o canto que sobrou recebe a cor da mesma linha mais para
+/// dentro; o recorte do canto vem depois e faz a curva com a cor certa. Conteúdo preto de verdade: no máximo 12 px
+/// de cada lado, e só linhas/colunas quase inteiras pretas
+fn apara_borda_preta(px: Vec<u32>, w_: i32, hh: i32, r: f32) -> (Vec<u32>, i32, i32) {
+    let (wu, hu) = (w_ as usize, hh as usize);
+    if wu < 64 || hu < 64 {
+        return (px, w_, hh);
+    }
+    let preto = |c_: u32| (c_ & 0xFF) + ((c_ >> 8) & 0xFF) + ((c_ >> 16) & 0xFF) < 24;
+    const FUNDO: usize = 12;
+    let col_preta = |x: usize| (hu / 8..hu - hu / 8).filter(|&y| preto(px[y * wu + x])).count() * 10 >= (hu - 2 * (hu / 8)) * 9;
+    let lin_preta = |y: usize| (wu / 8..wu - wu / 8).filter(|&x| preto(px[y * wu + x])).count() * 10 >= (wu - 2 * (wu / 8)) * 9;
+    let (mut l, mut rt, mut t, mut b) = (0, 0, 0, 0);
+    while l < FUNDO && col_preta(l) {
+        l += 1;
+    }
+    while rt < FUNDO && col_preta(wu - 1 - rt) {
+        rt += 1;
+    }
+    while t < FUNDO && lin_preta(t) {
+        t += 1;
+    }
+    while b < FUNDO && lin_preta(hu - 1 - b) {
+        b += 1;
+    }
+    // tudo preto até o limite: é o conteúdo (app escuro), não margem
+    let (l, rt, t, b) = (if l == FUNDO { 0 } else { l }, if rt == FUNDO { 0 } else { rt }, if t == FUNDO { 0 } else { t }, if b == FUNDO { 0 } else { b });
+    let (nw, nh) = (wu - l - rt, hu - t - b);
+    let mut out = if l + rt + t + b == 0 {
+        px
+    } else {
+        let mut o = Vec::with_capacity(nw * nh);
+        for y in t..t + nh {
+            o.extend_from_slice(&px[y * wu + l..y * wu + l + nw]);
+        }
+        o
+    };
+    // cantos: o canto arredondado da janela de verdade (transparente na miniatura) vira a cor da mesma linha, mais para
+    // dentro (a barra de título e o pé costumam ser lisos na horizontal)
+    let q = ((r.max(8.0) * 1.6).ceil() as usize + 2).min(nw / 2 - 1).min(nh / 2 - 1);
+    for y in 0..q {
+        for (yy, x0, passo) in [(y, 0i32, 1i32), (y, nw as i32 - 1, -1), (nh - 1 - y, 0, 1), (nh - 1 - y, nw as i32 - 1, -1)] {
+            let base = yy * nw;
+            let cor = out[base + (x0 + passo * q as i32) as usize];
+            if preto(cor) {
+                continue;
+            }
+            for i in 0..q as i32 {
+                let x = base + (x0 + passo * i) as usize;
+                if preto(out[x]) {
+                    out[x] = cor;
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    (out, nw as i32, nh as i32)
+}
+/// o DWM está dando às janelas o canto do tema (o ajudante WacOSCantos desta versão instalado), não o de 8 px do Windows
+fn cantos_dwm_ativos() -> bool {
+    shell::setting("cantos_dwm", "0") == "1" && comum::cantos_dwm::instalado()
 }
 unsafe extern "system" fn canto_cb(w_: HWND, l: LPARAM) -> BOOL {
     let b = &mut *(l.0 as *mut (HWND, bool));
@@ -445,6 +693,26 @@ unsafe extern "system" fn canto_cb(w_: HWND, l: LPARAM) -> BOOL {
 }
 /// a foto da janela (miniatura do DWM numa janela nossa). show: a janela da foto aparece no lugar da janela (ao
 /// minimizar, cobre o instante em que ela já sumiu e o compositor ainda não entrou)
+/// a borda transparente da foto da janela inteira (pontos zerados), em cada lado, até `max` px: só conta a linha ou
+/// coluna em que quase tudo (98%, no miolo) está zerado
+fn medir_margens(px: &[u32], w_: i32, hh: i32, max: i32) -> (i32, i32, i32, i32) {
+    let vazio = |c_: u32| c_ & 0xFF_FFFF == 0;
+    let col = |x: i32| {
+        let (y0, y1) = (hh / 8, hh - hh / 8);
+        let n = (y0..y1).filter(|&y| vazio(px[(y * w_ + x) as usize])).count() as i32;
+        n * 100 >= (y1 - y0) * 98
+    };
+    let row = |y: i32| {
+        let (x0, x1) = (w_ / 8, w_ - w_ / 8);
+        let n = (x0..x1).filter(|&x| vazio(px[(y * w_ + x) as usize])).count() as i32;
+        n * 100 >= (x1 - x0) * 98
+    };
+    let l = (0..max.min(w_ / 4)).take_while(|&x| col(x)).count() as i32;
+    let r = (0..max.min(w_ / 4)).take_while(|&x| col(w_ - 1 - x)).count() as i32;
+    let t = (0..max.min(hh / 4)).take_while(|&y| row(y)).count() as i32;
+    let b = (0..max.min(hh / 4)).take_while(|&y| row(hh - 1 - y)).count() as i32;
+    (l, t, r, b)
+}
 fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
     let st = s();
     if c().cap_th != 0 {
@@ -460,15 +728,29 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
                 st.a.src = RECT { left: ins, top: if st.a.maxed { ins } else { 0 }, right: sz.cx - ins, bottom: sz.cy - ins };
             }
         }
+        // Proton VPN (10/12): já minimizada, a borda invisível é um palpite (7 px). Janelas sem ela (WinUI 3 com barra
+        // própria) perdiam 7 px de conteúdo de cada lado, junto com os cantos arredondados (a foto saía quadrada) e
+        // voltavam num lugar diferente do de verdade. Agora a foto pega a janela inteira e a borda transparente é medida
+        // nela (medir_margens, logo depois da foto)
+        let antes = st.a.src;
+        let medir = !st.a.maxed && antes.left >= 0 && antes.top >= 0;
+        if medir {
+            if let Ok(sz) = DwmQueryThumbnailSourceSize(th) {
+                st.a.src = RECT { left: 0, top: 0, right: sz.cx, bottom: sz.cy };
+            }
+        }
         let (w_, hh) = (st.a.src.right - st.a.src.left, st.a.src.bottom - st.a.src.top);
         if !(4..=16384).contains(&w_) || !(4..=16384).contains(&hh) {
             hide_cap();
             return None;
         }
-        let cloak: i32 = if show { 0 } else { 1 };
+        // a miniatura crua nunca aparece: de uma janela já minimizada ela vem com margem transparente e sem o canto do
+        // tema (o canto ficava quadrado no começo do gênio, gravado em 10/12). Quem cobre o começo é a foto já tratada
+        // (mostra_foto, logo abaixo)
+        let cloak: i32 = 1;
         let _ = DwmSetWindowAttribute(cap, DWMWA_CLOAK, &cloak as *const _ as *const _, 4);
         // cantos arredondados também na foto (sem isto os cantos "ficavam pontudos" no começo do gênio: issue #28)
-        let corner: u32 = if st.a.maxed { 1 } else { 2 };
+        let corner: u32 = if st.a.maxed && !crate::ampliar::canto_na_maximizada() { 1 } else { 2 };
         let _ = DwmSetWindowAttribute(cap, DWMWINDOWATTRIBUTE(33), &corner as *const _ as *const _, 4);
         let _ = SetWindowPos(cap, HWND_TOPMOST, st.a.win.left, st.a.win.top, w_, hh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let tp = DWM_THUMBNAIL_PROPERTIES {
@@ -515,14 +797,44 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
             hide_cap();
             return None;
         };
+        let (mut w_, mut hh) = (w_, hh);
+        if medir {
+            let (l, tp, rt, bt) = medir_margens(&px, w_, hh, muldiv(16, GetDpiForWindow(h).max(96), 96));
+            if l + rt < w_ / 2 && tp + bt < hh / 2 {
+                let (nw, nh) = (w_ - l - rt, hh - tp - bt);
+                if (l, tp, rt, bt) != (0, 0, 0, 0) {
+                    let mut np = Vec::with_capacity((nw * nh) as usize);
+                    for y in tp..tp + nh {
+                        let o = (y * w_ + l) as usize;
+                        np.extend_from_slice(&px[o..o + nw as usize]);
+                    }
+                    px = np;
+                }
+                // a janela de verdade ocupa o retângulo inteiro menos a borda medida
+                let (ox, oy) = (st.a.win.left - antes.left, st.a.win.top - antes.top);
+                st.a.win = RECT { left: ox + l, top: oy + tp, right: ox + w_ - rt, bottom: oy + hh - bt };
+                st.a.src = RECT { left: l, top: tp, right: w_ - rt, bottom: hh - bt };
+                (w_, hh) = (nw, nh);
+                log!("gênio: borda transparente medida {l},{tp},{rt},{bt} (palpite era {},{},{},{})", antes.left, antes.top, w_ + l + rt - antes.right, hh + tp + bt - antes.bottom);
+            } else {
+                st.a.src = antes;
+            }
+        }
         // opaca, com os cantos arredondados das janelas do Windows 11 (maximizada não tem)
         let mut dpi = GetDpiForWindow(h);
         if dpi == 0 {
             dpi = 96;
         }
         let mut r = if st.a.maxed { 0.0 } else { 8.0 * dpi as f32 / 96.0 };
-        // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 12 pt (16 no Tahoe)
-        if !st.a.maxed {
+        if cantos_dwm_ativos() {
+            // cantos do Mac pelo DWM (cantos_dwm=1): a janela de verdade tem o raio do tema (16 pt no Liquid Glass, 12 no
+            // resto), também maximizada quando "Arredondar também as janelas maximizadas" está ligado. A foto usa o mesmo
+            // raio, senão o canto troca de forma no começo e no fim do gênio (o mesmo do ampliar.rs, commit 59a068a9)
+            if !st.a.maxed || crate::ampliar::canto_na_maximizada() {
+                r = crate::ampliar::raio_janela(h);
+            }
+        } else if !st.a.maxed {
+            // issue #56: janela com as "capas" de canto do Mac (MacJanelaCanto): canto de 12 pt (16 no Tahoe)
             let mut b = (h, false);
             let _ = EnumWindows(Some(canto_cb), LPARAM(&mut b as *mut _ as isize));
             if b.1 {
@@ -530,6 +842,7 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
             }
         }
         px.iter_mut().for_each(|c_| *c_ |= 0xFF00_0000);
+        let (mut px, w_, hh) = apara_borda_preta(px, w_, hh, r);
         // Discord (Mahdi, Ren, Giloca): os apps do WacOS no Tahoe/Golden Gate têm canto contínuo de 26 pt (16 no Golden
         // Gate e no Notas), transparente fora da curva; com o recorte de 8 px do Windows a foto ficava com os cantos
         // quadrados (e escuros) ao minimizar, fechar e restaurar. Nesses, o recorte segue o mesmo squircle
@@ -589,8 +902,17 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
                     fade(&mut px[(hu - 1 - y) * wu + (wu - 1 - x)]);
                 }
             }
+            // issue #155: a miniatura do DWM não traz o contorno fino que o DWM desenha em volta da janela; sem ele na
+            // foto, o contorno sumia de repente ao minimizar e aparecia de repente no fim do restaurar
+            if !st.a.maxed {
+                if let Some(cor) = cor_do_contorno(h) {
+                    contorno(&mut px, w_, hh, r, cor);
+                }
+            }
         }
-        if !show {
+        if show {
+            mostra_foto(&px, w_, hh, st.a.win);
+        } else {
             hide_cap();
         }
         Some((px, w_, hh))
@@ -617,11 +939,27 @@ fn comp_start(h: HWND) -> bool {
     let t_snap = anim::now() - t0;
     // faixas de ~6 px de janela no nível 0 (em trapézio a borda é uma linha quebrada sem degraus); cada nível menor só
     // aparece com a janela já estreita e baixa no funil, com menos faixas
-    let n0 = ((st.a.win.bottom - st.a.win.top) / 6).clamp(24, 110);
-    let strips_of = |lvl: usize| if lvl == 0 { n0 } else { 10.max((n0 as f32 * 0.55f32.powi(lvl as i32)).round() as i32) };
+    // Efeito escala: a janela não se deforma, então uma faixa por nível basta (eram centenas de visuais animados para
+    // uma escala só); os níveis menores encolhem nas duas direções. Placa integrada: faixas de ~10 px (issue #150)
+    let escala = st.a.escala;
+    let leve = match shell::setting("genio_leve", "auto").as_str() {
+        "1" => true,
+        "0" => false,
+        _ => c().leve,
+    };
+    let n0 = if escala {
+        1
+    } else if leve {
+        ((st.a.win.bottom - st.a.win.top) / 10).clamp(16, 64)
+    } else {
+        ((st.a.win.bottom - st.a.win.top) / 6).clamp(24, 110)
+    };
+    let n_min = if leve { 8 } else { 10 };
+    let strips_of = |lvl: usize| if escala { 1 } else if lvl == 0 { n0 } else { n_min.max((n0 as f32 * 0.55f32.powi(lvl as i32)).round() as i32) };
     let cm = c();
     cm.gen = cm.gen.wrapping_add(1);
     // só o nível 0 (a foto inteira) sobe agora; os menores e as médias são feitos na thread
+    diag_grava("nivel0", &px, sw, sh);
     let Some(s0) = upload(&px, sw, sh) else {
         log!("gênio (compositor): superfície falhou; motor antigo");
         clear();
@@ -630,19 +968,22 @@ fn comp_start(h: HWND) -> bool {
     cm.surf[0] = Some(s0);
     let mut md = Medias { gen: cm.gen, n: 0, px: vec![Vec::new(); MAX_LEVELS], w: vec![0; MAX_LEVELS], h: vec![0; MAX_LEVELS], strips: vec![0; MAX_LEVELS] };
     let mut dims = [(0i32, 0i32); MAX_LEVELS];
-    let mut lw = sw;
+    let (mut lw, mut lh) = (sw, sh);
     cm.levels = 0;
     while cm.levels < MAX_LEVELS {
         let k = cm.levels;
-        dims[k] = (lw, sh);
+        dims[k] = (lw, lh);
         md.w[k] = lw;
-        md.h[k] = sh;
+        md.h[k] = lh;
         md.strips[k] = strips_of(k);
         cm.levels += 1;
-        if lw < 24 {
+        if lw < 24 || (escala && lh < 24) {
             break;
         }
         lw = ((lw + 1) / 2).max(1); // as medidas de half
+        if escala {
+            lh = ((lh + 1) / 2).max(1); // as de half_v
+        }
     }
     md.px[0] = px;
     md.n = cm.levels;
@@ -716,11 +1057,20 @@ fn comp_start(h: HWND) -> bool {
                     let sxk = (w0 + w1) / 2.0 / lw2;
                     let syk = ((yb - ya) / bh).max(0.0);
                     // escala deste nível na tela: abaixo de ~0,5 o filtro do compositor pula pixels; o nível menor assume
-                    op2[k] = if lvl + 1 < c().levels { smooth(0.5, 0.65, sxk) } else { 1.0 };
-                    op[k] = op2[k] * smooth(0.3, 0.5, syk); // some quando a faixa fica baixa (a média por baixo assume)
+                    // (no efeito escala ele encolhe nas duas direções: vale a menor das duas)
+                    let sk = if escala { sxk.min(syk) } else { sxk };
+                    op2[k] = if lvl + 1 < c().levels { smooth(0.5, 0.65, sk) } else { 1.0 };
+                    // o nível menor só aparece quando o de cima começa a sumir. Antes ficava inteiro por baixo desde o
+                    // começo e, com faixas mais altas (bordas retas entre menos pontos), saía pelos cantos arredondados:
+                    // o canto ficava quadrado no meio do gênio (Proton VPN, gravado em 10/12)
+                    if lvl > 0 {
+                        op2[k] *= 1.0 - smooth(0.64, 0.67, sk * 0.5);
+                    }
+                    // some quando a faixa fica baixa (a média por baixo assume); no efeito escala não há média
+                    op[k] = if escala { op2[k] } else { op2[k] * smooth(0.3, 0.5, syk) };
                     fades2 |= op2[k] < 0.999;
                     fades |= op[k] < 0.999;
-                    low |= syk < 0.5;
+                    low |= !escala && syk < 0.5;
                 }
                 let (Ok(m3), Ok(fx)) = (dev.CreateMatrixTransform3D(), dev.CreateEffectGroup()) else {
                     clear();
@@ -803,14 +1153,26 @@ fn comp_start(h: HWND) -> bool {
     std::thread::spawn(move || {
         let mut job = md;
         for k in 1..job.n {
-            let (p, w_, _) = half(&job.px[k - 1], job.w[k - 1], job.h[k - 1]);
+            let (p, w_, h_) = half(&job.px[k - 1], job.w[k - 1], job.h[k - 1]);
+            let (p, h_) = if escala { half_v(&p, w_, h_) } else { (p, h_) };
             job.px[k] = p;
             job.w[k] = w_;
+            job.h[k] = h_;
+        }
+        if job.n > 1 {
+            diag_grava("nivel1", &job.px[1], job.w[1], job.h[1]);
+        }
+        if escala {
+            post_medias(wnd, 1, Box::new(job)); // sem as médias de linhas (não há faixas baixas)
+            return;
         }
         let niveis = Box::new(Medias { gen: job.gen, n: job.n, px: job.px.clone(), w: job.w.clone(), h: job.h.clone(), strips: job.strips.clone() });
         post_medias(wnd, 1, niveis);
         for k in 0..job.n {
             job.px[k] = row_avg(&job.px[k], job.w[k], job.h[k], job.strips[k]);
+            if k == 0 {
+                diag_grava("media0", &job.px[0], job.w[0], job.h[0]);
+            }
         }
         post_medias(wnd, 0, Box::new(job));
     });
@@ -833,6 +1195,12 @@ fn comp_start(h: HWND) -> bool {
     true
 }
 fn post_medias(wnd: isize, w_: usize, m: Box<Medias>) {
+    // diagnóstico: bin\genio-sem-medias / genio-sem-niveis desligam as cópias (para achar qual muda o canto)
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())) {
+        if dir.join(if w_ == 1 { "genio-sem-niveis" } else { "genio-sem-medias" }).exists() {
+            return;
+        }
+    }
     let p = Box::into_raw(m);
     unsafe {
         if PostMessageW(HWND(wnd as *mut _), WM_GN_MEDIA, WPARAM(w_), LPARAM(p as isize)).is_err() {
@@ -864,7 +1232,13 @@ unsafe extern "system" fn comp_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     finish_comp();
                 }
             }
-            T_SETTLE => finish_comp(),
+            T_SETTLE => {
+                let _ = KillTimer(h, T_SETTLE);
+                if !fade_out() {
+                    finish_comp();
+                }
+            }
+            T_FADE => finish_comp(),
             _ => {}
         }
         return LRESULT(0);
@@ -986,7 +1360,10 @@ fn window_area(h: HWND) -> Option<(RECT, RECT)> {
         let mi = mon_info(MonitorFromRect(&wp.rcNormalPosition, MONITOR_DEFAULTTONEAREST));
         let (dx, dy) = (mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top);
         let full = RECT { left: wp.rcNormalPosition.left + dx, top: wp.rcNormalPosition.top + dy, right: wp.rcNormalPosition.right + dx, bottom: wp.rcNormalPosition.bottom + dy };
-        let maxed = wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0;
+        // issue #153: WPF_RESTORETOMAXIMIZED só vale com a janela minimizada. Na tela, ele é o que sobrou da última vez
+        // que ela minimizou maximizada: maximizada, restaurada ("Restaurar tamanho") e minimizada de novo, o gênio a
+        // tratava como maximizada (a área de trabalho inteira, sem canto: a foto saía quadrada). Na tela vale o IsZoomed
+        let maxed = if IsIconic(h).as_bool() { wp.flags.0 & WPF_RESTORETOMAXIMIZED.0 != 0 } else { IsZoomed(h).as_bool() };
         let mut dpi = GetDpiForWindow(h);
         if dpi == 0 {
             dpi = 96;
@@ -1083,8 +1460,32 @@ fn build_replica(except: HWND) {
         }
     }
 }
+/// a sombra do Mac e a faixa da barra (janelas à parte, da DLL das janelas) somem já ao minimizar. Quem as esconde é a
+/// thread do app, quando ela vê a janela minimizada; num app lento (Proton VPN, WinUI 3) a sombra ficava na tela uns
+/// quadros, com o recorte quadrado da janela no meio, por baixo do gênio (o "quadradinho" no canto, 10/12). A DLL as
+/// mostra de novo sozinha quando a janela volta
+unsafe extern "system" fn esconde_anexo(w_: HWND, l: LPARAM) -> BOOL {
+    let dona = HWND(l.0 as *mut _);
+    let mut cl = [0u16; 32];
+    let n = GetClassNameW(w_, &mut cl);
+    let cls = String::from_utf16_lossy(&cl[..n.max(0) as usize]);
+    let dela = match cls.as_str() {
+        "MacJanelaSombra" => GetPropW(w_, w!("MacSombraDono")).0 == dona.0 || GetWindow(w_, GW_OWNER).unwrap_or_default() == dona,
+        "MacJanelaBarra" => GetWindow(w_, GW_OWNER).unwrap_or_default() == dona,
+        _ => false,
+    };
+    if dela && IsWindowVisible(w_).as_bool() {
+        let _ = ShowWindowAsync(w_, SW_HIDE);
+    }
+    TRUE
+}
 fn start(h: HWND, slot: RECT, restore: bool) {
     let st = s();
+    if !restore {
+        unsafe {
+            let _ = EnumWindows(Some(esconde_anexo), LPARAM(h.0 as isize));
+        }
+    }
     if st.running {
         // uma de cada vez
         if c().active {
@@ -1287,7 +1688,7 @@ pub fn vigia() {
     if !cm.active || !st.running {
         return;
     }
-    let limite = (st.a.dur as f64) * 1000.0 + 20.0 + 320.0 + 1500.0;
+    let limite = (st.a.dur as f64) * 1000.0 + 20.0 + 320.0 + (FADE_MS * anim::velocidade()) as f64 + 1500.0;
     let passou = anim::now() - st.a.t0;
     if passou > limite {
         log!("gênio (compositor): fim atrasado ({:.0} ms), terminando", passou);

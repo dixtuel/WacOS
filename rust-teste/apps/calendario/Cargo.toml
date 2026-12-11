@@ -12,3 +12,5 @@ path = "src/main.rs"
 
 [dependencies]
 comum = { package = "wacos-comum", path = "../../comum" }
+chrono = "0.4"
+chrono-tz = "0.10"

@@ -57,6 +57,7 @@ impl Sombra {
                 RegisterClassExW(&WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(proc_), hInstance: inst, lpszClassName: cls, ..Default::default() });
             }
             self.wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
+            crate::mj::limpa_fundo_auxiliar(self.wnd);
         }
         !self.wnd.0.is_null()
     }

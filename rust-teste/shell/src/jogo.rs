@@ -184,6 +184,8 @@ fn apply(on: bool) {
     ponteiro::pausar(on); // sem Raw Input do mouse
     revelar::pausar(on); // sem gancho global do mouse
     cantos::pausar(on); // sem ler o ponteiro 20x/s
+    crate::gestos::pausar(on);
+    crate::mouse_atalhos::pausar(on);
     ganchos(!on); // sem os avisos de posição
     eco(on);
     if on {

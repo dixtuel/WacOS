@@ -28,6 +28,7 @@ pub mod icones_online;
 pub mod idioma;
 pub mod leopard;
 pub mod nomes;
+pub mod palavras; // atalhos de palavra-chave do Spotlight
 pub mod novoarq; // Novo Arquivo (issue #454)
 pub mod pressao;
 pub mod rede;

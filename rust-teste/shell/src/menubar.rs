@@ -1481,9 +1481,7 @@ fn ia_rotulo() -> Option<(String, Option<f64>, bool)> {
     let pior = r.pior_pct();
     let taxa = r.taxa5();
     let nomeado = |nome: &str, v: f64| if estilo == "nomes" { format!("{} {}", tr(nome), pct(v)) } else { pct(v) };
-    let t = if estilo == "icone" {
-        String::new()
-    } else if q5.is_some() || qs.is_some() {
+    let t = if q5.is_some() || qs.is_some() {
         let mut partes = Vec::new();
         if let Some(v) = q5.filter(|_| shell::setting("barra_ia_5h", "1") == "1") {
             partes.push(nomeado("5 h", v));
@@ -1501,6 +1499,61 @@ fn ia_rotulo() -> Option<(String, Option<f64>, bool)> {
     let vivo = t.ends_with("/s");
     Some((t, pior, vivo))
 }
+struct IaItem {
+    sigla: &'static str,
+    titulo: String,
+    pct: Option<f64>,
+    valor: String,
+}
+fn ia_itens() -> Option<(Vec<IaItem>, bool)> {
+    use crate::ia_uso::{compacto, pct, ROT_5H, ROT_SEMANA};
+    let r = crate::ia_uso::resumo()?;
+    r.provedores().next()?;
+    let (q5, qs) = (r.cota(ROT_5H), r.cota(ROT_SEMANA));
+    let pior = r.pior_pct();
+    let taxa = r.taxa5();
+    let hoje: u64 = r.provedores().map(|p| p.hoje).sum();
+    let mut itens = Vec::new();
+    if let Some(v) = q5.filter(|_| shell::setting("barra_ia_5h", "1") == "1") {
+        itens.push(IaItem { sigla: "5h", titulo: tr("5 h"), pct: Some(v), valor: pct(v) });
+    }
+    if let Some(v) = qs.filter(|_| shell::setting("barra_ia_semana", "1") == "1") {
+        itens.push(IaItem { sigla: "wk", titulo: tr("Semana"), pct: Some(v), valor: pct(v) });
+    }
+    if itens.is_empty() {
+        if let Some(v) = pior {
+            itens.push(IaItem { sigla: "AI", titulo: tr("Limite"), pct: Some(v), valor: pct(v) });
+        } else if taxa > 0.0 {
+            itens.push(IaItem { sigla: "AI", titulo: "AI".to_string(), pct: None, valor: format!("{}/s", compacto(taxa)) });
+        } else {
+            let val = if hoje > 0 { compacto(hoje as f64) } else { "–".to_string() };
+            itens.push(IaItem { sigla: "AI", titulo: "AI".to_string(), pct: None, valor: val });
+        }
+    }
+    Some((itens, taxa > 0.0))
+}
+/// desenha o arco circular do anel de progresso de IA (do topo, no sentido horário)
+#[allow(clippy::too_many_arguments)]
+unsafe fn arco_ia(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy: f32, r: f32, sw: f32, p: f64) {
+    let fim = std::f32::consts::TAU * (p.min(100.0) / 100.0) as f32;
+    if fim >= std::f32::consts::TAU * 0.995 {
+        rt.DrawEllipse(&comum::ell(pt(cx, cy), r, r), br, sw, None);
+        return;
+    }
+    let n = (fim / 0.12).ceil().max(2.0) as usize;
+    let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 };
+    let estilo = ui::d2d().CreateStrokeStyle(&props, None).ok();
+    if let Ok(g) = ui::d2d().CreatePathGeometry() {
+        if let Ok(sk) = g.Open() {
+            sk.BeginFigure(pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
+            let pts: Vec<Ponto> = (1..=n).map(|i| fim * i as f32 / n as f32).map(|t| pt(cx + r * t.sin(), cy - r * t.cos())).collect();
+            sk.AddLines(&pts);
+            sk.EndFigure(D2D1_FIGURE_END_OPEN);
+            let _ = sk.Close();
+            rt.DrawGeometry(&g, br, sw, estilo.as_ref());
+        }
+    }
+}
 /// o anel do item de IA: cheio até a porcentagem (verde, âmbar ou vermelho pelo nível), com um ponto no meio enquanto
 /// tokens são gastos
 #[allow(clippy::too_many_arguments)]
@@ -1511,21 +1564,7 @@ unsafe fn anel_ia(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, cx: f32, cy
     if let Some(p) = pct.filter(|p| *p > 0.0) {
         let (cr, cg, cb) = crate::ia_painel::nivel(p);
         br.SetColor(&rgb(cr as i32, cg as i32, cb as i32, 1.0));
-        // do topo, no sentido horário
-        let fim = std::f32::consts::TAU * (p.min(100.0) / 100.0) as f32;
-        let n = (fim / 0.12).ceil().max(2.0) as usize;
-        let props = D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 10.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 };
-        let estilo = ui::d2d().CreateStrokeStyle(&props, None).ok();
-        if let Ok(g) = ui::d2d().CreatePathGeometry() {
-            if let Ok(sk) = g.Open() {
-                sk.BeginFigure(pt(cx, cy - r), D2D1_FIGURE_BEGIN_HOLLOW);
-                let pts: Vec<Ponto> = (1..=n).map(|i| fim * i as f32 / n as f32).map(|t| pt(cx + r * t.sin(), cy - r * t.cos())).collect();
-                sk.AddLines(&pts);
-                sk.EndFigure(D2D1_FIGURE_END_OPEN);
-                let _ = sk.Close();
-                rt.DrawGeometry(&g, br, sw, estilo.as_ref());
-            }
-        }
+        arco_ia(rt, br, cx, cy, r, sw, p);
     }
     if vivo {
         br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.94));
@@ -2004,9 +2043,89 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
         }
     }
     // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
-    // nos Ajustes; só aparece com logs de algum provedor
+    // nos Ajustes, ou os estilos compactos (anel de progresso, barra de progresso, só texto); só aparece com logs
     if crate::ia_uso::ligado() {
-        if let Some((t, pior, vivo)) = ia_rotulo() {
+        let ia_est = shell::setting("barra_ia_estilo", "nomes");
+        if matches!(ia_est.as_str(), "anel" | "barra" | "texto") {
+            if let Some((itens, vivo)) = ia_itens() {
+                let tf_ring = ui::format(6.8, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_lbl = ui::format(8.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let tf_val = ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let (ring_d, ring_rad, bar_w, gap) = (17.0f32, 7.5f32, 30.0f32, 5.0f32);
+                let widths: Vec<f32> = itens
+                    .iter()
+                    .map(|it| {
+                        let lw = ui::text_width(&tf_lbl, &it.titulo);
+                        match ia_est.as_str() {
+                            "anel" => ring_d,
+                            "barra" => bar_w.max(lw + 2.0),
+                            _ => ui::text_width(&tf_val, &it.valor).max(lw).max(24.0) + 2.0,
+                        }
+                    })
+                    .collect();
+                let total_w: f32 = widths.iter().sum::<f32>() + (itens.len().saturating_sub(1)) as f32 * gap;
+                let bx = slot(total_w, Kind::Ia, 0, &mut r);
+                let fg = fg_or_lit();
+                let cy = hh / 2.0;
+                let mut ux = bx.left;
+                for (i, (it, &cw)) in itens.iter().zip(widths.iter()).enumerate() {
+                    let prog_col = match it.pct {
+                        Some(p) => {
+                            let (cr, cg, cb) = crate::ia_painel::nivel(p);
+                            rgb(cr as i32, cg as i32, cb as i32, 1.0)
+                        }
+                        None => fg,
+                    };
+                    match ia_est.as_str() {
+                        "anel" => {
+                            let rcx = ux + cw / 2.0;
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.DrawEllipse(&comum::ell(pt(rcx, cy), ring_rad, ring_rad), &br, 1.65, None);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    br.SetColor(&prog_col);
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, p);
+                                }
+                                None if vivo => {
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.72));
+                                    arco_ia(rt, &br, rcx, cy, ring_rad, 1.65, 25.0);
+                                }
+                                _ => {}
+                            }
+                            br.SetColor(&fg);
+                            txt(rt, it.sigla, &tf_ring, rf(rcx - ring_rad, cy - ring_rad, rcx + ring_rad, cy + ring_rad), &br);
+                        }
+                        "barra" => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.85));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            let (by, bh) = (cy + 1.5, 4.2f32);
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.24));
+                            rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + cw, by + bh), bh / 2.0, bh / 2.0), &br);
+                            match it.pct {
+                                Some(p) if p > 0.0 => {
+                                    let fw = (cw * (p.min(100.0) / 100.0) as f32).max(bh);
+                                    br.SetColor(&prog_col);
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                None if vivo => {
+                                    let fw = (cw * 0.35).max(bh);
+                                    br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.75));
+                                    rt.FillRoundedRectangle(&comum::rr(rf(ux, by, ux + fw, by + bh), bh / 2.0, bh / 2.0), &br);
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {
+                            br.SetColor(&col(fg.r, fg.g, fg.b, fg.a * 0.78));
+                            txt(rt, &it.titulo, &tf_lbl, rf(ux - 2.0, cy - 9.5, ux + cw + 2.0, cy), &br);
+                            br.SetColor(&prog_col);
+                            txt(rt, &it.valor, &tf_val, rf(ux - 2.0, cy - 2.0, ux + cw + 2.0, cy + 10.0), &br);
+                        }
+                    }
+                    ux += cw + if i + 1 < itens.len() { gap } else { 0.0 };
+                }
+            }
+        } else if let Some((t, pior, vivo)) = ia_rotulo() {
             let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
             let bx = slot(14.0 + tw, Kind::Ia, 0, &mut r);
             let fg = fg_or_lit();
@@ -2279,6 +2398,8 @@ fn logo_menu() -> Vec<Item> {
         it(&tr("Bloquear Tela"), 107),
         it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
         sep(),
+        // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
+        it(&tr("Reiniciar o WacOS"), 111),
         it(&tr("Sair do Shell (voltar à barra do Windows)"), 109),
     ]
 }
@@ -2366,6 +2487,10 @@ fn run(id: i32, app: Option<&mut App>) {
                 let _ = ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0));
             }), icone_pc()),
             109 => crate::quit("menu do logo"),
+            111 => {
+                // a janela de mensagens deste Shell trata o ShellReiniciar: abre o Shell novo e só então sai
+                let _ = PostMessageW(shell::msg_wnd(), reg_msg("ShellReiniciar"), WPARAM(0), LPARAM(0));
+            }
             200 => {
                 // issue #548: o Sobre do Finder (e dos apps do WacOS) abria as Propriedades do Windows do .exe, uma
                 // folha que ficava presa na tela. Agora é um aviso próprio com o ícone, o nome e a versão do WacOS
@@ -4025,7 +4150,10 @@ pub fn update() {
             if desktop {
                 s().finder_active = true;
                 s().fg = HWND::default();
-            } else if fg != s().fg {
+            } else if fg != s().fg && !IsIconic(fg).as_bool() {
+                // uma janela minimizada nunca é o app ativo: o Windows pode dar o foco a uma por um instante
+                // quando uma janela nossa se esconde (Launchpad fecha sem devolver o foco à mesa) e a barra
+                // piscava o nome dela (bug 3)
                 s().fg = fg;
                 s().finder_active = apps::of_window(fg).is_some_and(|a| a.finder);
             }

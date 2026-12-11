@@ -11,7 +11,8 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::DataExchange::*;
-use comum::windows::Win32::System::Ole::CF_HDROP;
+use comum::windows::Win32::System::Memory::*;
+use comum::windows::Win32::System::Ole::{OleSetClipboard, CF_HDROP, DROPEFFECT_MOVE};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
@@ -37,6 +38,10 @@ pub fn run_verb(verb: &str) {
     if paths.is_empty() {
         return;
     }
+    if s().tag_view == VIEW_TRASH && (verb == "copy" || verb == "cut") {
+        trash_clipboard(&paths, verb == "cut");
+        return;
+    }
     let folder = if s().folder.is_empty() { parent(&paths[0]) } else { s().folder.clone() };
     if s().folder.is_empty() {
         paths = same_folder_as(&paths);
@@ -49,6 +54,43 @@ pub fn run_verb(verb: &str) {
         flash(&tr("Não foi possível concluir a ação"));
     } else if verb == "delete" {
         record_trash(&paths);
+    }
+}
+/// Copiar/Recortar na Lixeira (Discord, #199): pela própria Lixeira. Pelos arquivos $Rxxxx soltos, colar numa pasta
+/// trazia o arquivo com o nome de dentro da Lixeira ($Rxxxx.ext) e deixava o $I dele para trás.
+fn trash_clipboard(paths: &[String], cut: bool) {
+    if crate::modo_foto() {
+        return;
+    }
+    if cut && trash_verb(paths, "cut") > 0 {
+        return;
+    }
+    let Some(d) = trash_data_object(paths) else {
+        flash(&tr("Não foi possível concluir a ação"));
+        return;
+    };
+    unsafe {
+        if cut {
+            // sem o verbo "cut" da Lixeira: o mesmo pedido de mover que o Explorador grava
+            let cf = RegisterClipboardFormatW(w!("Preferred DropEffect"));
+            if let Ok(h) = GlobalAlloc(GMEM_MOVEABLE, 4) {
+                let p = GlobalLock(h) as *mut u32;
+                if !p.is_null() {
+                    *p = DROPEFFECT_MOVE.0;
+                    let _ = GlobalUnlock(h);
+                    let fe = FORMATETC { cfFormat: cf as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+                    let mut sm = STGMEDIUM { tymed: TYMED_HGLOBAL.0 as u32, u: STGMEDIUM_0 { hGlobal: h }, pUnkForRelease: std::mem::ManuallyDrop::new(None) };
+                    if d.SetData(&fe, &mut sm, true).is_err() {
+                        let _ = GlobalFree(h);
+                    }
+                } else {
+                    let _ = GlobalFree(h);
+                }
+            }
+        }
+        if OleSetClipboard(&d).is_err() {
+            flash(&tr("Não foi possível concluir a ação"));
+        }
     }
 }
 /// liga ou desliga a etiqueta `t` nos itens (gravando no próprio arquivo); t < 0 tira todas

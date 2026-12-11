@@ -24,6 +24,7 @@ type Rgba = (u8, u8, u8, u8);
 
 pub const CLAUDE: Rgb = (0xE8, 0x8A, 0x5E);
 pub const CODEX: Rgb = (0x4C, 0xC9, 0xB0);
+pub const ANTIGRAVITY: Rgb = (0x5B, 0x9B, 0xF5);
 const VERDE: Rgb = (0x34, 0xC7, 0x59);
 const AMBAR: Rgb = (0xFF, 0x9F, 0x0A);
 const VERMELHO: Rgb = (0xFF, 0x45, 0x3A);
@@ -236,19 +237,31 @@ impl Pintor<'_> {
 
         // as últimas 24 horas, empilhadas por hora
         let alt = 38.0;
-        let horas: Vec<(u64, u64)> = (0..24).map(|i| (s.claude.as_ref().map_or(0, |p| p.por_hora[i]), s.codex.as_ref().map_or(0, |p| p.por_hora[i]))).collect();
-        let max = horas.iter().map(|(a, b)| a + b).max().unwrap_or(0).max(1) as f32;
+        let horas: Vec<(u64, u64, u64)> = (0..24)
+            .map(|i| {
+                (
+                    s.claude.as_ref().map_or(0, |p| p.por_hora[i]),
+                    s.codex.as_ref().map_or(0, |p| p.por_hora[i]),
+                    s.antigravity.as_ref().map_or(0, |p| p.por_hora[i]),
+                )
+            })
+            .collect();
+        let max = horas.iter().map(|(a, b, c)| a + b + c).max().unwrap_or(0).max(1) as f32;
         let bw = (w - 23.0 * 3.0) / 24.0;
-        for (i, (cl, cx)) in horas.iter().enumerate() {
+        for (i, (cl, cx, ag)) in horas.iter().enumerate() {
             let x = i as f32 * (bw + 3.0);
             self.fill(x, y, bw, alt, 2.0, self.tinta(0x08));
             let h1 = alt * *cl as f32 / max;
             let h2 = alt * *cx as f32 / max;
+            let h3 = alt * *ag as f32 / max;
             if h1 > 0.0 {
                 self.fill(x, y + alt - h1, bw, h1.max(1.5), 2.0, a(CLAUDE, 0xE0));
             }
             if h2 > 0.0 {
                 self.fill(x, y + alt - h1 - h2, bw, h2.max(1.5), 2.0, a(CODEX, 0xE0));
+            }
+            if h3 > 0.0 {
+                self.fill(x, y + alt - h1 - h2 - h3, bw, h3.max(1.5), 2.0, a(ANTIGRAVITY, 0xE0));
             }
         }
         y += alt + 5.0;
@@ -277,8 +290,12 @@ impl Pintor<'_> {
             y = self.provedor(y, p, CODEX, agora) + 8.0;
             algum = true;
         }
+        if let Some(p) = &s.antigravity {
+            y = self.provedor(y, p, ANTIGRAVITY, agora) + 8.0;
+            algum = true;
+        }
         if !algum {
-            y += self.text_wrap(0.0, y, &tr("Nenhum log do Claude Code ou do Codex nos últimos 7 dias."), 11.5, 400, self.tinta(0x80), w) + 8.0;
+            y += self.text_wrap(0.0, y, &tr("Nenhum log do Claude Code, Codex ou Antigravity nos últimos 7 dias."), 11.5, 400, self.tinta(0x80), w) + 8.0;
         }
 
         y - 8.0 // sem nota nem link embaixo: o painel termina no último cartão
@@ -312,10 +329,15 @@ impl Pintor<'_> {
         self.circle(x0 + 4.0, cy + titulo_h / 2.0, 4.0, a(tom, 255));
         let tw = self.text(x0 + 14.0, cy, p.nome, 13.0, 600, self.tinta(0xF2), 0.0);
         if let Some(plano) = &p.plano {
-            let pw = self.text_w(plano, 10.0, 600) + 12.0;
+            let mut chars = plano.chars();
+            let plano_cap = match chars.next() {
+                Some(c) => format!("{}{}", c.to_uppercase(), chars.as_str()),
+                None => String::new(),
+            };
+            let pw = self.text_w(&plano_cap, 10.0, 600) + 12.0;
             let px = x0 + 14.0 + tw + 8.0;
             self.fill(px, cy + (titulo_h - 16.0) / 2.0, pw, 16.0, 8.0, self.tinta(0x14));
-            self.text_mid(px + 6.0, cy + titulo_h / 2.0, plano, 10.0, 600, self.tinta(0xA0), 0.0);
+            self.text_mid(px + 6.0, cy + titulo_h / 2.0, &plano_cap, 10.0, 600, self.tinta(0xA0), 0.0);
         }
         let estado = if p.taxa5() > 0.0 {
             tr("ativo agora")
@@ -368,7 +390,11 @@ impl Pintor<'_> {
         let (t_h, s_h) = (self.line_h(12.5, 600), self.line_h(10.5, 400));
         let linha_h = 7.0 + t_h + 1.0 + s_h + 7.0;
         for (i, se) in lista.iter().take(MAX).enumerate() {
-            let tom = if se.provedor == "Codex" { CODEX } else { CLAUDE };
+            let tom = match se.provedor {
+                "Codex" => CODEX,
+                "Antigravity" => ANTIGRAVITY,
+                _ => CLAUDE,
+            };
             self.fill(0.0, y, w, linha_h, 9.0, self.tinta(if i % 2 == 0 { 0x0E } else { 0x09 }));
             let cy = y + 7.0;
             // bolinha na cor do provedor, com um halo se gastou tokens nos últimos 5 minutos

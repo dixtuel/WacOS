@@ -19,7 +19,7 @@ use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Networking::WinHttp::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::DataExchange::*;
@@ -28,6 +28,7 @@ use comum::windows::Win32::System::Ole::*;
 use comum::windows::Win32::System::Registry::*;
 use comum::windows::Win32::System::SystemInformation::{GetTickCount, GetTickCount64};
 use comum::windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+use comum::windows::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS};
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Input::Ime::ISC_SHOWUICOMPOSITIONWINDOW;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -411,6 +412,12 @@ struct S {
     shown_rows: usize,
     /// modo foto: onde o Spotlight estaria (px de tela)
     foto: Option<(f32, f32)>,
+    /// atalho de palavra-chave ativo ("kl" + Tab: encerrar processo; os outros em Ajustes > Spotlight)
+    kw: Option<palavras::Atalho>,
+    /// modo encerrar: (pid, detalhe original) de cada resultado, pelo índice em res
+    kill: Vec<(u32, String)>,
+    /// resultado armado pelo primeiro Enter (o segundo encerra); -1 = nenhum
+    kill_armed: i32,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
@@ -494,6 +501,9 @@ fn s() -> &'static mut S {
         shown_sel: -2,
         shown_rows: 0,
         foto: None,
+        kw: None,
+        kill: Vec::new(),
+        kill_armed: -1,
     })
 }
 static GEN: AtomicI32 = AtomicI32::new(0);
@@ -1830,6 +1840,255 @@ fn build_mode() {
         request_icon(&r, 96);
     }
 }
+// ---- palavras-chave (como no Fluent Search): "kl" + Tab encerra um processo pelo nome, "yt" + Tab pesquisa no
+// YouTube... A lista é da pessoa (Ajustes > Spotlight > Atalhos de Palavra-Chave), lida a cada uso.
+/// o atalho que o texto do campo chama, se for um
+fn keyword(q: &str) -> Option<palavras::Atalho> {
+    let l = palavras::ler(&shell::setting(palavras::CHAVE, palavras::PADRAO));
+    palavras::achar(&l, q).cloned()
+}
+fn kw_label(k: &palavras::Atalho) -> String {
+    if k.acao != palavras::Acao::Url {
+        return k.acao.nome();
+    }
+    let host = k.arg.split("://").last().unwrap_or("").split('/').next().unwrap_or("").trim_start_matches("www.");
+    format!("{}{}", tr_pick("Pesquisar em ", "Search "), host)
+}
+fn kw_placeholder(k: &palavras::Atalho) -> String {
+    match k.acao {
+        palavras::Acao::Kill => tr_pick("Nome do processo", "Process name"),
+        palavras::Acao::Run => tr_pick("Programa, pasta ou endereço", "Program, folder or address"),
+        palavras::Acao::Siri => tr_pick("Pergunta", "Question"),
+        _ => tr_pick("Pesquisar", "Search"),
+    }
+}
+fn kill_mode() -> bool {
+    s().kw.as_ref().is_some_and(|k| k.acao == palavras::Acao::Kill)
+}
+/// Tab com uma palavra-chave no campo: os modos e a área de transferência rodam já; as outras esperam o texto
+fn enter_keyword(k: palavras::Atalho) {
+    let st = s();
+    st.query.clear();
+    st.sel_all = false;
+    st.cur.fim();
+    match k.acao {
+        palavras::Acao::Apps | palavras::Acao::Files | palavras::Acao::Settings => {
+            query_changed();
+            set_mode(match k.acao {
+                palavras::Acao::Apps => 1,
+                palavras::Acao::Files => 2,
+                _ => 3,
+            });
+        }
+        palavras::Acao::Clipboard => {
+            close(false);
+            win_v();
+        }
+        _ => {
+            st.kw = Some(k);
+            query_changed();
+        }
+    }
+}
+/// a linha única dos atalhos de texto (pesquisa, Siri, executar): Enter roda com o texto digitado
+fn build_keyword(k: &palavras::Atalho, q: &str) {
+    if q.is_empty() {
+        return;
+    }
+    let nome = format!("{} \u{201C}{}\u{201D}", kw_label(k), q);
+    let r = match k.acao {
+        palavras::Acao::Siri => res(Kind::Ai, &nome, q, "", 0),
+        palavras::Acao::Run => res(Kind::Other, &nome, &run_target(q).0, "", 0),
+        _ => res(Kind::Web, &nome, q, "", 0),
+    };
+    push_res(r, RowType::Row);
+}
+/// "notepad a.txt" → ("notepad", "a.txt"); "\"C:\\Program Files\\x.exe\" -y" → ("C:\\Program Files\\x.exe", "-y")
+fn run_target(q: &str) -> (String, String) {
+    let q = q.trim();
+    if let Some(rest) = q.strip_prefix('"') {
+        if let Some((f, a)) = rest.split_once('"') {
+            return (f.to_string(), a.trim().to_string());
+        }
+        return (rest.to_string(), String::new());
+    }
+    match q.split_once(' ') {
+        Some((f, a)) => (f.to_string(), a.trim().to_string()),
+        None => (q.to_string(), String::new()),
+    }
+}
+fn run_keyword(k: &palavras::Atalho, q: &str) {
+    if q.is_empty() {
+        return;
+    }
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+    close(false);
+    match k.acao {
+        palavras::Acao::Siri => siri::perguntar(q),
+        palavras::Acao::Run => {
+            // como o Executar do Windows: programa, pasta, documento ou endereço, com argumentos depois do espaço
+            let (f, a) = run_target(q);
+            shell::abrir(Some("open"), &f, &a, "", SW_SHOWNORMAL);
+        }
+        _ => {
+            if let Some(u) = palavras::url_para(k, &url_encode(q)) {
+                shell::abrir(Some("open"), &u, "", "", SW_SHOWNORMAL);
+            }
+        }
+    }
+    log!("spotlight: atalho {} ({})", k.palavra, k.acao.id());
+}
+struct Proc {
+    pid: u32,
+    exe: String,
+    path: String,
+    title: String,
+}
+/// os processos que casam com o texto: nome do executável contém o texto (sem acento, sem ".exe");
+/// os que têm janela vêm primeiro, depois por nome e pid
+fn kill_order(procs: &[Proc], q: &str) -> Vec<usize> {
+    let q = fold(q.trim());
+    let mut v: Vec<usize> = (0..procs.len())
+        .filter(|&i| {
+            let n = fold(&procs[i].exe);
+            q.is_empty() || n.trim_end_matches(".exe").contains(&q)
+        })
+        .collect();
+    v.sort_by(|&a, &b| {
+        let (pa, pb) = (&procs[a], &procs[b]);
+        pa.title.is_empty().cmp(&pb.title.is_empty()).then_with(|| pa.exe.to_lowercase().cmp(&pb.exe.to_lowercase())).then(pa.pid.cmp(&pb.pid))
+    });
+    v
+}
+fn list_processes() -> Vec<Proc> {
+    // o título da primeira janela visível de cada processo, para distinguir os do mesmo nome
+    unsafe extern "system" fn cb(h: HWND, l: LPARAM) -> BOOL {
+        let m = &mut *(l.0 as *mut HashMap<u32, String>);
+        if IsWindowVisible(h).as_bool() {
+            let mut b = [0u16; 256];
+            let n = GetWindowTextW(h, &mut b);
+            if n > 0 {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                m.entry(pid).or_insert_with(|| String::from_utf16_lossy(&b[..n as usize]));
+            }
+        }
+        TRUE
+    }
+    let mut titles: HashMap<u32, String> = HashMap::new();
+    let mut out = Vec::new();
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut titles as *mut _ as isize));
+        let me = GetCurrentProcessId();
+        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut pe = PROCESSENTRY32W { dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut ok = Process32FirstW(snap, &mut pe).is_ok();
+        while ok {
+            let pid = pe.th32ProcessID;
+            if pid > 4 && pid != me {
+                let mut path = String::new();
+                if let Ok(hp) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    let mut b = [0u16; 1024];
+                    let mut n = b.len() as u32;
+                    if QueryFullProcessImageNameW(hp, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n).is_ok() {
+                        path = String::from_utf16_lossy(&b[..n as usize]);
+                    }
+                    let _ = CloseHandle(hp);
+                }
+                let title = titles.get(&pid).cloned().unwrap_or_default();
+                out.push(Proc { pid, exe: from_w(&pe.szExeFile), path, title });
+            }
+            ok = Process32NextW(snap, &mut pe).is_ok();
+        }
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+fn kill_detail(p: &Proc) -> String {
+    // o acessório mostra o que vem depois da última barra invertida: o título não pode ter uma
+    let t = p.title.replace('\\', "/");
+    if t.is_empty() {
+        format!("PID {}", p.pid)
+    } else {
+        format!("{t} · PID {}", p.pid)
+    }
+}
+fn build_kill(q: &str) {
+    let st = s();
+    st.kill.clear();
+    st.kill_armed = -1;
+    let procs = list_processes();
+    let order = kill_order(&procs, q);
+    if !liquid::golden() {
+        st.rows.push(row(&tr_pick("Processos", "Processes"), -1, RowType::Head));
+    }
+    for i in order.into_iter().take(300) {
+        let p = &procs[i];
+        let d = kill_detail(p);
+        push_res(res(Kind::Other, &p.exe, &p.path, &d, 0), RowType::Row);
+        st.kill.push((p.pid, d));
+    }
+}
+fn kill_disarm() {
+    let st = s();
+    let a = st.kill_armed;
+    st.kill_armed = -1;
+    if a >= 0 && (a as usize) < st.res.len() && (a as usize) < st.kill.len() {
+        st.res[a as usize].detail = st.kill[a as usize].1.clone();
+    }
+}
+/// encerra o processo; espera um pouco para ele sumir da lista ao refazer
+fn terminate(pid: u32) -> bool {
+    unsafe {
+        let Ok(h) = OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, false, pid) else { return false };
+        let ok = TerminateProcess(h, 1).is_ok();
+        if ok {
+            let _ = WaitForSingleObject(h, 1000);
+        }
+        let _ = CloseHandle(h);
+        ok
+    }
+}
+/// Enter no modo encerrar: o primeiro arma a linha, o segundo (na mesma linha) encerra o processo
+fn kill_enter(rowi: i32) {
+    let st = s();
+    if rowi < 0 || rowi as usize >= st.rows.len() || st.rows[rowi as usize].res < 0 {
+        return;
+    }
+    let ri = st.rows[rowi as usize].res;
+    if ri as usize >= st.kill.len() {
+        return;
+    }
+    if st.kill_armed != ri {
+        kill_disarm();
+        st.kill_armed = ri;
+        st.res[ri as usize].detail = tr_pick("Enter de novo para encerrar", "Press Enter again to kill");
+        paint();
+        return;
+    }
+    let (pid, name) = (st.kill[ri as usize].0, st.res[ri as usize].name.clone());
+    if terminate(pid) {
+        log!("spotlight: encerrou {name} (pid {pid})");
+        refresh();
+        // a seleção fica perto de onde estava
+        let st = s();
+        if !st.rows.is_empty() {
+            let alvo = (rowi as usize).min(st.rows.len() - 1);
+            if let Some(i) = (0..=alvo).rev().find(|&i| st.rows[i].res >= 0) {
+                st.sel = i as i32;
+                animate();
+                paint();
+            }
+        }
+    } else {
+        log!("spotlight: não encerrou {name} (pid {pid})");
+        st.kill_armed = -1;
+        st.res[ri as usize].detail = tr_pick("Sem permissão para encerrar", "Access denied");
+        paint();
+    }
+}
 fn rebuild() {
     let st = s();
     st.res.clear();
@@ -1838,6 +2097,20 @@ fn rebuild() {
     st.sel = -1;
     st.scroll = 0.0;
     let q = fold(&st.query).trim_end().to_string();
+    if kill_mode() {
+        build_kill(&q);
+        st.sel = st.rows.iter().position(|r| r.res >= 0).map(|x| x as i32).unwrap_or(-1);
+        let pedidos: Vec<Res> = st.rows.iter().filter(|r| r.res >= 0).take(16).map(|r| st.res[r.res as usize].clone()).collect();
+        for r in pedidos.iter().filter(|r| !r.target.is_empty()) {
+            request_icon(r, 64);
+        }
+        return;
+    }
+    if let Some(k) = st.kw.clone() {
+        build_keyword(&k, st.query.trim());
+        st.sel = st.rows.iter().position(|r| r.res >= 0).map(|x| x as i32).unwrap_or(-1);
+        return;
+    }
     if q.is_empty() {
         if mode_panel() {
             build_mode();
@@ -2120,7 +2393,12 @@ fn sc() -> f32 {
     if s().foto.is_some() {
         return ui::foto_scale();
     }
-    ui::scale(s().wnd)
+    // a escala do monitor onde a janela esta (a da janela pode ser a do monitor antigo ate o WM_DPICHANGED)
+    let w = s().wnd;
+    if w.0.is_null() {
+        return ui::scale(w);
+    }
+    ui::scale_mon(unsafe { MonitorFromWindow(w, MONITOR_DEFAULTTOPRIMARY) })
 }
 #[derive(Clone, Copy)]
 struct Pal {
@@ -2740,7 +3018,18 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
     } else if st.query.is_empty() && st.mode != 0 {
         sym(&rt, mode_symbol(st.mode), rf(13.5, fh / 2.0 - 12.0, 37.5, fh / 2.0 + 12.0), &br);
     }
-    let field = if gg { rf(if st.query.is_empty() && st.mode != 0 { 58.0 } else { 20.0 }, 0.0, fpw - 38.0, fh) } else { rf(56.0, 0.0, fpw - 20.0, fh) };
+    let mut field = if gg { rf(if st.query.is_empty() && st.mode != 0 { 58.0 } else { 20.0 }, 0.0, fpw - 38.0, fh) } else { rf(56.0, 0.0, fpw - 20.0, fh) };
+    if let Some(k) = st.kw.as_ref() {
+        // a palavra-chave ativa vira uma etiqueta no começo do campo; o texto segue depois dela
+        let lbl = kw_label(k);
+        let tfk = tf(TF_ROW);
+        let tw = ui::text_width(&tfk, &lbl);
+        let tag = rf(field.left, fh / 2.0 - 15.0, field.left + tw + 22.0, fh / 2.0 + 15.0);
+        br.SetColor(&col(p.sel.r, p.sel.g, p.sel.b, 0.9));
+        dc.FillRoundedRectangle(&comum::rr(tag, 8.0, 8.0), &br);
+        text(&rt, &lbl, &tfk, rf(tag.left + 11.0, tag.top, tag.right, tag.bottom), &br, col(1.0, 1.0, 1.0, 1.0));
+        field.left = tag.right + 10.0;
+    }
     thread_local!(static TF_GG: IDWriteTextFormat = {
         let f = ui::fmt(22.0, DWRITE_FONT_WEIGHT_NORMAL);
         unsafe { let _ = f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER); let _ = comum::cjk::quebrar(&f, DWRITE_WORD_WRAPPING_NO_WRAP); }
@@ -2749,7 +3038,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
     let tf_f = if gg { TF_GG.with(|t| t.clone()) } else { tf(TF_FIELD) };
     st.mic_r = rf(0.0, 0.0, 0.0, 0.0);
     let ouvindo = voz::ouvindo();
-    if (st.query.is_empty() && st.mode == 0) || ouvindo {
+    if (st.query.is_empty() && st.mode == 0 && st.kw.is_none()) || ouvindo {
         // o microfone (contorno) à direita: clique dita a busca
         let (mx, my) = (if gg { fpw - 50.0 - 18.0 } else { fpw - 36.0 }, fh / 2.0);
         let off = if gg { fx0 + 18.0 } else { 0.0 };
@@ -2773,7 +3062,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         dc.DrawLine(pt(mx, my + 5.0), pt(mx, my + 10.0), &br, 1.6, None);
         dc.DrawLine(pt(mx - 4.0, my + 10.5), pt(mx + 4.0, my + 10.5), &br, 1.6, None);
     }
-    if st.query.is_empty() {
+    if let (true, Some(k)) = (st.query.is_empty(), st.kw.as_ref()) {
+        text(&rt, &kw_placeholder(k), &tf_f, field, &br, pf.place);
+    } else if st.query.is_empty() {
         text(&rt, &mode_name(st.mode), &tf_f, field, &br, pf.place);
         if (1..=3).contains(&st.mode) && !gg {
             thread_local!(static TF_KEY: IDWriteTextFormat = {
@@ -2797,7 +3088,14 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
         let no_fim = st.cur.pos(&st.query) == st.query.chars().count();
         // completa o melhor resultado em cinza ("saf" → "ari"), como no Mac
         let mut completou = false;
-        if selecao.is_none() && no_fim && st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
+        let dica = st.kw.is_none() && selecao.is_none() && keyword(&st.query).is_some();
+        if dica {
+            // o texto é uma palavra-chave: mostra que o Tab entra no modo dela
+            if let Some(k) = keyword(&st.query) {
+                text(&rt, &format!("   Tab \u{21E5} {}", kw_label(&k)), &tf(TF_ROW), rf(field.left + tw + 6.0, 0.0, field.right, fh), &br, pf.place);
+            }
+        }
+        if !dica && st.kw.is_none() && selecao.is_none() && no_fim && st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
             let r = &st.res[st.rows[st.sel as usize].res as usize];
             let (ln, lq) = (r.name.to_lowercase(), st.query.to_lowercase());
             if !matches!(r.kind, Kind::Web | Kind::Calc | Kind::Ai) && ln.starts_with(&lq) && r.name.chars().count() > st.query.chars().count() {
@@ -3356,7 +3654,7 @@ fn query_changed() {
     refresh();
     unsafe {
         let _ = KillTimer(st.wnd, T_SEARCH);
-        if fold(&st.query).chars().count() >= 2 {
+        if st.kw.is_none() && fold(&st.query).chars().count() >= 2 {
             SetTimer(st.wnd, T_SEARCH, 140, None);
         }
         st.caret_on = true;
@@ -3390,6 +3688,8 @@ fn close(restore: bool) {
     st.comp.cancela(st.wnd, &mut q);
     st.query = q;
     st.open = false;
+    st.kw = None;
+    st.kill_armed = -1;
     menubar::sound_changed(false);
     st.edit = false;
     st.dragging = false;
@@ -3438,6 +3738,15 @@ fn copy_text(t: &str) {
 fn open_row(rowi: i32, reveal: bool) {
     let st = s();
     if rowi < 0 || rowi as usize >= st.rows.len() || st.rows[rowi as usize].res < 0 {
+        return;
+    }
+    if let Some(k) = st.kw.clone() {
+        if k.acao == palavras::Acao::Kill {
+            kill_enter(rowi);
+        } else {
+            let q = st.query.trim().to_string();
+            run_keyword(&k, &q);
+        }
         return;
     }
     let r = st.res[st.rows[rowi as usize].res as usize].clone();
@@ -3510,7 +3819,8 @@ fn open_row(rowi: i32, reveal: bool) {
 /// caminho no disco do resultado da linha (arquivo, pasta, app com .exe/.lnk); vazio = não é arquivo
 fn row_path(i: i32) -> String {
     let st = s();
-    if i < 0 || i as usize >= st.rows.len() || st.rows[i as usize].res < 0 {
+    // no modo encerrar as linhas são processos: nada de arrastar o .exe
+    if st.kw.is_some() || i < 0 || i as usize >= st.rows.len() || st.rows[i as usize].res < 0 {
         return String::new();
     }
     let r = &st.res[st.rows[i as usize].res as usize];
@@ -3570,6 +3880,7 @@ fn move_sel(dir: i32) {
     if st.rows.is_empty() {
         return;
     }
+    kill_disarm();
     let mut i = st.sel;
     for _ in 0..st.rows.len() {
         i += dir;
@@ -3764,6 +4075,7 @@ fn win_v() {
 }
 fn set_mode(m: i32) {
     let st = s();
+    st.kw = None;
     st.mode = m;
     st.chip = 0;
     st.scroll = 0.0;
@@ -3774,6 +4086,9 @@ fn set_mode(m: i32) {
 /// no Finder" e (painel Apps) "Ocultar do Launchpad" por cima
 fn row_menu(h: HWND, l: LPARAM, i: i32) {
     let st = s();
+    if st.kw.is_some() {
+        return;
+    }
     st.sel = i;
     animate();
     paint();
@@ -4017,6 +4332,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     } else if !st.query.is_empty() {
                         st.query.clear();
                         st.sel_all = false;
+                        st.cur.fim();
+                        query_changed();
+                    } else if st.kw.is_some() {
+                        st.kw = None;
                         query_changed();
                     } else if st.mode != 0 {
                         st.mode = 0;
@@ -4027,6 +4346,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     }
                 }
                 VK_RETURN => open_row(st.sel, ctrl),
+                VK_TAB => {
+                    // "kl" + Tab: entra no modo da palavra-chave, o campo fica livre para o nome
+                    if st.kw.is_none() {
+                        if let Some(k) = keyword(&st.query) {
+                            enter_keyword(k);
+                        }
+                    }
+                }
                 VK_UP | VK_DOWN => {
                     st.key_nav = true;
                     let dir = if VIRTUAL_KEY(vk) == VK_UP { -1 } else { 1 };
@@ -4073,9 +4400,13 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                     }
                 }
                 VK_BACK => {
-                    if st.sel_all {
+                    if st.kw.is_some() && st.query.is_empty() {
+                        // Backspace com o campo vazio sai da palavra-chave
+                        st.kw = None;
+                    } else if st.sel_all {
                         st.query.clear();
                         st.sel_all = false;
+                        st.cur.fim();
                     } else {
                         st.cur.apaga(&mut st.query, -1, ctrl);
                     }
@@ -4097,7 +4428,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
                         // ⌘Y do Mac: Quick Look do arquivo escolhido
                         if st.sel >= 0 && st.rows[st.sel as usize].res >= 0 {
                             let r = &st.res[st.rows[st.sel as usize].res as usize];
-                            if matches!(r.kind, Kind::Doc | Kind::Image | Kind::Media | Kind::Other) {
+                            if st.kw.is_none() && matches!(r.kind, Kind::Doc | Kind::Image | Kind::Media | Kind::Other) {
                                 quicklook::toggle(&r.target);
                             }
                         }
@@ -4843,4 +5174,32 @@ pub fn foto_repinta() {
 /// por cima do Launchpad e do Spotlight
 pub fn e_iniciar_windows(exe: &str) -> bool {
     exe.ends_with("startmenuexperiencehost.exe") || exe.ends_with("searchhost.exe") || exe.ends_with("searchapp.exe")
+}
+
+#[cfg(test)]
+mod kill_tests {
+    use super::*;
+    fn p(pid: u32, exe: &str, title: &str) -> Proc {
+        Proc { pid, exe: exe.into(), path: String::new(), title: title.into() }
+    }
+    #[test]
+    fn run_target_splits_program_and_args() {
+        assert_eq!(run_target("notepad a.txt"), ("notepad".to_string(), "a.txt".to_string()));
+        assert_eq!(run_target(r#""C:\Program Files\x.exe" -y"#), (r"C:\Program Files\x.exe".to_string(), "-y".to_string()));
+        assert_eq!(run_target(" cmd "), ("cmd".to_string(), String::new()));
+    }
+    #[test]
+    fn kill_order_filters_by_name_and_puts_windows_first() {
+        let v = vec![p(30, "chrome.exe", ""), p(10, "notepad.exe", "x"), p(20, "chrome.exe", "Google - Chrome"), p(5, "Chrome.exe", "")];
+        let o = kill_order(&v, "chrome");
+        assert_eq!(o.iter().map(|&i| v[i].pid).collect::<Vec<_>>(), vec![20, 5, 30]);
+        // ".exe" não casa: o texto procura no nome sem a extensão
+        assert!(kill_order(&v, "exe").is_empty());
+        assert_eq!(kill_order(&v, "").len(), 4);
+    }
+    #[test]
+    fn kill_detail_has_no_backslash() {
+        assert_eq!(kill_detail(&p(7, "a.exe", r"C:\dir\f.txt")), "C:/dir/f.txt · PID 7");
+        assert_eq!(kill_detail(&p(7, "a.exe", "")), "PID 7");
+    }
 }
