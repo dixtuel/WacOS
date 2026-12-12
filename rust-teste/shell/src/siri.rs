@@ -304,6 +304,7 @@ fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) ->
     env.insert("WACOS_DESKTOP_MCP_READY_FILE".into(), serde_json::Value::String(ready.to_string_lossy().into_owned()));
     env.insert("WACOS_DESKTOP_MCP_APPROVAL_FILE".into(), serde_json::Value::String(approval.to_string_lossy().into_owned()));
     env.insert("WACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL".into(), serde_json::Value::String("1".into()));
+    env.insert("WACOS_DESKTOP_MCP_SHELL_PID".into(), serde_json::Value::String(std::process::id().to_string()));
     match provider {
         DesktopMcpProvider::Claude => {
             let value = serde_json::json!({
@@ -319,7 +320,7 @@ fn desktop_mcp_turn(pv: &sr::Provedor, workspace: &std::path::Path, num: i32) ->
             std::fs::write(&config, serde_json::to_vec(&value).ok()?).ok()?;
         }
         DesktopMcpProvider::Codex => {
-            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_DESKTOP_MCP_READY_FILE = {}\nWACOS_DESKTOP_MCP_APPROVAL_FILE = {}\nWACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL = \"1\"\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()),);
+            let toml = format!("[mcp_servers.wacos_desktop]\nenabled = true\nrequired = true\ncommand = {}\nargs = []\ncwd = {}\n\n[mcp_servers.wacos_desktop.env]\nWACOS_DESKTOP_MCP_READY_FILE = {}\nWACOS_DESKTOP_MCP_APPROVAL_FILE = {}\nWACOS_DESKTOP_MCP_ALLOW_INLINE_APPROVAL = \"1\"\nWACOS_DESKTOP_MCP_SHELL_PID = {}\n", toml_string(&mcp.to_string_lossy()), toml_string(&workspace.to_string_lossy()), toml_string(ready.to_string_lossy().as_ref()), toml_string(approval.to_string_lossy().as_ref()), toml_string(&std::process::id().to_string()),);
             std::fs::write(&config, toml).ok()?;
         }
     }
@@ -392,7 +393,7 @@ fn pergunta_cli(pv: &sr::Provedor, q: &str, num: i32, proprio: Option<&str>) -> 
         None
     };
     let command = mcp_turn.as_ref().map(|mcp| command_with_desktop_mcp(comando_cli(pv, ag), mcp)).unwrap_or_else(|| comando_cli(pv, ag));
-    let prompt = if mcp_turn.is_some() { format!("{}\n\nThe WacOS desktop MCP server is connected for this Agent Mode turn. Use its window listing/activation, screenshot, UI inspection/invocation, click, and typing tools when they are needed. Complete multi-step tasks in order in this turn and check each tool result before continuing. If a desktop tool is unavailable or fails, say so; never claim an action succeeded without checking. Never interact with a full-screen app.", instr) } else { instr };
+    let prompt = if mcp_turn.is_some() { format!("{}\n\nThe WacOS desktop MCP server is connected for this Agent Mode turn. Use its app-launch, window listing/activation, screenshot, UI inspection/invocation, click, and typing tools when needed. Complete multi-step tasks in order in this turn and check each tool result before continuing. If a desktop tool is unavailable or fails, say so; never claim success without checking. Never interact with a real full-screen game or presentation.", instr) } else { instr };
     let (r, codigo, tempo) = sr::roda_cli_em(&command, &(prompt + q), Some(&cancel), &workspace);
     if codigo == ERROR_CANCELLED.0 {
         return (String::new(), true); // descartada

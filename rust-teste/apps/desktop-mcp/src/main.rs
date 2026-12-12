@@ -13,8 +13,11 @@ use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::System::Com::StructuredStorage::{CreateStreamOnHGlobal, GetHGlobalFromStream};
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::Memory::*;
+use comum::windows::Win32::System::Registry::*;
+use comum::windows::Media::Control::*;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
+use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
@@ -88,6 +91,7 @@ unsafe fn uia_timeouts(uia: &IUIAutomation) {
     }
 }
 pub fn run() {
+    diagnostic("started");
     // MCP stdio reserves stdout for JSON-RPC. Diagnostics belong on stderr only.
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout().lock();
@@ -124,7 +128,7 @@ pub fn run() {
                     "supportedVersions":supported_protocol_versions(),
                     "capabilities":{"tools":{}},
                     "_meta":{"io.modelcontextprotocol/serverInfo":server_info()},
-                    "instructions":"Provides guarded Windows desktop inspection and input for the active local Agent Mode turn. Capture a fresh frame before UI actions; actions over full-screen apps are refused."
+                    "instructions":"Provides on-demand Windows desktop inspection, input, and allowlisted WacOS actions for the active local Agent Mode turn. Use wacos_command for a self-contained app/URL/search action that should happen now; use desktop inspection and input tools for state-dependent workflows. Capture a fresh frame before UI actions; actions over full-screen apps are refused."
                 }
             })),
             "initialize" => {
@@ -137,11 +141,17 @@ pub fn run() {
                 Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":{"protocolVersion":selected,"capabilities":{"tools":{}},"serverInfo":server_info()}}))
             }
             "ping" => Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":complete_result(json!({}), modern)})),
-            "tools/list" => Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":complete_result(json!({"tools":tool_defs()}), modern)})),
-            "tools/call" => Some(json!({
-                "jsonrpc":"2.0", "id":id.clone(),
-                "result":complete_result(call_tool(req.pointer("/params/name").and_then(Value::as_str).unwrap_or(""), req.pointer("/params/arguments").unwrap_or(&Value::Null)), modern)
-            })),
+            "tools/list" => {
+                diagnostic(&format!("tools/list count={}", tool_defs().len()));
+                Some(json!({"jsonrpc":"2.0","id":id.clone(),"result":complete_result(json!({"tools":tool_defs()}), modern)}))
+            }
+            "tools/call" => {
+                let name = req.pointer("/params/name").and_then(Value::as_str).unwrap_or("");
+                let result = call_tool(name, req.pointer("/params/arguments").unwrap_or(&Value::Null));
+                let status = if result.get("isError").and_then(Value::as_bool).unwrap_or(false) { "error" } else { "ok" };
+                diagnostic(&format!("tool={name} status={status}"));
+                Some(json!({"jsonrpc":"2.0", "id":id.clone(), "result":complete_result(result, modern)}))
+            }
             _ => Some(json!({"jsonrpc":"2.0","id":id.clone(),"error":{"code":-32601,"message":"Method not found"}})),
         };
         if let Some(response) = response {
@@ -154,10 +164,24 @@ pub fn run() {
                     if let Some(parent) = path.parent() {
                         let _ = std::fs::create_dir_all(parent);
                     }
+                    diagnostic("initialized and ready");
                     let _ = std::fs::write(path, b"ready");
                 }
             }
         }
+    }
+}
+
+fn diagnostic(message: &str) {
+    // Content-free diagnostics: never log arguments, screenshots, UI text, or results.
+    eprintln!("wacos-desktop-mcp: {message}");
+    let Some(path) = std::env::var_os("WACOS_DESKTOP_MCP_LOG_FILE") else { return };
+    let path = std::path::PathBuf::from(path);
+    if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > 64 * 1024) { let _ = std::fs::write(&path, b""); }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default();
+        let _ = writeln!(file, "{ts} {message}");
     }
 }
 
@@ -194,6 +218,9 @@ fn write_json(out: &mut impl Write, v: Value) -> std::io::Result<()> {
 
 fn tool_defs() -> Vec<Value> {
     vec![
+        json!({"name":"wacos_command","description":"Run one allowlisted WacOS @-style desktop command immediately in this Agent Mode turn. Supports open (exact installed app name), web (HTTP/HTTPS URL), search (Google query), and music_search (Spotify search, with YouTube Music fallback when Spotify is unavailable). It returns after Windows accepts the launch request; it does not claim that a page loaded or music started. Use desktop tools for follow-up interaction or verification.","inputSchema":{"type":"object","properties":{"command":{"type":"string","enum":["open","web","search","music_search"]},"argument":{"type":"string","minLength":1,"maxLength":512}},"required":["command","argument"],"additionalProperties":false}}),
+        json!({"name":"wacos_media_control","description":"Immediately play, pause, or skip the current Windows media session in this Agent Mode turn. Set target=spotify to require a Spotify session; target=current uses Windows' current media session. Does not search for a track or select a playlist.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["play","pause","next","previous"]},"target":{"type":"string","enum":["current","spotify"]}},"required":["action"],"additionalProperties":false}}),
+        json!({"name":"wacos_app_launch","description":"Launch one installed Windows app by its exact AppsFolder display name. Accepts an app name only, never a command or executable path. After launch, list windows and activate the matching app before interacting with it.","inputSchema":{"type":"object","properties":{"name":{"type":"string","minLength":1,"maxLength":128}},"required":["name"],"additionalProperties":false}}),
         json!({"name":"wacos_windows_list","description":"List visible Windows windows, including minimized windows. Read-only; does not focus or activate anything.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
         json!({"name":"wacos_window_activate","description":"Bring one uniquely matched visible application window to the foreground, restoring it if minimized. Call wacos_windows_list first and pass its exact title and pid when available. Refuses to switch away from a full-screen window and reports if Windows blocks foreground activation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"pid":{"type":"integer"}},"required":["title"],"additionalProperties":false}}),
         json!({"name":"wacos_screen_capture","description":"Capture one still frame of the current monitor on demand. Does not focus windows or inject input. Returns a one-use snapshot id for a subsequent guarded action.","inputSchema":{"type":"object","properties":{},"additionalProperties":false}}),
@@ -214,6 +241,9 @@ fn err(s: impl Into<String>) -> Value {
 
 fn call_tool(name: &str, a: &Value) -> Value {
     match name {
+        "wacos_command" => wacos_command(a),
+        "wacos_media_control" => media_control(a),
+        "wacos_app_launch" => app_launch(a),
         "wacos_windows_list" => windows_list(),
         "wacos_window_activate" => window_activate(a),
         "wacos_screen_capture" => screen_capture(),
@@ -222,6 +252,177 @@ fn call_tool(name: &str, a: &Value) -> Value {
         "wacos_screen_click" => screen_click(a),
         "wacos_type_text" => type_text(a),
         _ => err(format!("Unknown WacOS desktop tool: {name}")),
+    }
+}
+
+fn wacos_command(a: &Value) -> Value {
+    let Some(command) = a.get("command").and_then(Value::as_str) else {
+        return err("Choose one supported WacOS command.");
+    };
+    let Some(argument) = a.get("argument").and_then(Value::as_str).map(str::trim) else {
+        return err("Provide the command argument.");
+    };
+    if argument.is_empty() || argument.chars().count() > 512 || argument.chars().any(char::is_control) {
+        return err("The argument must contain 1–512 printable characters.");
+    }
+    match command {
+        "open" => app_launch(&json!({"name":argument})),
+        "web" => {
+            if !valid_web_url(argument) { return err("Only absolute HTTP or HTTPS URLs can be opened."); }
+            open_uri(argument, "Windows accepted the URL open request.")
+        }
+        "search" => {
+            let url = format!("https://www.google.com/search?q={}", url_encode(argument));
+            open_uri(&url, "Windows accepted the web search request.")
+        }
+        "music_search" => {
+            let uri = format!("spotify:search:{}", url_encode(argument));
+            if spotify_protocol_registered() {
+                if let Ok(result) = open_uri_value(&uri) {
+                    if result.0 as usize > 32 { return text_result("Windows accepted the Spotify search request; this opens results but does not start playback."); }
+                }
+            }
+            let url = format!("https://music.youtube.com/search?q={}", url_encode(argument));
+            open_uri(&url, "Spotify was unavailable, so Windows accepted a YouTube Music search request; this does not start playback.")
+        }
+        _ => err("Unsupported WacOS command."),
+    }
+}
+
+fn valid_web_url(url: &str) -> bool {
+    if url.len() > 2048 || url.chars().any(char::is_control) || url.chars().any(char::is_whitespace) || url.contains(['\\', '"', '<', '>']) {
+        return false;
+    }
+    let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false; };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    !host.is_empty() && !host.starts_with('.') && !host.ends_with('.') && !host.contains('@')
+}
+
+fn url_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else if byte == b' ' {
+            out.push('+');
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+fn open_uri_value(uri: &str) -> Result<HINSTANCE> {
+    let target = HSTRING::from(uri);
+    unsafe { Ok(ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL)) }
+}
+
+fn open_uri(uri: &str, accepted: &str) -> Value {
+    match open_uri_value(uri) {
+        Ok(result) if result.0 as usize > 32 => text_result(accepted),
+        _ => err("Windows could not open that target."),
+    }
+}
+
+fn spotify_protocol_registered() -> bool {
+    unsafe {
+        let mut key = HKEY::default();
+        let result = RegOpenKeyExW(HKEY_CLASSES_ROOT, w!("spotify"), 0, KEY_READ, &mut key);
+        if result.is_ok() {
+            let _ = RegCloseKey(key);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+fn media_control(a: &Value) -> Value {
+    let Some(action) = a.get("action").and_then(Value::as_str) else {
+        return err("Choose play, pause, next, or previous.");
+    };
+    let target = a.get("target").and_then(Value::as_str).unwrap_or("current");
+    if !matches!(target, "current" | "spotify") { return err("target must be current or spotify."); }
+    let Some(_com) = ComGuard::init(COINIT_MULTITHREADED) else {
+        return err("Could not initialize Windows media controls.");
+    };
+    let manager = match GlobalSystemMediaTransportControlsSessionManager::RequestAsync().and_then(|op| op.get()) {
+        Ok(value) => value,
+        Err(_) => return err("Windows media controls are unavailable.")
+    };
+    let session = if target == "spotify" {
+        manager.GetSessions().ok().and_then(|sessions| sessions.into_iter().find(|session| {
+            session.SourceAppUserModelId().is_ok_and(|id| id.to_string().to_lowercase().contains("spotify"))
+        }))
+    } else {
+        manager.GetCurrentSession().ok()
+    };
+    let Some(session) = session else {
+        return err(if target == "spotify" { "No Spotify media session is available." } else { "No current Windows media session is available." });
+    };
+    let result = match action {
+        "play" => session.TryPlayAsync().and_then(|op| op.get()),
+        "pause" => session.TryPauseAsync().and_then(|op| op.get()),
+        "next" => session.TrySkipNextAsync().and_then(|op| op.get()),
+        "previous" => session.TrySkipPreviousAsync().and_then(|op| op.get()),
+        _ => return err("Choose play, pause, next, or previous."),
+    };
+    match result {
+        Ok(true) => text_result(format!("Windows accepted the {action} request for the {target} media session.")),
+        Ok(false) => err(format!("The {target} media session declined the {action} request.")),
+        Err(_) => err(format!("Windows could not send the {action} request to the {target} media session.")),
+    }
+}
+
+fn app_launch(a: &Value) -> Value {
+    let Some(query) = a.get("name").and_then(Value::as_str).map(str::trim) else {
+        return err("Provide the exact installed app display name.");
+    };
+    if query.is_empty() || query.chars().count() > 128 || query.chars().any(char::is_control) {
+        return err("App name must contain 1–128 printable characters.");
+    }
+    let Some(_com) = ComGuard::init(COINIT_APARTMENTTHREADED) else {
+        return err("Could not initialize Windows Shell for app launch.");
+    };
+    unsafe {
+        let folder: IShellItem = match SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) {
+            Ok(v) => v,
+            Err(_) => return err("Could not enumerate installed Start menu apps."),
+        };
+        let en: IEnumShellItems = match folder.BindToHandler(None, &BHID_EnumItems) {
+            Ok(v) => v,
+            Err(_) => return err("Could not enumerate installed Start menu apps."),
+        };
+        let mut matches = Vec::new();
+        for _ in 0..4096 {
+            let mut item = [None];
+            let mut count = 0u32;
+            if en.Next(&mut item, Some(&mut count)).is_err() || count == 0 { break; }
+            let Some(item) = item[0].take() else { continue };
+            let (Ok(display), Ok(parsing)) = (
+                item.GetDisplayName(SIGDN_NORMALDISPLAY),
+                item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING),
+            ) else { continue };
+            let display_name = display.to_string().unwrap_or_default();
+            let parsing_name = parsing.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(display.0 as *const _));
+            CoTaskMemFree(Some(parsing.0 as *const _));
+            if display_name.eq_ignore_ascii_case(query) && !parsing_name.is_empty() {
+                matches.push((display_name, parsing_name));
+            }
+        }
+        if matches.is_empty() { return err(format!("No installed app has the exact display name '{query}'.")); }
+        if matches.len() != 1 {
+            return err(format!("The app name is ambiguous: {query}. Use the exact Start menu name."));
+        }
+        let (display_name, parsing_name) = matches.pop().unwrap();
+        let target = HSTRING::from(format!("shell:AppsFolder\\{parsing_name}"));
+        let result = ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL);
+        if result.0 as usize <= 32 {
+            err(format!("Windows could not launch '{display_name}' (ShellExecute result {}).", result.0 as usize))
+        } else {
+            text_result(format!("Windows accepted the launch request for '{display_name}'. List windows and continue the task."))
+        }
     }
 }
 
@@ -338,11 +539,25 @@ unsafe fn last_input() -> Option<u32> {
 }
 
 unsafe fn fullscreen_foreground(h: HWND, monitor: RECT) -> bool {
+    // Exclude full-monitor windows owned by WacOSShell's desktop and overlays.
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    let shell_pid = std::env::var("WACOS_DESKTOP_MCP_SHELL_PID")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or_default();
+    if same_process(pid, shell_pid) {
+        return false;
+    }
     let mut r = RECT::default();
     if GetWindowRect(h, &mut r).is_err() {
         return true;
     }
     r.left <= monitor.left && r.top <= monitor.top && r.right >= monitor.right && r.bottom >= monitor.bottom
+}
+
+fn same_process(window_pid: u32, shell_pid: u32) -> bool {
+    window_pid != 0 && shell_pid != 0 && window_pid == shell_pid
 }
 
 /// Capture one still frame using DXGI Desktop Duplication. Device and frame
@@ -827,5 +1042,40 @@ mod mcp_protocol_tests {
         assert_eq!(error.pointer("/error/data/requested").and_then(Value::as_str), Some("2099-01-01"));
         assert!(error.pointer("/error/data/supported").is_some());
         assert!(error.pointer("/error/data/supportedVersions").is_none());
+    }
+
+    #[test]
+    fn advertises_safe_exact_name_app_launch_and_desktop_tools() {
+        let tools = tool_defs();
+        let names = tools.iter().filter_map(|t| t.get("name").and_then(Value::as_str)).collect::<Vec<_>>();
+        assert_eq!(names.len(), 10);
+        assert!(names.contains(&"wacos_command"));
+        assert!(names.contains(&"wacos_media_control"));
+        assert!(names.contains(&"wacos_app_launch"));
+        let launch = tools.iter().find(|t| t.get("name").and_then(Value::as_str) == Some("wacos_app_launch")).unwrap();
+        assert_eq!(launch.pointer("/inputSchema/required/0").and_then(Value::as_str), Some("name"));
+        assert_eq!(launch.pointer("/inputSchema/additionalProperties").and_then(Value::as_bool), Some(false));
+        assert!(launch.pointer("/inputSchema/properties/command").is_none());
+        assert!(launch.pointer("/inputSchema/properties/path").is_none());
+    }
+
+    #[test]
+    fn instant_commands_are_narrow_and_url_safe() {
+        assert!(valid_web_url("https://www.youtube.com/watch?v=abc"));
+        assert!(valid_web_url("http://localhost:8080/path?q=ok"));
+        assert!(!valid_web_url("file:///C:/Windows/win.ini"));
+        assert!(!valid_web_url("javascript:alert(1)"));
+        assert!(!valid_web_url("https://example.com/with space"));
+        assert!(!valid_web_url("https://user:pass@example.com/"));
+        assert_eq!(url_encode("sample query"), "sample+query");
+        assert_eq!(url_encode("Türkçe"), "T%C3%BCrk%C3%A7e");
+    }
+
+    #[test]
+    fn fullscreen_guard_excludes_only_the_known_shell_process() {
+        assert!(same_process(42, 42));
+        assert!(!same_process(42, 43));
+        assert!(!same_process(0, 0));
+        assert!(!same_process(42, 0));
     }
 }

@@ -1,5 +1,6 @@
 // ACP lives in WacOSAgentHost.exe; the shell only exchanges bounded JSONL events.
 use comum::windows::Win32::System::JobObjects::*;
+use comum::windows::Win32::System::Threading::GetCurrentProcessId;
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -220,6 +221,7 @@ fn request_json(agy: PathBuf, cwd: PathBuf, prompt: Option<String>, agent_mode: 
         "auto_mode": !refresh && agent_mode && shell::setting("siri_agy_mode", "default").eq_ignore_ascii_case("auto"),
         "refresh": refresh,
         "desktop_mcp_exe": desktop_mcp_exe, "approval_file": approval_file,
+        "shell_pid": std::process::id(),
         "ready_file": ready_file,
         "permission_title": tr("Permissão do Antigravity"),
         "permission_label": tr("O Antigravity quer executar esta ação:"),
@@ -280,6 +282,10 @@ fn host_events(request: Value, num: i32, timeout_minutes: u64) -> std::result::R
                         }
                     }
                     "options" => save_options(&event),
+                    "mode_fallback" => {
+                        let selected = event.get("selected").and_then(Value::as_str).unwrap_or("ACP default");
+                        events.push(json!({"_warning":format!("Antigravity Auto was unavailable for this turn; continued with {selected}.")}));
+                    }
                     "selected" => {
                         if let (Some(k), Some(v)) = (event.get("key").and_then(Value::as_str), event.get("value").and_then(Value::as_str)) {
                             let key = match k {
@@ -389,12 +395,20 @@ unsafe fn last_input() -> Option<u32> {
 fn fullscreen_permission_deny() -> bool {
     unsafe {
         let foreground = GetForegroundWindow();
+        if wacos_shell_window(foreground) {
+            return false;
+        }
         let Some(mon) = monitor_rect(foreground) else {
             return false;
         };
         let mut r = RECT::default();
         GetWindowRect(foreground, &mut r).is_err() || (r.left <= mon.left && r.top <= mon.top && r.right >= mon.right && r.bottom >= mon.bottom)
     }
+}
+unsafe fn wacos_shell_window(h: HWND) -> bool {
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, Some(&mut pid));
+    pid != 0 && pid == GetCurrentProcessId()
 }
 fn record_user_approval(path: &Path, snapshot: &str, foreground: isize) -> bool {
     if snapshot.is_empty() || snapshot.len() > 128 {
@@ -443,7 +457,7 @@ fn pergunta_antigravity(q: &str, num: i32, proprio: Option<&str>) -> (String, bo
     let old = AGY_SESSION.lock().unwrap().iter().find(|(id, _, _, _)| id == &conversation).map(|(_, s, w, m)| (s.clone(), w.clone(), *m)).filter(|(_, w, m)| w == &cwd.to_string_lossy() && *m == agent_mode).map(|x| x.0);
     let prompt = match proprio {
         Some(s) if agent_mode => {
-            format!("{s}\n\nYou are running on the user's Windows PC in Agent Mode. Use Antigravity's native tools and the WacOS desktop MCP tools when relevant: `mcp_wacos_desktop_wacos_windows_list`, `mcp_wacos_desktop_wacos_window_activate`, `mcp_wacos_desktop_wacos_screen_capture`, `mcp_wacos_desktop_wacos_ui_inspect`, `mcp_wacos_desktop_wacos_ui_invoke`, `mcp_wacos_desktop_wacos_screen_click`, and `mcp_wacos_desktop_wacos_type_text`. For a single action, perform it and check its result before replying. For multi-step requests, complete each step in this turn and wait for each tool result. Do not claim desktop access if the tool call fails. First list windows when app selection matters; prefer UI Automation invoke; capture a fresh screenshot before clicks or typing. Never switch to or operate over a full-screen app. Ask before destructive or hard-to-undo actions. Never enter passwords. Reply briefly in the user's language.\n\n{q}")
+            format!("{s}\n\nYou are running on the user's Windows PC in Agent Mode. Choose the execution timing and route for each action; do not route everything through MCP. WacOS @ commands run after you finish composing but before the answer is shown or spoken, so use them for a straightforward action whose result does not need inspection. For a command that should execute during your reasoning and return a result before you answer, call wacos_command (open, web, search, music_search) or wacos_media_control (play, pause, next, previous) in this same turn. Use the desktop MCP tools for live UI interaction, clicks or typing, tasks where a result determines the next step, and verification (for example, search for a specific song and start the exact match). For MCP workflows, perform each step in order, wait for its result, and finish before replying. Never duplicate an action through multiple routes or fall back to an @ command after a failed MCP call. Do not claim success without a successful command/tool result. If an app is closed and UI interaction is needed, launch it by its exact installed display name, then list windows and activate the matching window. Prefer UI Automation; take a fresh screenshot before coordinate input. Treat full-screen as active only when a desktop tool explicitly reports the safety refusal; do not infer it from the WacOS desktop/assistant overlay. Ask before destructive or hard-to-undo actions. Never enter passwords. Reply briefly in the user's language.\n\n{q}")
         }
         Some(s) => format!("{s}\n\nDo not run tools or modify files. Answer normally.\n\n{q}"),
         None => format!("Answer briefly and clearly in the same language as the question. Do not run tools or modify files.\n\n{q}"),
@@ -473,7 +487,12 @@ fn pergunta_antigravity(q: &str, num: i32, proprio: Option<&str>) -> (String, bo
             if text.trim().is_empty() {
                 return (tr("O Antigravity terminou sem uma resposta de texto."), true);
             }
-            (limpa(&text), false)
+            let answer = limpa(&text);
+            if let Some(warning) = events.iter().find_map(|e| e.get("_warning").and_then(Value::as_str)) {
+                (format!("{warning} {answer}"), false)
+            } else {
+                (answer, false)
+            }
         }
         Err(e) => (format!("{}: {e}", tr("O Antigravity não respondeu")), true),
     }

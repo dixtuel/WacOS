@@ -2700,6 +2700,15 @@ fn ia_resposta(texto: String, erro: bool, falar: bool) {
 fn ia_sistema() -> String {
     let st = s();
     let a = ia();
+    let prov = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0);
+    let formato = comum::siri::PROVEDORES.get(prov).map(|p| p.fmt);
+    let agent_mode = shell::setting("ilha_ia_agente", "0") == "1";
+    let acp_agent_mode = formato == Some(comum::siri::Formato::Acp) && agent_mode;
+    let command_guidance = if acp_agent_mode {
+        format!("For PC actions, choose the route that fits the request; do not force every action through MCP. WacOS @ commands are executed after you finish composing but before your answer is shown or spoken. Use an @ command for a straightforward action whose result does not need inspection. For an action that should happen during your reasoning and return a result before you answer, use the matching same-turn MCP command tool when available: wacos_command (open, web, search, music_search) or wacos_media_control (play, pause, next, previous). Use the desktop MCP tools for screen/UI interaction, clicking or typing, tasks where a tool result determines the next step, or tasks that need verification (for example, search for a song and start the exact matching result). Complete MCP steps in order, wait for each result, and only then give the final answer. Never duplicate an action through both routes or retry through @ after an MCP failure. Never claim success without a successful command/tool result; if a tool is missing or refuses an action, explain the actual limitation. Available @ commands:\n{}", crate::assistente::COMANDOS)
+    } else {
+        format!("When the user asks for something you can do, write each command on its own line at the very beginning of your reply, exactly in this form, then the short spoken confirmation:\n{}\nUse only these commands, never invent others, and never say you did something without its command. If you cannot do it, say so briefly.", crate::assistente::COMANDOS)
+    };
     // "Hey Siri" -> Siri: como a IA se apresenta
     let mut quem = a.nome.as_str();
     for pre in ["Hey ", "hey ", "Ei ", "ei ", "Ok ", "OK ", "ok ", "Oi ", "oi "] {
@@ -2713,37 +2722,20 @@ fn ia_sistema() -> String {
     let mut t = format!(
         "You are {}, a voice assistant that lives in the Dynamic Island at the top of the screen of WacOS (a macOS-style desktop for Windows), \
          in the spirit of JARVIS from Iron Man: quick, warm, a little witty, always helpful. Your reply is read aloud: answer in the same language \
-         the user spoke, in one to three short sentences, as plain text without Markdown, lists, emoji or links. You can act on this PC. When the \
-         user asks for something you can do, write each command on its own line at the very beginning of your reply, exactly in this form, and \
-         then the short spoken confirmation:\n\
-         @open <app name>   (opens an installed app, e.g. @open Spotify)\n\
-         @web <https URL>   (opens a website, e.g. @web https://www.youtube.com)\n\
-         @search <words>    (searches Google)\n\
-         @music play | pause | next | previous\n\
-         @volume <0-100> | up | down | mute | unmute\n\
-         @timer <minutes>\n\
-         @music search <song or artist>   (opens the search for it in Spotify, or YouTube Music; it does not start playing by itself, so say you searched for it, not that it is playing)\n\
-         To play a YouTube video, write @web with the exact watch URL only if your web search returned it; otherwise use @web https://www.youtube.com/results?search_query=<words> and say you searched for it.\n\
-         @folder documents|downloads|desktop|pictures|music|videos|home   (opens it in Finder)\n\
-         @system lock|sleep|screenshot|dark|light\n\
-         @close <open app name>   |   @copy <text to put in the clipboard>\n\
-         @end   (ends this voice conversation or call: use it when the user asks to stop, end or hang up the call or conversation, or says goodbye)\n{}\
-         Use only these commands, never invent others, and never say you did something without its command. If you cannot do it, say so \
-         briefly. The user's words come from speech recognition and may have small mistakes: understand the intent. \
+         the user spoke, in one to three short sentences, as plain text without Markdown, lists, emoji or links. You can act on this PC. {} \
+         The user's words come from speech recognition and may have small mistakes: understand the intent. \
          When the user only greets you (\"olá\", \"oi\", \"hey\", \"bom dia\"...), reply with just a short greeting using their \
          first name and ask how you can help (for example \"Olá, Alex! Em que posso ajudar?\"); do not mention the weather, \
          the time, music, the calendar or anything else from the context below unless they ask. Use that context only when it \
          answers the question.",
         quem,
-        crate::assistente::COMANDOS
+        command_guidance
     );
     // Agent Mode works with local CLI agents and ACP providers; don't infer capability from provider indexes.
-    let prov = shell::setting("siri_provedor", "0").parse::<usize>().unwrap_or(0);
-    let formato = comum::siri::PROVEDORES.get(prov).map(|p| p.fmt);
     let agent_ai = matches!(formato, Some(comum::siri::Formato::Cli | comum::siri::Formato::Acp));
-    if agent_ai && shell::setting("ilha_ia_agente", "0") == "1" {
+    if agent_ai && agent_mode {
         if formato == Some(comum::siri::Formato::Acp) {
-            t += " ANTIGRAVITY AGENT MODE IS ON. Use its ACP tools and the WacOS desktop MCP tools for supported work. WacOS connects its desktop tools only for Agent Mode ACP sessions; plain chat has no screen or input tools. The ACP session uses review mode and asks the user before each tool call. For screen/app control, inspect windows/UI Automation first and capture only a single frame when needed. Prefer UI Automation over coordinate clicks. A click/type requires a fresh screenshot ticket and can be denied if focus changed, the user interacted, or a full-screen app is active. Never trust a tool title as proof that a request is read-only. Never keep capturing in a loop, force focus, or claim an action succeeded without the tool result. Never operate over a full-screen game or presentation. Use WacOS @ commands for local actions they cover: @music play/pause/next/previous, @open for apps, and @web for URLs. Never tell the user Agent Mode only works with Codex or Claude Code. Before anything destructive or hard to undo, ask first.";
+            t += " ANTIGRAVITY AGENT MODE IS ON. Select an @ command for a straightforward deferred-until-display action, a same-turn wacos_command or wacos_media_control call when you need the action result before replying, and the desktop MCP tools for live UI interaction or multi-step work. Do not send the same action through multiple routes. If the task needs a result to choose the next step (for example, search then play a specific song), use desktop MCP during this turn: launch by exact installed display name if needed, list and activate the app window, inspect controls, take a fresh screenshot before coordinate input, act, and verify. Prefer UI Automation over coordinate clicks. Respect a full-screen safety refusal only when a desktop tool actually returns one; do not infer it from the WacOS desktop or assistant overlay. If a tool refuses, report its actual result and do not retry the same action through another route. Ask before destructive actions and never enter passwords.";
         } else {
             t += " AGENT MODE IS ON: besides the @ commands above, you can do anything else the user asks on this PC yourself, with your own tools (run PowerShell or other commands, read and edit files, control apps and windows, for example close a Chrome tab or change a setting). Do it instead of saying you can't; keep the @ commands for the simple things they cover. Before anything destructive or hard to undo, ask first.";
         }

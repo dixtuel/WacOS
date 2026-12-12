@@ -5,7 +5,7 @@ use agent_client_protocol::v1::schema::{
     PermissionOptionKind, RequestPermissionOutcome, RequestPermissionRequest,
     RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigKind, SessionConfigOption,
     SessionConfigOptionCategory, SessionConfigOptionValue, SessionConfigSelectOption,
-    SessionConfigSelectOptions, SessionModeState, SessionNotification, SessionUpdate,
+    SessionConfigSelectOptions, SessionMode, SessionModeState, SessionNotification, SessionUpdate,
     SetSessionConfigOptionRequest, SetSessionModeRequest,
 };
 use agent_client_protocol::v1::{ActiveSession, ConnectionTo, SessionMessage};
@@ -33,6 +33,8 @@ struct Request {
     agent_mode: bool,
     refresh: bool,
     desktop_mcp_exe: PathBuf,
+    #[serde(default)]
+    shell_pid: u32,
     approval_file: PathBuf,
     ready_file: PathBuf,
     permission_title: String,
@@ -105,6 +107,22 @@ fn mode_is_plan(id: &str, name: &str) -> bool {
     })
 }
 
+fn safe_default_or_review(modes: &SessionModeState) -> Option<&SessionMode> {
+    modes
+        .available_modes
+        .iter()
+        .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case("default"))
+        .or_else(|| {
+            modes.available_modes.iter().find(|m| {
+                !mode_is_plan(&m.id.0, &m.name)
+                    && [m.id.0.as_ref(), m.name.as_str()].iter().any(|s| {
+                        s.split(|c: char| !c.is_ascii_alphanumeric())
+                            .any(|token| token.eq_ignore_ascii_case("review"))
+                    })
+            })
+        })
+}
+
 fn send_options(
     out: &Out,
     options: &[SessionConfigOption],
@@ -127,6 +145,7 @@ fn mcp_servers(request: &Request) -> Vec<McpServer> {
         return Vec::new();
     }
     let _ = std::fs::remove_file(&request.ready_file);
+    let log_file = request.cwd.join(".agents").join("desktop-mcp.log");
     vec![McpServer::Stdio(
         McpServerStdio::new("wacos_desktop", &request.desktop_mcp_exe).env(vec![
             EnvVariable::new(
@@ -137,6 +156,8 @@ fn mcp_servers(request: &Request) -> Vec<McpServer> {
                 "WACOS_DESKTOP_MCP_READY_FILE",
                 request.ready_file.to_string_lossy(),
             ),
+            EnvVariable::new("WACOS_DESKTOP_MCP_LOG_FILE", log_file.to_string_lossy()),
+            EnvVariable::new("WACOS_DESKTOP_MCP_SHELL_PID", request.shell_pid.to_string()),
         ]),
     )]
 }
@@ -235,61 +256,63 @@ async fn set_options(
         }
     }
     if let Some(modes) = modes {
-        let mode = if request.auto_mode {
+        let auto = if request.auto_mode {
             modes
                 .available_modes
                 .iter()
                 .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case("auto"))
         } else {
-            let wanted = request
-                .mode
-                .as_deref()
-                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
-                .unwrap_or("default");
+            None
+        };
+        let wanted = request
+            .mode
+            .as_deref()
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("auto"))
+            .unwrap_or("default");
+        let mode = if request.auto_mode {
+            auto.or_else(|| safe_default_or_review(modes))
+        } else {
             modes
                 .available_modes
                 .iter()
                 .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case(wanted))
-                .or_else(|| {
-                    modes
-                        .available_modes
-                        .iter()
-                        .find(|m| !mode_is_plan(&m.id.0, &m.name) && m.id.0.eq_ignore_ascii_case("default"))
-                })
-                .or_else(|| {
-                    if wanted.eq_ignore_ascii_case("default") {
-                        modes.available_modes.iter().find(|m| {
-                            !mode_is_plan(&m.id.0, &m.name)
-                                && [m.id.0.as_ref(), m.name.as_str()].iter().any(|s| {
-                                    s.split(|c: char| !c.is_ascii_alphanumeric())
-                                        .any(|token| token.eq_ignore_ascii_case("review"))
-                                })
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| {
-                    modes
-                        .available_modes
-                        .iter()
-                        .find(|m| !mode_is_plan(&m.id.0, &m.name) && !m.id.0.eq_ignore_ascii_case("auto"))
-                })
+                .or_else(|| safe_default_or_review(modes))
         };
         if request.auto_mode && mode.is_none() {
             return Err(agent_client_protocol::Error::internal_error()
                 .data("Antigravity Auto mode is not available for this account or ACP session."));
         }
         if let Some(mode) = mode {
+            let auto_fallback = request.auto_mode && !mode.id.0.eq_ignore_ascii_case("auto");
             if mode.id != modes.current_mode_id {
-                connection
-                    .send_request(SetSessionModeRequest::new(session_id, mode.id.clone()))
+                let result = connection
+                    .send_request(SetSessionModeRequest::new(session_id.clone(), mode.id.clone()))
                     .block_task()
-                    .await?;
+                    .await;
+                if result.is_err() && request.auto_mode && !auto_fallback {
+                    let fallback = safe_default_or_review(modes)
+                        .filter(|fallback| fallback.id != mode.id)
+                        .or_else(|| safe_default_or_review(modes));
+                    let Some(fallback) = fallback else {
+                        return Err(result.unwrap_err());
+                    };
+                    connection
+                        .send_request(SetSessionModeRequest::new(session_id.clone(), fallback.id.clone()))
+                        .block_task()
+                        .await?;
+                    emit(out, json!({"kind":"mode_fallback","requested":"auto","selected":fallback.name,"reason":"Antigravity did not accept Auto for this session; continuing with its safe default/review mode."}));
+                    emit(out, json!({"kind":"selected","key":"mode","value":fallback.id.0,"persist":false}));
+                    return Ok(current_options);
+                } else if let Err(error) = result {
+                    return Err(error);
+                }
+            }
+            if auto_fallback {
+                emit(out, json!({"kind":"mode_fallback","requested":"auto","selected":mode.name,"reason":"Auto is not available for this account or ACP session; continuing with its safe default/review mode."}));
             }
             emit(
                 out,
-                json!({"kind":"selected","key":"mode","value":mode.id.0,"persist":request.agent_mode}),
+                json!({"kind":"selected","key":"mode","value":mode.id.0,"persist":request.agent_mode && !auto_fallback}),
             );
         }
     } else if request.auto_mode {
@@ -529,6 +552,22 @@ mod tests {
         assert!(orchestrator("gemini-pro-orchestrator-neon", "Orchestrator (Neon)"));
         assert!(!orchestrator("gemini-4-neon", "Neon"));
         assert!(!orchestrator("orchestratorish-neon", "Neon"));
+    }
+
+    #[test]
+    fn auto_fallback_uses_only_default_or_review_and_never_plan() {
+        let state = SessionModeState::new("plan", vec![
+            SessionMode::new("plan", "Plan"),
+            SessionMode::new("review", "Review"),
+            SessionMode::new("accept-edits", "Accept edits"),
+        ]);
+        assert_eq!(safe_default_or_review(&state).map(|mode| mode.id.0.as_ref()), Some("review"));
+
+        let state = SessionModeState::new("plan", vec![
+            SessionMode::new("plan", "Plan"),
+            SessionMode::new("accept-edits", "Accept edits"),
+        ]);
+        assert!(safe_default_or_review(&state).is_none());
     }
 
     #[test]
