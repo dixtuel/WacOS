@@ -279,7 +279,20 @@ fn show(kind: i32, t: RECT) {
         let _ = SetWindowPos(st.prev, st.drag, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
-fn place(h: HWND, want: RECT) {
+// Só o pixel que falta no lado da tela, mantendo a emenda entre as janelas.
+fn side_correction(want: RECT, frame: RECT, mon: RECT, work: RECT, win_work: RECT) -> Option<(i32, i32)> {
+    if want.top != work.top || want.bottom != work.bottom || frame.top != want.top || frame.bottom != want.bottom {
+        return None;
+    }
+    if want.left == mon.left && want.left == work.left && want.left == win_work.left && frame.left == want.left + 1 && frame.right == want.right {
+        Some((-1, 1))
+    } else if want.right == mon.right && want.right == work.right && want.right == win_work.right && frame.right == want.right - 1 && frame.left == want.left {
+        Some((0, 1))
+    } else {
+        None
+    }
+}
+fn place(h: HWND, want: RECT, side_drag: bool) {
     unsafe {
         if IsZoomed(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
@@ -287,17 +300,28 @@ fn place(h: HWND, want: RECT) {
         let mut wr = RECT::default();
         let vis = visible(h, &mut wr);
         let r = RECT { left: want.left - (vis.left - wr.left), top: want.top - (vis.top - wr.top), right: want.right + (wr.right - vis.right), bottom: want.bottom + (wr.bottom - vis.bottom) };
-        let _ = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        let placed = SetWindowPos(h, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE).is_ok();
         // tamanho mínimo maior que o quarto: a janela crescia para baixo/direita a partir do canto de cima e, nos cantos
         // de baixo (ou à direita), saía da tela (#205). Encostada na borda de baixo/direita, sobe/vai para a esquerda
         let mut now = RECT::default();
-        let _ = GetWindowRect(h, &mut now);
+        let got_outer = GetWindowRect(h, &mut now).is_ok();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetMonitorInfoW(MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+        let hm = MonitorFromRect(&want, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(hm, &mut mi).as_bool() {
             let dy = if now.bottom > r.bottom && want.bottom >= mi.rcWork.bottom { r.bottom - now.bottom } else { 0 };
             let dx = if now.right > r.right && want.right >= mi.rcWork.right { r.right - now.right } else { 0 };
             if dx != 0 || dy != 0 {
                 let _ = SetWindowPos(h, None, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            } else if side_drag && placed && got_outer && now == r
+                && [w!("MacJanelaLeve"), w!("WacOSZoomWindow")].into_iter().all(|p| GetPropW(h, p).is_invalid())
+            {
+                let mut frame = RECT::default();
+                if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut frame as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_ok() {
+                    let work = crate::principal::work_area_for(hm);
+                    if let Some((x, extra)) = side_correction(want, frame, mi.rcMonitor, work, mi.rcWork) {
+                        let _ = SetWindowPos(h, None, now.left + x, now.top, now.right - now.left + extra, now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                    }
+                }
             }
         }
     }
@@ -306,7 +330,7 @@ fn lohi(lo: i32, hi: i32) -> usize {
     ((hi as u16 as u32) << 16 | lo as u16 as u32) as usize
 }
 /// manda a janela para o alvo (kind 1: retângulo visível t; 2: preencher)
-fn apply(h: HWND, kind: i32, t: RECT, start: RECT) {
+fn apply(h: HWND, kind: i32, t: RECT, start: RECT, drag: bool) {
     let st = s();
     unsafe {
         if !GetPropW(h, w!("MacJanela")).is_invalid() {
@@ -320,7 +344,7 @@ fn apply(h: HWND, kind: i32, t: RECT, start: RECT) {
             return;
         }
         st.before.entry(h.0 as isize).or_insert(start);
-        place(h, t);
+        place(h, t, drag && kind == 1);
         let mut now = RECT::default();
         let _ = GetWindowRect(h, &mut now);
         st.tiled.insert(h.0 as isize, now);
@@ -419,7 +443,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
                 t = mi.rcWork;
             }
             log!("encaixe: {} ({},{} {}x{})", if k == 2 { "preencher" } else { "borda" }, t.left, t.top, t.right - t.left, t.bottom - t.top);
-            apply(d, k, t, st.start);
+            apply(d, k, t, st.start, true);
             return;
         }
         // sem a DLL: arrastou uma janela encaixada por nós para longe da borda: volta ao tamanho de antes, no ponteiro
@@ -498,6 +522,6 @@ pub fn half(h: HWND, right: bool) {
         let _ = GetWindowRect(h, &mut sr);
         let cx = (a.left + a.right) / 2;
         let t = if right { RECT { left: cx, top: a.top, right: a.right, bottom: a.bottom } } else { RECT { left: a.left, top: a.top, right: cx, bottom: a.bottom } };
-        apply(h, 1, t, sr);
+        apply(h, 1, t, sr, false);
     }
 }

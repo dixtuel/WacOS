@@ -1823,6 +1823,10 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
  "wacos-comum",
 ]
 

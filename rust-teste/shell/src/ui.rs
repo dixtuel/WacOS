@@ -505,9 +505,9 @@ pub fn gpu_end_sujo(s: &mut GpuSurface, sujo: Option<RECT>) {
     }
     unsafe {
         let Some(g) = GPU.get().as_ref() else { return };
-        if let Err(e) = g.dc.EndDraw(None, None) {
-            log!("erro: EndDraw {:08X}", e.code().0 as u32);
-        }
+        // a mesma contagem do gpu_end: sem ela, a Ilha (a única que usa este caminho) ficava em erro para sempre
+        // depois de uma queda do dispositivo, sem recriar nem cair no abort
+        let caiu = conta_end_draw(s, g.dc.EndDraw(None, None));
         if let Some(sw) = &s.swap {
             let p = DXGI_PRESENT_PARAMETERS { DirtyRectsCount: 1, pDirtyRects: &mut r, pScrollRect: std::ptr::null_mut(), pScrollOffset: std::ptr::null_mut() };
             if sw.Present1(0, DXGI_PRESENT(0), &p).is_err() {
@@ -517,6 +517,9 @@ pub fn gpu_end_sujo(s: &mut GpuSurface, sujo: Option<RECT>) {
         g.dc.SetTarget(None);
         ULTIMO_DESENHO.store(GetTickCount() | 1, Ordering::Relaxed);
         diag::quadro_termina(s.hwnd);
+        if caiu {
+            abortar_sem_desenho(s);
+        }
     }
 }
 /// EndDraw + Present (sem esperar a tela: o ritmo vem do FrameClock)
@@ -529,6 +532,11 @@ pub fn gpu_end_sujo(s: &mut GpuSurface, sujo: Option<RECT>) {
 static GPU_FALHAS: AtomicU32 = AtomicU32::new(0);
 /// geração do dispositivo: gpu_recria aumenta; as superfícies com geração velha refazem a swap chain
 static GPU_GER: AtomicU32 = AtomicU32::new(0);
+/// a geração do dispositivo da interface: o conteúdo desenhado dentro do vidro (backdrop::content_begin) usa o
+/// dispositivo D2D dela e refaz a superfície quando ela muda
+pub fn gpu_geracao() -> u32 {
+    GPU_GER.load(Ordering::Relaxed)
+}
 /// O dispositivo novo sem passar pelo compartilhado do processo (comum::gpu: quem registrou primeiro ficou com o
 /// morto). Volta false se nem a placa da tela, nem o padrão, nem o WARP criaram: aí o abort continua valendo.
 fn gpu_recria() -> bool {
@@ -568,33 +576,7 @@ pub fn gpu_end(s: &mut GpuSurface) {
             return;
         }
         let Some(g) = GPU.get().as_ref() else { return };
-        let mut caiu = false;
-        if let Err(e) = g.dc.EndDraw(None, None) {
-            let codigo = e.code().0 as u32;
-            let n = GPU_FALHAS.fetch_add(1, Ordering::Relaxed) + 1;
-            if n == 1 {
-                log!("erro: EndDraw {:08X}", codigo);
-            }
-            s.falhas += 1;
-            if n == 3 || n == 10 || s.falhas == 3 || s.falhas == 10 {
-                // o quadro se perde; no próximo, cada superfície refaz a sua swap chain no dispositivo novo
-                if gpu_recria() {
-                    // os bitmaps de ícone (Dock, Alt+Tab, Launchpad, Apps, notificações) eram do dispositivo morto:
-                    // usados no contexto novo, o EndDraw falharia para sempre. Os outros caches presos ao morto fazem
-                    // a superfície continuar em erro e caem no abort dos 30 quadros dela (o vigia reabre o Shell)
-                    // fora deste quadro (reload_icons repinta o Dock, que pode ser esta mesma superfície)
-                    unsafe extern "system" fn icones_de_novo(_: HWND, _: u32, id: usize, _: u32) {
-                        let _ = KillTimer(None, id);
-                        crate::apps::reload_icons();
-                    }
-                    let _ = SetTimer(None, 0, 0, Some(icones_de_novo));
-                }
-            }
-            caiu = n >= 30 || s.falhas >= 30;
-        } else {
-            GPU_FALHAS.store(0, Ordering::Relaxed);
-            s.falhas = 0;
-        }
+        let caiu = conta_end_draw(s, g.dc.EndDraw(None, None));
         if let Some(sw) = &s.swap {
             let hr = sw.Present(0, DXGI_PRESENT(0));
             if hr.is_err() {
@@ -609,12 +591,58 @@ pub fn gpu_end(s: &mut GpuSurface) {
         ULTIMO_DESENHO.store(GetTickCount() | 1, Ordering::Relaxed);
         diag::quadro_termina(s.hwnd);
         if caiu {
-            let n = GPU_FALHAS.load(Ordering::Relaxed).max(s.falhas);
-            log!("erro: {n} quadros seguidos sem desenhar: o dispositivo gráfico caiu; o vigia abre o Shell de novo");
-            crate::shell::log_descarrega();
-            std::process::abort(); // código 3: o vigia da mesa reinicia o Shell sozinho
+            abortar_sem_desenho(s);
         }
     }
+}
+/// apaga a imagem guardada pela janela (apresenta um quadro transparente). Para os painéis que se escondem: ao
+/// reaparecerem, o DWM pode mostrar por um quadro a última imagem apresentada antes de receber a nova
+pub fn gpu_limpa(s: &mut GpuSurface) {
+    if s.swap.is_none() || foto().is_some() {
+        return;
+    }
+    let (w, h) = (s.w, s.h);
+    if gpu_begin(s, w, h, 1.0).is_some() {
+        gpu_end(s);
+    }
+}
+/// O resultado do EndDraw de uma superfície (gpu_end e gpu_end_sujo): um erro isolado só é anotado; no 3º quadro
+/// seguido (e no 10º) o dispositivo é recriado; true = 30 seguidos, o Shell tem de sair (abortar_sem_desenho)
+fn conta_end_draw(s: &mut GpuSurface, res: Result<()>) -> bool {
+    let Err(e) = res else {
+        GPU_FALHAS.store(0, Ordering::Relaxed);
+        s.falhas = 0;
+        return false;
+    };
+    let codigo = e.code().0 as u32;
+    let n = GPU_FALHAS.fetch_add(1, Ordering::Relaxed) + 1;
+    if n == 1 || s.falhas == 0 {
+        log!("erro: EndDraw {:08X}", codigo);
+    }
+    s.falhas += 1;
+    if n == 3 || n == 10 || s.falhas == 3 || s.falhas == 10 {
+        // o quadro se perde; no próximo, cada superfície refaz a sua swap chain no dispositivo novo
+        if gpu_recria() {
+            // os bitmaps de ícone (Dock, Alt+Tab, Launchpad, Apps, notificações) eram do dispositivo morto:
+            // usados no contexto novo, o EndDraw falharia para sempre. Os outros caches presos ao morto fazem
+            // a superfície continuar em erro e caem no abort dos 30 quadros dela (o vigia reabre o Shell)
+            // fora deste quadro (reload_icons repinta o Dock, que pode ser esta mesma superfície)
+            unsafe extern "system" fn icones_de_novo(_: HWND, _: u32, id: usize, _: u32) {
+                let _ = KillTimer(None, id);
+                crate::apps::reload_icons();
+            }
+            unsafe {
+                let _ = SetTimer(None, 0, 0, Some(icones_de_novo));
+            }
+        }
+    }
+    n >= 30 || s.falhas >= 30
+}
+fn abortar_sem_desenho(s: &GpuSurface) -> ! {
+    let n = GPU_FALHAS.load(Ordering::Relaxed).max(s.falhas);
+    log!("erro: {n} quadros seguidos sem desenhar: o dispositivo gráfico caiu; o vigia abre o Shell de novo");
+    crate::shell::log_descarrega();
+    std::process::abort(); // código 3: o vigia da mesa reinicia o Shell sozinho
 }
 pub fn gpu_free(s: &mut GpuSurface) {
     let h = s.hwnd;
@@ -1137,6 +1165,15 @@ pub fn accent() -> Cor {
     let d = shell::setting("destaque", "azul");
     let c = ACCENTS.iter().find(|(n, _)| *n == d).map(|x| x.1).unwrap_or(0x007AFF);
     col(((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0, 1.0)
+}
+/// a cor de destaque escolhida nos Ajustes; com o azul (ou multicor) fica o azul próprio de cada lugar
+pub fn destaque_ou(padrao: Cor) -> Cor {
+    let d = shell::setting("destaque", "azul");
+    if ACCENTS.iter().skip(1).any(|(n, _)| *n == d) {
+        accent()
+    } else {
+        padrao
+    }
 }
 /// icon_style e icon_style_key memorizados por (geração dos ajustes, modo escuro): eram 2 a 4 leituras de ajuste e um
 /// format! por ícone por quadro no Dock, no Launchpad e no Spotlight

@@ -36,6 +36,7 @@ struct LApp {
     name: String,
     /// o que vem depois de shell:AppsFolder\ (AUMID ou caminho)
     parsing: String,
+    icon_exe: String,
     w: u32,
     h: u32,
     px: Vec<u8>,
@@ -373,9 +374,13 @@ pub fn recarregar_extras() {
     rescan();
 }
 /// atalhos que não são apps (desinstaladores, manuais, sites)
-fn skip(n: &str) -> bool {
+fn skip(n: &str, parsing: &str) -> bool {
     let l = n.to_lowercase();
-    ["uninstall", "desinstalar", "remover ", "readme", "leia-me", "read me", "website", "manual", "documentation", "documentação", "help", "ajuda", "release notes", "license", "licença"].iter().any(|w| l.contains(w))
+    if ["remover ", "readme", "leia-me", "read me", "website", "manual", "documentation", "documentação", "help", "ajuda", "release notes", "license", "licença"].iter().any(|w| l.contains(w)) {
+        return true;
+    }
+    // desinstalador se reconhece pelo alvo do atalho: pelo nome, "Revo Uninstaller" (o app) sumia da grade
+    (l.contains("uninstall") || l.contains("desinstalar")) && apps::atalho_desinstalador(parsing)
 }
 /// thread de fundo: lista os apps e já carrega os ícones
 fn loader() {
@@ -391,7 +396,7 @@ fn loader() {
                     let a = LApp { name: from_w(name.as_wide()), parsing: from_w(parse.as_wide()), ..Default::default() };
                     CoTaskMemFree(Some(name.0 as *const _));
                     CoTaskMemFree(Some(parse.0 as *const _));
-                    if !skip(&a.name) {
+                    if !skip(&a.name, &a.parsing) {
                         found.push(a);
                     }
                 }
@@ -474,6 +479,7 @@ fn loader() {
             let by: std::collections::HashMap<&str, &LApp> = old.iter().map(|o| (o.parsing.as_str(), o)).collect();
             for a in found.iter_mut() {
                 if let Some(o) = by.get(a.parsing.as_str()).filter(|o| !o.px.is_empty()) {
+                    a.icon_exe.clone_from(&o.icon_exe);
                     a.w = o.w;
                     a.h = o.h;
                     a.px = o.px.clone();
@@ -488,7 +494,8 @@ fn loader() {
         if !a.px.is_empty() || (foto && escondido(&a.name, &a.parsing)) {
             continue;
         }
-        let png = apps::pack_icon_by_name(&a.name, &exe_de(&a.parsing));
+        a.icon_exe = if a.proprio { exe_de(&a.parsing) } else { apps::apps_folder_icon_exe(&a.parsing) };
+        let png = apps::launcher_icon_path(&a.name, &exe_de(&a.parsing), &a.icon_exe);
         if let Some(mut i) = if png.is_empty() { None } else { ui::load_png(&png) } {
             if apps::is_custom_icon_path(&png) {
                 ui::normalize_mac_icon(&mut i);
@@ -2081,7 +2088,7 @@ fn right_click(h: HWND, l: LPARAM) {
         return;
     }
     let i = st.view[hit as usize];
-    let (name, exe, is_proprio, is_extra) = (st.all[i].name.clone(), exe_de(&st.all[i].parsing), st.all[i].proprio, st.all[i].extra);
+    let (name, exe, is_proprio, is_extra) = (st.all[i].name.clone(), st.all[i].icon_exe.clone(), st.all[i].proprio, st.all[i].extra);
     // ícone próprio (como o Obter Informações do Mac): escolher outro ou voltar ao original
     let mut extra = vec![
         if is_extra { MItem::new(tr("Remover do Launchpad"), 2).icon(0xE77A) } else { MItem::new(tr("Ocultar do Launchpad"), 2).icon(0xED1A) },
@@ -2131,7 +2138,7 @@ fn right_click(h: HWND, l: LPARAM) {
         4 => apps::restore_icon(&name, &exe),
         5 => {
             close();
-            apps::renomear(&name, &exe);
+            apps::renomear(&name, &exe_de(&parsing));
         }
         6 => {
             let ok = if is_proprio && apps::is_program_file(&parsing) {

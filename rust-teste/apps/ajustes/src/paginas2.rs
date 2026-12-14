@@ -848,6 +848,7 @@ pub fn inteligencia() -> Page {
             }
         }
     }
+    rows.push(toggle("Sons da Siri e do Spotlight", is1("siri_sons", "0"), flag_set("siri_sons"), "Toca efeitos sonoros ao abrir ou usar a Siri e o Spotlight (usa sons\\siri\\*.wav se presentes)."));
     p.groups.push(g(rows, "Siri", &nota));
     {
         // issue #38: instruções personalizadas (o que a Siri sabe sobre você e como responder), num .txt editável
@@ -983,6 +984,19 @@ fn show_hide(label: &str, key: &'static str, def: &'static str, icon: u16, color
     r.icon_color = color;
     r
 }
+/// o Foco na barra, como no Mac: sempre, só quando ativo ou nunca
+fn foco_na_barra() -> Row {
+    const V: [&str; 3] = ["1", "ativo", "0"];
+    let mut r = popup(
+        "Foco",
+        &["Mostrar na Barra de Menus", "Mostrar Quando Ativo", "Não Mostrar na Barra de Menus"],
+        || V.iter().position(|v| *v == setting("barra_foco", "1")).unwrap_or(0) as i32,
+        |i| set_setting("barra_foco", V[(i as usize).min(2)]),
+    );
+    r.icon = 0xE708;
+    r.icon_color = C_PURPLE;
+    r
+}
 fn with_icon(mut r: Row, icon: u16, color: u32) -> Row {
     r.icon = icon;
     r.icon_color = color;
@@ -1005,19 +1019,17 @@ pub(crate) fn estilo_bateria() -> Row {
 pub fn central_controle() -> Page {
     let mut p = Page::default();
     // som e Bluetooth: fora da barra por padrão, como no Mac; a Siri no canto da barra
-    p.groups.push(g(
-        vec![
-            show_hide("Wi\u{2011}Fi", "barra_wifi", "1", 0xE701, C_BLUE),
-            show_hide("Bluetooth", "barra_bluetooth", "0", 0xE702, C_BLUE),
-            show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
-            show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
-            show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
-            // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
-            show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
-        ],
-        "Módulos da Central de Controle",
-        "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus.",
-    ));
+    p.groups.push(g(vec![
+        show_hide("Wi\u{2011}Fi", "barra_wifi", "1", 0xE701, C_BLUE),
+        show_hide("Bluetooth", "barra_bluetooth", "0", 0xE702, C_BLUE),
+        show_hide("Som", "barra_som", "0", 0xE767, C_PURPLE),
+        show_hide("Spotlight", "barra_spotlight", "1", 0xE721, C_GRAY),
+        show_hide("Siri", "barra_siri", "1", 0xE720, C_PURPLE),
+        foco_na_barra(),
+        // a sigla do idioma do teclado (TR, EN...) na barra: o Shell já lia barra_teclado, só faltava a opção aqui
+        show_hide("Teclado", "barra_teclado", "1", 0xE765, C_GRAY),
+        show_hide("Teclado de toque do Windows", "barra_teclado_toque", "0", 0xE765, C_GRAY),
+    ], "Módulos da Central de Controle", "Estes módulos ficam na Central de Controle. Você pode escolher quando eles também aparecem na barra de menus."));
     // pedido do Discord (alipp): um controle de brilho para cada tela no detalhe da Tela; desligado por padrão
     p.groups.push(g(
         vec![with_icon(
@@ -1345,22 +1357,8 @@ fn barra_menus() -> Page {
     barra.extend([ocultar, imersivo, tela_cheia, altura, logo, baixo, todos, priv_, priv_wacos]);
     p.groups.push(g(barra, "Barra de Menus", ""));
     p.groups.push(g0(vec![clock, formato, segundos, temp]));
-    p.groups.push(g(
-        vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass],
-        "",
-        "Ícones que os aplicativos põem na área de notificação do Windows.",
-    ));
-    p.groups.push(g(
-        vec![
-            uso("CPU", "barra_cpu", 0xE950),
-            uso("GPU", "barra_gpu", 0xE7F4),
-            uso("Memória", "barra_memoria", 0xE964),
-            uso("Disco", "barra_disco", 0xEDA2),
-            uso("Rede", "barra_rede", 0xE968),
-        ],
-        "Uso do Sistema",
-        "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o espaço ocupado no disco do Windows. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade.",
-    ));
+    p.groups.push(g(vec![tray, tray_style, tray_gray, bar_color, kb_label, bar_glass], "", "Ícones que os aplicativos põem na área de notificação do Windows."));
+    p.groups.push(g(vec![uso("CPU", "barra_cpu", 0xE950), uso("GPU", "barra_gpu", 0xE7F4), uso("Memória", "barra_memoria", 0xE964), uso("Disco", "barra_disco", 0xEDA2), uso("Rede", "barra_rede", 0xE968)], "Uso do Sistema", "Mostra o uso em porcentagem na barra de menus, atualizado a cada segundo. O disco é o tempo em que o disco está ocupado, como no Gerenciador de Tarefas. A rede mostra a velocidade de entrada (↓) e de saída (↑). Clique para abrir o Monitor de Atividade."));
     // o tempo na barra de menus (pedido do Discord; desligado por padrão), com os dados do widget Tempo
     p.groups.push(g(
         vec![
@@ -1411,45 +1409,24 @@ pub fn ilha_dinamica() -> Page {
     let on = setting("ilha", "0") == "1";
     if on {
         // estilo: notch (entalhe grudado no topo), ilha (pílula sempre na barra) ou só quando acontece algo
-        ilha.push(popup(
-            "Estilo",
-            &["Notch", "Ilha", "Só quando houver algo"],
-            || match setting("ilha_estilo", "notch").as_str() {
-                "ilha" => 1,
-                "notificacao" => 2,
-                _ => 0,
-            },
-            |i| {
-                set_setting(
-                    "ilha_estilo",
-                    match i {
-                        1 => "ilha",
-                        2 => "notificacao",
-                        _ => "notch",
-                    },
-                )
-            },
-        ));
-        // o tamanho da ilha aberta (normal, médio com painel compacto, ou grande)
-        ilha.push(popup(
-            "Tamanho ao abrir",
-            &["Normal", "Médio (painel compacto)", "Grande (painel com barra lateral)"],
-            || match setting("ilha_tamanho", "normal").as_str() {
-                "medio" => 1,
-                "grande" => 2,
-                _ => 0,
-            },
-            |i| {
-                set_setting(
-                    "ilha_tamanho",
-                    match i {
-                        1 => "medio",
-                        2 => "grande",
-                        _ => "normal",
-                    },
-                )
-            },
-        ));
+        ilha.push(popup("Estilo", &["Notch", "Ilha", "Só quando houver algo"], || match setting("ilha_estilo", "notch").as_str() {
+            "ilha" => 1,
+            "notificacao" => 2,
+            _ => 0,
+        }, |i| set_setting("ilha_estilo", match i {
+            1 => "ilha",
+            2 => "notificacao",
+            _ => "notch",
+        })));
+        // o tamanho da ilha aberta (normal, compacto com visualizador integrado, médio com painel compacto, ou grande)
+        ilha.push(popup("Tamanho ao abrir", &["Normal", "Compacto (visualizador)", "Médio (painel compacto)", "Grande (painel com barra lateral)"], || match setting("ilha_tamanho", "normal").as_str() {
+            "compacto" => 1,
+            "medio" => 2,
+            "grande" => 3,
+            _ => 0,
+        }, |i| {
+            set_setting("ilha_tamanho", match i { 1 => "compacto", 2 => "medio", 3 => "grande", _ => "normal" })
+        }));
         ilha.push(toggle("Abrir ao passar o ponteiro", is1("ilha_passar", "1"), flag_set_rb("ilha_passar"), ""));
         // Discord (Grizzly, 04/12/2026): a ilha ficava escondida atrás da barra do monitor; desce a ilha (0 = no topo)
         ilha.push(slider(
@@ -1524,6 +1501,10 @@ pub fn ilha_dinamica() -> Page {
         // o Claude Code trabalhando e o uso dele (tokens e custo estimado), lidos só dos arquivos locais do Claude Code
         ilha.push(toggle("Mostrar o Claude na ilha", is1("ilha_claude", "0"), flag_set_rb("ilha_claude"), "Enquanto o Claude Code (no terminal ou no app Claude) trabalha, a ilha mostra a estrela do Claude girando. Aberta, a aba Claude mostra os tokens da sessão, da janela de 5 horas e do dia, com o custo estimado pelo preço da API. Só lê os arquivos do Claude Code neste PC; nada sai daqui."));
         ilha.push(toggle("Mascote na ilha", is1("ilha_mascote", "0"), flag_set_rb("ilha_mascote"), "Um bichinho que mora na ilha: pisca e olha em volta quando ela está parada e, com o assistente de voz, ouve, pensa e fala junto com a resposta."));
+        ilha.push(toggle("Integrar com iSla (Live Activities)", is1("ilha_isla_ponte", "0"), flag_set_rb("ilha_isla_ponte"), "Envia timers, downloads e notificações da ilha para o iSla via IPC local (127.0.0.1:47821, protocolo aberto MIT). Desligado por padrão."));
+        if setting("ilha_isla_ponte", "0") == "1" {
+            ilha.push(toggle("Ceder o topo quando o iSla estiver ativo", is1("ilha_isla_ceder", "0"), flag_set_rb("ilha_isla_ceder"), "Oculta a Ilha Dinâmica do WacOS automaticamente enquanto o iSla estiver respondendo, evitando sobreposição."));
+        }
     }
     // issue #40: com a ilha desligada (ou "Só quando houver algo"), aparece na Estante ao arrastar um arquivo até o topo
     if !on || setting("ilha_estilo", "notch") == "notificacao" {

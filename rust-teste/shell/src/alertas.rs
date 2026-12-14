@@ -511,7 +511,7 @@ unsafe fn paint_golden(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f3
         rects.push((1, rf(G_BM + bw + G_GAP, bottom - G_BTN, w_ - G_BM, bottom)));
     }
     for (i, r) in rects {
-        capsule(dc, br, i, r, G_BTN, col(0.0, 122.0 / 255.0, 1.0, 1.0), col(0.0, 0.40, 0.86, 1.0), text, &tbtn, (0.12, 0.07));
+        capsule(dc, br, i, r, G_BTN, crate::ui::destaque_ou(col(0.0, 122.0 / 255.0, 1.0, 1.0)), crate::ui::destaque_ou(col(0.0, 0.40, 0.86, 1.0)), text, &tbtn, (0.12, 0.07));
     }
 }
 unsafe fn paint_tahoe(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f32) {
@@ -541,7 +541,7 @@ unsafe fn paint_tahoe(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f32
         let r = rf(T_BM, y0 + row * (T_BTN + T_GAP), w_ - T_BM, y0 + row * (T_BTN + T_GAP) + T_BTN);
         row += 1.0;
         // o botão padrão leva a tinta de destaque do macOS 26: Bezel Tint #0086FF (guia, seção 31)
-        capsule(dc, br, i, r, T_BTN, col(0.0, 0.525, 1.0, 1.0), col(0.0, 0.44, 0.86, 1.0), text, &tbtn, (0.13, 0.08));
+        capsule(dc, br, i, r, T_BTN, crate::ui::destaque_ou(col(0.0, 0.525, 1.0, 1.0)), crate::ui::destaque_ou(col(0.0, 0.44, 0.86, 1.0)), text, &tbtn, (0.13, 0.08));
     }
 }
 unsafe fn paint_sequoia(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, h: f32) {

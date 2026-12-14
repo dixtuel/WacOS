@@ -960,6 +960,11 @@ unsafe extern "system" fn on_dialog(_: HWINEVENTHOOK, ev: u32, hwnd: HWND, obj: 
         if shift() {
             return;
         }
+        // janela de arquivos sempre tem barra de título. #32770 sem ela é aviso desenhado pelo próprio programa (Fn+Q e
+        // FnLock da Lenovo, com UpdateLayeredWindow): o véu tirava o WS_EX_LAYERED e o aviso virava um quadrado branco
+        if GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 {
+            return;
+        }
         veil(hwnd);
         if u.veil_timer == 0 {
             u.veil_timer = SetTimer(None, 0, 120, Some(veil_timer));

@@ -2,7 +2,8 @@
 // Troca a coluna de ícones do site pela barra lateral do Maps do macOS (vidro, busca, Lugares, Recentes, Termos), põe o
 // cartão do site flutuando ao lado dela, junta os botões do mapa numa coluna no alto à direita e mostra o tempo do
 // centro do mapa no canto. window.__wacos (posto pelo app antes deste arquivo): modo 'tahoe' | 'golden' | 'plano',
-// luzes (semáforos da DLL por cima, nos primeiros 84 x 52 pt) e os textos traduzidos.
+// luzes (semáforos da DLL por cima) e dir (os semáforos no canto direito: 84 x 52 pt em vez dos primeiros 84 x 52 da
+// esquerda) e os textos traduzidos.
 (() => {
   if (window.top !== window || window.__wacosPronto) return;
   window.__wacosPronto = true;
@@ -123,7 +124,7 @@
   .w-rodape { flex: none; padding: 10px 18px 14px; font-size: 11px; color: var(--w-fg2); cursor: default; }
   .w-rodape:hover { color: var(--w-fg); }
 
-  #wacos-mini { position: fixed; z-index: 30; top: 8px; left: ${C.luzes ? 84 : 10}px; display: none; -webkit-app-region: no-drag; }
+  #wacos-mini { position: fixed; z-index: 30; top: 8px; left: ${C.luzes && !C.dir ? 84 : 10}px; display: none; -webkit-app-region: no-drag; }
   html.wacos-sem-lateral #wacos-mini { display: block; }
   #wacos-mini .w-botao { width: 36px; height: 36px; border-radius: 18px; color: var(--w-fg); }
   #wacos-arrasto { position: fixed; z-index: 29; top: 0; left: 0; right: 60px; height: 44px; display: none; -webkit-app-region: drag; app-region: drag; }
@@ -168,13 +169,13 @@
   .w-lugar .w-bola img { width: 28px; height: 28px; border-radius: 14px; display: block; }
 
   /* a conta, no alto da coluna de botões (macOS 26/27) */
-  #wacos-conta { position: fixed; z-index: 20; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 18px; border: 0; padding: 0;
+  #wacos-conta { position: fixed; z-index: 20; top: 10px; right: ${C.luzes && C.dir ? 94 : 10}px; width: 36px; height: 36px; border-radius: 18px; border: 0; padding: 0;
     display: grid; place-items: center; color: var(--w-fg2); cursor: default; overflow: hidden; }
   #wacos-conta .wacos-sym { width: 17px; height: 17px; }
   #wacos-conta img { width: 30px; height: 30px; border-radius: 15px; object-fit: cover; display: block; }
   #wacos-conta:hover { color: var(--w-fg); }
 
-  #wacos-perfil { position: fixed; z-index: 1002; top: 10px; right: 54px; width: 256px; border-radius: 26px; padding: 22px 14px 14px;
+  #wacos-perfil { position: fixed; z-index: 1002; top: 10px; right: ${C.luzes && C.dir ? 138 : 54}px; width: 256px; border-radius: 26px; padding: 22px 14px 14px;
     display: none; flex-direction: column; align-items: center; transform-origin: top right; }
   #wacos-perfil.w-aberto { display: flex; animation: w-abre .18s cubic-bezier(.3,.7,.2,1); }
   @keyframes w-abre { from { opacity: 0; transform: scale(.92); } to { opacity: 1; transform: none; } }

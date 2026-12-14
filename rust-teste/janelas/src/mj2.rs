@@ -465,12 +465,17 @@ pub fn levar_menu_da_seta(i: &mut Info) -> bool {
         achou: HWND,
         faixa: RECT,
         sc: f32,
+        nativo: bool,
     }
     unsafe extern "system" fn cb(w_: HWND, l: LPARAM) -> BOOL {
         // pânico aqui não pode derrubar o programa onde a DLL está (vira o valor neutro)
         crate::guarda(FALSE, || {
             let f = &mut *(l.0 as *mut F);
             if w_ == f.owner || w_ == f.ov || !IsWindowVisible(w_).as_bool() {
+                return TRUE;
+            }
+            // o ˅ do próprio app (Brave): cada menu é ajustado uma vez só
+            if f.nativo && !GetPropW(w_, w!("MacMenuAjustado")).is_invalid() {
                 return TRUE;
             }
             let mut p = 0u32;
@@ -493,13 +498,22 @@ pub fn levar_menu_da_seta(i: &mut Info) -> bool {
             FALSE
         })
     }
-    let mut f = F { owner: i.owner, ov: i.overlay, achou: HWND::default(), faixa: r, sc };
+    let nativo = i.seta_w == 0;
+    let mut f = F { owner: i.owner, ov: i.overlay, achou: HWND::default(), faixa: r, sc, nativo };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut f as *mut _ as isize));
         if f.achou.0.is_null() {
             return false;
         }
         let q = win_rect(f.achou);
+        if nativo {
+            // o ˅ ficou onde o app o põe (Brave): o menu nasce colado nele e ~3 px para a direita da borda do botão.
+            // Desce 6 pt (um respiro embaixo do botão) e alinha a borda direita
+            let _ = SetPropW(f.achou, w!("MacMenuAjustado"), HANDLE(1 as *mut _));
+            let (dx, dy) = ((3.0 * sc).round() as i32, (6.0 * sc).round() as i32);
+            let _ = SetWindowPos(f.achou, None, q.left - dx, q.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            return true;
+        }
         let x = r.right - (8.0 * sc).round() as i32 - (q.right - q.left);
         if (q.left - x).abs() > 2 {
             let _ = SetWindowPos(f.achou, None, x, q.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);

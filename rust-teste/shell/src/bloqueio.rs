@@ -291,7 +291,7 @@ fn tahoe_lock() -> bool {
 }
 fn date_text() -> String {
     let st = unsafe { GetLocalTime() };
-    if tahoe_lock() {
+    if tahoe_lock() || serif_style() {
         // macOS 26: data abreviada ("Thu Jun 19" / "qua. 11 de nov.")
         return comum::idioma::cap(&comum::idioma::date(&st, comum::idioma::D_WEEKDAY_SHORT));
     }
@@ -484,9 +484,75 @@ unsafe fn glass_text(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, ba
     }
     dc.SetTransform(&tr_);
 }
+/// estilo "serifa" (padrão): o do macOS 26 com o relógio em serifa (New York; sem ela, Georgia), data em serifa, a
+/// foto pequena sem o nome, o campo mais largo com o "?" ao lado e a dica embaixo. bloqueio_estilo=classico volta ao
+/// desenho anterior
+fn serif_style() -> bool {
+    shell::setting("bloqueio_estilo", "serifa") != "classico"
+}
+fn serif_family() -> String {
+    // bloqueio_fonte (Ajustes > Tela Bloqueada): uma família escolhida; vazia/ausente = New York, senão Georgia
+    let own = shell::setting("bloqueio_fonte", "");
+    if !own.is_empty() && comum::app2d::has_font(&own) {
+        return own;
+    }
+    if comum::app2d::has_font("New York") {
+        "New York".into()
+    } else {
+        "Georgia".into()
+    }
+}
+fn field_w() -> f32 {
+    if serif_style() {
+        150.0
+    } else {
+        FIELD_W
+    }
+}
+fn field_h() -> f32 {
+    if serif_style() {
+        22.0
+    } else {
+        FIELD_H
+    }
+}
+fn avatar_d() -> f32 {
+    if serif_style() {
+        46.0
+    } else {
+        AVATAR
+    }
+}
 /// geometria do bloco de baixo (DIPs): (cx, centro da foto, linha de base do nome, topo do campo)
 fn geo(w_: f32, h: f32) -> (f32, f32, f32, f32) {
+    if serif_style() {
+        return (w_ / 2.0, h - 139.0, h - 139.0, h - 99.0);
+    }
     (w_ / 2.0, h - 164.0, h - 115.0, h - 100.5)
+}
+/// a linha da bateria embaixo do relógio ("⚡ 1h 2m" carregando, "1h 2m" na bateria); vazia sem bateria
+fn battery_line() -> String {
+    let mut ps = SYSTEM_POWER_STATUS::default();
+    if unsafe { GetSystemPowerStatus(&mut ps) }.is_err() || ps.BatteryFlag == 128 || ps.BatteryFlag == 255 || ps.BatteryLifePercent > 100 {
+        return String::new();
+    }
+    let charging = ps.ACLineStatus == 1;
+    let secs = if charging { u32::MAX } else { ps.BatteryLifeTime };
+    let txt = if secs != u32::MAX {
+        let m = secs / 60;
+        if m >= 60 {
+            format!("{}h {}m", m / 60, m % 60)
+        } else {
+            format!("{m}m")
+        }
+    } else {
+        format!("{}%", ps.BatteryLifePercent)
+    };
+    if charging {
+        format!("\u{26A1}\u{FE0E} {txt}")
+    } else {
+        txt
+    }
 }
 unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     let st = s();
@@ -540,7 +606,38 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         }
         None => br.cast().unwrap(),
     };
-    if tahoe_lock() {
+    if serif_style() {
+        // macOS 26 com o relógio em serifa: cadeado no alto, data e hora em serifa negrito com a tinta do papel de
+        // parede (azul clarinho translúcido), e a bateria embaixo do relógio
+        let fam = serif_family();
+        br.SetColor(&col(1.0, 1.0, 1.0, 0.85 * top_a));
+        dc.SetTransform(&base);
+        glyph(dc, &br, 0xE72E, 12.0, pt(ww / 2.0, 14.0));
+        dc.SetTransform(&mat::mul(&mm, &base));
+        let paint = |l: &IDWriteTextLayout, base_y: f32, body: f32, veil: f32| {
+            if vib.is_some() {
+                ink.SetOpacity(body * top_a);
+                draw_at(dc, l, ww / 2.0, base_y, &ink);
+                br.SetColor(&col(1.0, 1.0, 1.0, veil * top_a));
+            } else {
+                br.SetColor(&col(0.86, 0.91, 1.0, 0.82 * top_a));
+            }
+            draw_at(dc, l, ww / 2.0, base_y, &br.cast().unwrap());
+        };
+        if let Some(l) = lay(&date_text(), &fam, 30.0, DWRITE_FONT_WEIGHT_BOLD, ww, false) {
+            paint(&l, 114.0, 0.95, 0.16);
+        }
+        if let Some(l) = lay(&time_text(), &fam, 150.0, DWRITE_FONT_WEIGHT_BOLD, ww, false) {
+            paint(&l, 244.0, 0.95, 0.14);
+        }
+        let bat = if shell::setting("bloqueio_bateria", "1") == "1" { battery_line() } else { String::new() };
+        if !bat.is_empty() {
+            if let Some(l) = lay(&bat, "SF Pro Text", 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, ww, false) {
+                br.SetColor(&col(1.0, 1.0, 1.0, 0.88 * top_a));
+                draw_at(dc, &l, ww / 2.0, 278.0, &br.cast().unwrap());
+            }
+        }
+    } else if tahoe_lock() {
         // macOS 26: data menor e branca; relógio fino de vidro (medidas do vídeo, 1080p)
         br.SetColor(&col(1.0, 1.0, 1.0, 0.92 * top_a));
         if let Some(l) = lay(&date_text(), "SF Pro Display", 25.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, ww, false) {
@@ -594,7 +691,8 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     // bloco de baixo: foto, nome, campo, dica
     let (cx, avatar_cy, name_base, field_top) = geo(ww, hh);
     dc.SetTransform(&mat::mul(&mat::trans(0.0, bot_dy), &base));
-    let av = ell(pt(cx, avatar_cy), AVATAR / 2.0, AVATAR / 2.0);
+    let (serif, avd, fw, fh) = (serif_style(), avatar_d(), field_w(), field_h());
+    let av = ell(pt(cx, avatar_cy), avd / 2.0, avd / 2.0);
     if st.avatar.is_none() {
         if let Some(i) = &st.avatar_img {
             st.avatar = ui::bitmap(&dc.cast().unwrap(), i.w, i.h, &i.px);
@@ -603,7 +701,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     if let (Some(a), Some(i)) = (&st.avatar, &st.avatar_img) {
         let props = D2D1_BITMAP_BRUSH_PROPERTIES1 { extendModeX: D2D1_EXTEND_MODE_CLAMP, extendModeY: D2D1_EXTEND_MODE_CLAMP, interpolationMode: D2D1_INTERPOLATION_MODE_LINEAR };
         if let Ok(ab) = dc.CreateBitmapBrush(a, Some(&props), None) {
-            let sc_ = AVATAR / i.w.min(i.h) as f32;
+            let sc_ = avd / i.w.min(i.h) as f32;
             ab.SetTransform(&mat::mul(&mat::scale(sc_, sc_, 0.0, 0.0), &mat::trans(cx - i.w as f32 * sc_ / 2.0, avatar_cy - i.h as f32 * sc_ / 2.0)));
             ab.SetOpacity(bot_a);
             dc.FillEllipse(&av, &ab);
@@ -619,21 +717,33 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
                 ini.extend(c.to_uppercase());
             }
         }
-        if let Some(l) = lay(&ini, "SF Pro Rounded", 22.0, DWRITE_FONT_WEIGHT_MEDIUM, 100.0, false) {
-            draw_at(dc, &l, cx, avatar_cy + 8.0, &br.cast().unwrap());
+        if let Some(l) = lay(&ini, "SF Pro Rounded", 22.0 * avd / AVATAR, DWRITE_FONT_WEIGHT_MEDIUM, 100.0, false) {
+            draw_at(dc, &l, cx, avatar_cy + 8.0 * avd / AVATAR, &br.cast().unwrap());
         }
     }
     br.SetColor(&col(1.0, 1.0, 1.0, bot_a));
-    if let Some(l) = lay(&st.display, "SF Pro Text", 13.0, DWRITE_FONT_WEIGHT_BOLD, 400.0, false) {
-        draw_at(dc, &l, cx, name_base, &br.cast().unwrap());
+    if !serif {
+        if let Some(l) = lay(&st.display, "SF Pro Text", 13.0, DWRITE_FONT_WEIGHT_BOLD, 400.0, false) {
+            draw_at(dc, &l, cx, name_base, &br.cast().unwrap());
+        }
     }
     // campo da senha (chacoalha quando erra)
     let stt = ((now - st.shake_at) / SHAKE_MS) as f32;
     let sx = if (0.0..1.0).contains(&stt) { 15.0 * (stt * 2.0 * std::f32::consts::PI * 3.5).sin() * (1.0 - stt).powf(1.6) } else { 0.0 };
-    let f = rf(cx - FIELD_W / 2.0 + sx, field_top, cx + FIELD_W / 2.0 + sx, field_top + FIELD_H);
+    let f = rf(cx - fw / 2.0 + sx, field_top, cx + fw / 2.0 + sx, field_top + fh);
     let waiting = GetTickCount64() < st.wait_until;
     br.SetColor(&col(1.0, 1.0, 1.0, if waiting { 0.22 } else { 0.36 } * bot_a));
-    dc.FillRoundedRectangle(&rr(f, FIELD_H / 2.0, FIELD_H / 2.0), &br);
+    dc.FillRoundedRectangle(&rr(f, fh / 2.0, fh / 2.0), &br);
+    if serif {
+        // o "?" num círculo ao lado do campo (dica da senha)
+        let q = pt(f.right + 18.0, (f.top + f.bottom) / 2.0);
+        br.SetColor(&col(1.0, 1.0, 1.0, 0.30 * bot_a));
+        dc.FillEllipse(&ell(q, fh / 2.0, fh / 2.0), &br);
+        br.SetColor(&col(1.0, 1.0, 1.0, 0.92 * bot_a));
+        if let Some(l) = lay("?", "SF Pro Text", 13.0, DWRITE_FONT_WEIGHT_BOLD, 30.0, false) {
+            draw_at(dc, &l, q.x, q.y + 4.6, &br.cast().unwrap());
+        }
+    }
     let cy = (f.top + f.bottom) / 2.0;
     let caret_on = ((now - st.caret_at) % 1060.0) < 530.0;
     if !st.pw.is_empty() {
@@ -682,13 +792,22 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         draw_strokes(dc, &br, &[(pt(c.x - 3.5, c.y), pt(c.x + 3.5, c.y)), (pt(c.x + 0.5, c.y - 3.0), pt(c.x + 3.6, c.y)), (pt(c.x + 0.5, c.y + 3.0), pt(c.x + 3.6, c.y))], 1.4, None);
     }
     let mut hint = st.msg.clone();
-    if hint.is_empty() && HELLO_OK.load(Ordering::SeqCst) && st.pw.is_empty() {
+    if hint.is_empty() && serif {
+        // como o Mac ("Touch ID or Enter Password"), sempre embaixo do campo
+        hint = if HELLO_OK.load(Ordering::SeqCst) { tr_pick("Windows Hello ou Digite a Senha", "Windows Hello or Enter Password") } else { tr_pick("Digite a Senha", "Enter Password") };
+    } else if hint.is_empty() && HELLO_OK.load(Ordering::SeqCst) && st.pw.is_empty() {
         hint = tr("Pressione Enter para usar o Windows Hello");
     }
     if !hint.is_empty() {
-        if let Some(l) = lay(&hint, "SF Pro Text", 10.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 190.0, true) {
+        if let Some(l) = lay(&hint, "SF Pro Text", if serif { 11.0 } else { 10.0 }, DWRITE_FONT_WEIGHT_SEMI_BOLD, if serif { 260.0 } else { 190.0 }, true) {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.80 * bot_a));
-            draw_at(dc, &l, cx, f.bottom + 15.0, &br.cast().unwrap());
+            draw_at(dc, &l, cx, f.bottom + if serif { 22.0 } else { 15.0 }, &br.cast().unwrap());
+        }
+    }
+    if st.preview {
+        if let Some(l) = lay(&tr_pick("Prévia da tela de bloqueio · Esc para sair", "Lock screen preview · press Esc to exit"), "SF Pro Text", 11.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, 400.0, false) {
+            br.SetColor(&col(1.0, 1.0, 1.0, 0.55 * bot_a));
+            draw_at(dc, &l, cx, hh - bot_dy - 16.0, &br.cast().unwrap());
         }
     }
     dc.SetTransform(&base);
@@ -705,7 +824,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         for (i, it) in items.iter().enumerate() {
             let r = rf(mx + 5.0, my + 5.0 + i as f32 * ih, mx + mw - 5.0, my + 5.0 + (i + 1) as f32 * ih);
             if i as i32 == st.menu_hover {
-                br.SetColor(&col(0.04, 0.47, 1.0, 1.0));
+                br.SetColor(&crate::ui::destaque_ou(col(0.04, 0.47, 1.0, 1.0)));
                 dc.FillRoundedRectangle(&rr(r, 4.0, 4.0), &br);
             }
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
@@ -771,6 +890,9 @@ fn finish() {
         }
     }
     log!("bloqueio: tela liberada");
+    if st.preview && !ui::em_foto() {
+        unsafe { PostQuitMessage(0) }; // a prévia (--previa-bloqueio) termina aqui
+    }
 }
 fn unlock(why: &str) {
     let st = s();
@@ -929,6 +1051,9 @@ pub fn repousar() {
 }
 fn power(i: i32) {
     s().menu_open = false;
+    if s().preview {
+        return; // prévia: o menu abre, mas não suspende nem desliga nada
+    }
     unsafe {
         if i == 0 {
             log!("bloqueio: suspender");
@@ -1088,7 +1213,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let mut rc = RECT::default();
             let _ = GetClientRect(h, &mut rc);
             let (cx, _, _, field_top) = geo(rc.right as f32 / k, rc.bottom as f32 / k);
-            if !st.pw.is_empty() && (x - (cx + FIELD_W / 2.0 - 11.0)).abs() < 10.0 && (y - (field_top + FIELD_H / 2.0)).abs() < 10.0 {
+            if !st.pw.is_empty() && (x - (cx + field_w() / 2.0 - 11.0)).abs() < 10.0 && (y - (field_top + field_h() / 2.0)).abs() < 10.0 {
                 submit(h);
             }
             LRESULT(0)
@@ -1101,6 +1226,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if st.menu_open && vk == VK_ESCAPE {
                 st.menu_open = false;
                 paint_all();
+                return LRESULT(0);
+            }
+            if vk == VK_ESCAPE && st.preview {
+                unlock("prévia");
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE {
@@ -1219,9 +1348,12 @@ pub fn create(hi: HINSTANCE) {
             return;
         }
         apps::ours().push(st.ctl);
-        let _ = ChangeWindowMessageFilterEx(st.ctl, RegisterWindowMessageW(w!("ShellBloquearTela")), MSGFLT_ALLOW, None);
-        let _ = WTSRegisterSessionNotification(st.ctl, NOTIFY_FOR_THIS_SESSION);
-        let _ = RegisterPowerSettingNotification(HANDLE(st.ctl.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        if !st.preview {
+            // a prévia não ouve o Win+L, a sessão nem a tela apagando
+            let _ = ChangeWindowMessageFilterEx(st.ctl, RegisterWindowMessageW(w!("ShellBloquearTela")), MSGFLT_ALLOW, None);
+            let _ = WTSRegisterSessionNotification(st.ctl, NOTIFY_FOR_THIS_SESSION);
+            let _ = RegisterPowerSettingNotification(HANDLE(st.ctl.0), &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
     }
     std::thread::spawn(|| {
         // Windows Hello disponível? (PIN, rosto ou digital configurados)
@@ -1258,7 +1390,10 @@ unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, _: LPARAM) 
 /// Windows
 pub fn lock() {
     let st = s();
-    if st.hi.is_invalid() || !enabled() {
+    if st.preview && st.hi.is_invalid() {
+        return;
+    }
+    if st.hi.is_invalid() || (!enabled() && !st.preview) {
         lock_windows();
         return;
     }
@@ -1279,6 +1414,10 @@ pub fn lock() {
         let _ = EnumDisplayMonitors(None, None, Some(mon_cb), LPARAM(0));
     }
     let Some(dc) = ui::gpu() else {
+        if st.preview {
+            log!("bloqueio: prévia sem GPU");
+            return;
+        }
         lock_windows();
         return;
     };
@@ -1301,7 +1440,9 @@ pub fn lock() {
             free_mon(m);
         }
         st.mons.clear();
-        lock_windows();
+        if !st.preview {
+            lock_windows();
+        }
         return;
     }
     PHASE.store(LOCKING, Ordering::SeqCst);
@@ -1397,6 +1538,32 @@ pub fn set_password_cli(arg: &str) -> i32 {
     } else {
         1
     }
+}
+/// --previa-bloqueio: a tela de bloqueio de verdade, ao vivo, sem bloquear nem sair da sessão. Não confere senha, não
+/// mexe no Win+L, no Dock nem na barra, e o menu de energia não faz nada; Esc fecha (e fecha sozinha em 5 minutos)
+pub fn previa(hi: HINSTANCE) -> i32 {
+    let st = s();
+    st.preview = true;
+    create(hi);
+    lock();
+    if !active() {
+        log!("bloqueio: a prévia não abriu");
+        return 1;
+    }
+    unsafe {
+        let t = SetTimer(None, 0, 5 * 60 * 1000, None);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            if msg.hwnd.0.is_null() && msg.message == WM_TIMER && msg.wParam.0 == t {
+                unlock("prévia: 5 minutos");
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        let _ = KillTimer(None, t);
+    }
+    0
 }
 /// modo foto: a tela de bloqueio no monitor principal (`modo`: "" vazio, "senha" com 8 bolinhas, "erro" chacoalhando)
 pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {

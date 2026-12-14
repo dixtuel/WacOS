@@ -1132,6 +1132,16 @@ fn paint_lateral(h: f32) {
     hit(K::Conta, "", r);
 }
 
+/// semaforos_direita=1: os três botões da janela ficam no canto direito da barra unificada (a WacOSWindow.dll os
+/// desenha a 26, 49 e 72 pt da borda). O que a barra tem encostado à direita recua esta faixa, como a da esquerda.
+fn recuo_dir() -> f32 {
+    if semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 /// a barra unificada do macOS 27 (Golden Gate): voltar e a busca
 fn paint_barra_golden(sz: (f32, f32)) {
     let c = cores();
@@ -1147,7 +1157,8 @@ fn paint_barra_golden(sz: (f32, f32)) {
         bar_button(b);
         hit(K::Voltar, "", b);
     }
-    let f = rf(sz.0 - 8.0 - 200.0, 8.0, sz.0 - 8.0, 44.0);
+    let rd = recuo_dir();
+    let f = rf(sz.0 - 8.0 - 200.0 - rd, 8.0, sz.0 - 8.0 - rd, 44.0);
     glass_field(f, d);
     icon_search(pt(f.left + 18.0, 26.0), c.cinza, 0.85);
     let s = a().busca.clone();
@@ -1493,8 +1504,9 @@ fn tela_de(s: &str) -> Option<Tela> {
     if low.starts_with("ms-windows-store:") {
         // ms-windows-store://pdp/?productid=9NKSQGP7F2NH  |  ...://search/?query=x  |  ...://downloadsandupdates
         let q = |k: &str| -> Option<String> {
-            let i = low.find(&format!("{k}="))?;
-            let v = &s[i + k.len() + 1..];
+            // a posição vem do texto original: o to_lowercase muda o tamanho em bytes de letras como "İ"
+            let i = s.find(&format!("{k}=")).or_else(|| s.to_ascii_lowercase().find(&format!("{k}=")))?;
+            let v = s.get(i + k.len() + 1..)?;
             let f = v.find('&').unwrap_or(v.len());
             Some(v[..f].replace("%20", " ").replace('+', " "))
         };

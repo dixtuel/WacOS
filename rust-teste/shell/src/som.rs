@@ -557,12 +557,21 @@ pub(crate) struct Pal {
     circle: Cor,
     circle_glyph: Cor,
 }
+/// a tinta dos painéis da barra de menus no Sequoia (Wi-Fi, Som, Central de Controle, Tempo e IA): a mesma dos menus
+/// dos apps e de contexto (comum::ctxmenu), para todos saírem com o mesmo cinza
+pub(crate) fn tinta_sequoia(escuro: bool) -> Cor {
+    if escuro {
+        col(0.17, 0.17, 0.18, 0.80)
+    } else {
+        col(0.965, 0.965, 0.965, 0.80)
+    }
+}
 pub(crate) fn colors() -> Pal {
     if ui::dark() {
-        return Pal { tint: col(0.13, 0.13, 0.14, 0.62), text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.48), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10), track: col(1.0, 1.0, 1.0, 0.18), circle: col(1.0, 1.0, 1.0, 0.16), circle_glyph: col(1.0, 1.0, 1.0, 0.88) };
+        return Pal { tint: if liquid::on() { col(0.13, 0.13, 0.14, 0.62) } else { tinta_sequoia(true) }, text: col(1.0, 1.0, 1.0, 0.92), text2: col(1.0, 1.0, 1.0, 0.48), sep: col(1.0, 1.0, 1.0, 0.12), hover: col(1.0, 1.0, 1.0, 0.10), track: col(1.0, 1.0, 1.0, 0.18), circle: col(1.0, 1.0, 1.0, 0.16), circle_glyph: col(1.0, 1.0, 1.0, 0.88) };
     }
     Pal {
-        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) },
+        tint: if liquid::on() { col(1.0, 1.0, 1.0, 0.62) } else { tinta_sequoia(false) },
         text: col(0.0, 0.0, 0.0, 0.86),
         text2: col(0.0, 0.0, 0.0, 0.45),
         sep: col(0.0, 0.0, 0.0, 0.10),
@@ -826,9 +835,10 @@ fn paint_menu() {
     }
     let k = sc_menu();
     let (wpx, hpx) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
-    // aparece de uma vez, como os menus da bateria, da rede e a Central de Controle: a mola de crescer (96% -> passa de
-    // 100% -> volta) parecia o menu fechando e abrindo de novo
-    let mo = anim::Panel { fade: 1.0, scale: 1.0, done: true };
+    // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
+    // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
+    // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
+    let mo = anim::panel_in(anim::now() - st.open_at);
     let Some(dc) = ui::gpu_begin(&mut st.m.s, wpx, hpx, k) else { return };
     unsafe { paint_menu_on(&dc, mo.fade) };
     ui::gpu_end(&mut st.m.s);
@@ -1357,6 +1367,9 @@ unsafe extern "system" fn hud_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             // brilho mudado pelas teclas (brilho.rs, pela thread do WMI). Com a Ilha ligada e mostrando volume/brilho
             // (ilha_volume), o brilho vai para ela, como o volume: nunca os dois avisos ao mesmo tempo
             let pct = (w_.0 as i32).clamp(0, 100);
+            // issue #90: o aviso de brilho do Windows aparecia junto com o nosso; é o mesmo do volume, escondido pelo
+            // mesmo caminho. Se a Ilha mostrar o brilho, a chamada dela é a segunda e não faz nada (RODANDO)
+            esconde_osd_windows();
             if ilha::on() && shell::setting("ilha_volume", "1") != "0" {
                 ilha::brilho(pct);
                 return LRESULT(0);

@@ -220,4 +220,24 @@ impl TextField {
             }
         }
     }
+    /// duplo clique: seleciona a palavra sob o ponteiro
+    pub fn select_word(&mut self, dw: &IDWriteFactory, tf: &IDWriteTextFormat, p: crate::Ponto) {
+        self.click(dw, tf, p, false);
+        let t = &self.text;
+        let n = t.len();
+        let c = self.caret as usize;
+        let at = |k: usize| k < n && is_word(t[k]);
+        if at(c) || (c > 0 && at(c - 1)) {
+            let mut s = c;
+            while s > 0 && is_word(t[s - 1]) {
+                s -= 1;
+            }
+            let mut e = c;
+            while e < n && is_word(t[e]) {
+                e += 1;
+            }
+            self.anchor = s as i32;
+            self.caret = e as i32;
+        }
+    }
 }

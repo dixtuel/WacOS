@@ -409,9 +409,9 @@ impl Estado {
         }
         r.sessoes.sort_by(|a, b| b.ultimo.cmp(&a.ultimo));
         if tem_claude && !self.claude.is_empty() {
-            let mut p = provedor("Claude Code", &self.claude, agora, off);
-            p.bloco = bloco_atual(&self.claude, agora);
-            r.claude = Some(p);
+            // sem o bloco de 5 horas: só os registros deste PC entram na conta (a mesma conta usada em outro lugar
+            // não aparece), então o "termina em" saía errado. Ficam 5 min, 30 min e hoje, que são deste PC mesmo
+            r.claude = Some(provedor("Claude Code", &self.claude, agora, off));
         }
         if tem_codex && (!self.codex.is_empty() || !self.rl.is_empty()) {
             let mut p = provedor("Codex", &self.codex, agora, off);

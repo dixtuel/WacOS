@@ -6,7 +6,7 @@
 use comum::ctxmenu::Item;
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
-use comum::windows::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
+use comum::windows::Win32::UI::Input::KeyboardAndMouse::{IsWindowEnabled, SetCapture};
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use comum::windows::Win32::System::Threading::*;
@@ -394,6 +394,16 @@ pub fn picker_accept(clicked: i32) {
     }
     finish(&out);
 }
+/// duplo clique no campo de nome do Salvar: seleciona a palavra (não fecha o diálogo)
+pub fn picker_name_dblclick(p: Ponto) -> bool {
+    if !s().pick.on || s().pick.mode != 1 || !s().pick_name_focus || !inr(&name_rect(), p) {
+        return false;
+    }
+    let tf = s().f.search.clone();
+    s().pick_name.select_word(app2d::dw(), &tf, p);
+    crate::invalidate();
+    true
+}
 pub fn picker_click(p: Ponto) -> bool {
     if !s().pick.on {
         return false;
@@ -417,6 +427,7 @@ pub fn picker_click(p: Ponto) -> bool {
         crate::set_timer(crate::T_CARET, 530);
         let tf = s().f.search.clone();
         s().pick_name.click(app2d::dw(), &tf, p, false);
+        unsafe { SetCapture(s().hwnd) }; // arrastar para selecionar texto no nome
         crate::invalidate();
     } else if !s().pick.types.is_empty() && s().pick.mode != 2 && inr(&type_rect(), p) {
         let items: Vec<Item> = s().pick.types.iter().enumerate().map(|(i, (a, b))| Item::new(format!("{a}  ({b})"), i as i32 + 1).checked(i as i32 == s().pick.type_)).collect();

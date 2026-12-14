@@ -564,7 +564,9 @@ fn paint_golden() {
     let sep = if d { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.10) };
     clear(if d { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) });
     {
-        let (x, cy) = (88.0, 16.0);
+        // o ícone e o título começam depois da faixa dos três botões (79 pt) e dos 9 de margem; com
+        // semaforos_direita=1 os botões estão à direita e o espaço à esquerda deixa de existir
+        let (x, cy) = (semaforo::faixa_esq() + 9.0, 16.0);
         let ic = rf(x, cy - 8.0, x + 12.0, cy + 8.0);
         fill(ic, if d { rgb(230, 230, 230, 1.0) } else { rgb(250, 250, 250, 1.0) }, 1.5);
         stroke_rect(ic, if d { rgb(255, 255, 255, 0.4) } else { rgb(0, 0, 0, 0.35) }, 1.5, 0.75);

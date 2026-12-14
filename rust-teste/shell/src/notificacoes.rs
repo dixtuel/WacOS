@@ -203,6 +203,8 @@ pub struct Note {
     pub body: String,
     /// FILETIME (100 ns, UTC)
     pub time: i64,
+    /// toast com campo de texto (<input type="text">): a dica do campo
+    pub reply: Option<String>,
 }
 #[derive(Clone, Default)]
 struct LogoPx {
@@ -249,6 +251,25 @@ fn now_ft() -> i64 {
         let f = GetSystemTimeAsFileTime();
         (f.dwHighDateTime as i64) << 32 | f.dwLowDateTime as i64
     }
+}
+/// toast com campo de texto (<input type="text">, como no exemplo do PowerShell): devolve a dica do campo
+fn resposta_do_xml(xml: &str) -> Option<String> {
+    let baixo = xml.to_ascii_lowercase();
+    for (i, _) in baixo.match_indices("<input") {
+        let Some(j) = baixo[i..].find('>') else { break };
+        let (tag, tb) = (&xml[i..i + j], &baixo[i..i + j]);
+        if tb.contains("type=\"text\"") || tb.contains("type='text'") {
+            let chave = "placeholdercontent=";
+            let dica = tb.find(chave).and_then(|k| {
+                let ini = k + chave.len() + 1;
+                let resto = tag.get(ini..)?;
+                let fim = resto.find(['"', '\''])?;
+                Some(resto[..fim].replace("&amp;", "&").replace("&quot;", "\""))
+            });
+            return Some(dica.unwrap_or_default());
+        }
+    }
+    None
 }
 /// lê uma notificação do Windows (texto do XML, app, hora)
 fn parse(n: &UserNotification) -> Note {
@@ -588,6 +609,9 @@ struct N {
     bans: Vec<Ban>,
     bhover: i32,
     bhover_x: bool,
+    rep_id: Option<u32>,
+    rep_on: bool,
+    rep_text: String,
     blast: f64,
     bh_px: i32,
     toast: HWND,
@@ -651,6 +675,9 @@ fn n() -> &'static mut N {
         bans: Vec::new(),
         bhover: -1,
         bhover_x: false,
+        rep_id: None,
+        rep_on: false,
+        rep_text: String::new(),
         blast: 0.0,
         bh_px: 0,
         toast: HWND::default(),
@@ -1145,6 +1172,32 @@ fn card_h(nt: &Note) -> f32 {
     }
     MIN_H.max(PAD_V + TITLE_H + b.1 as f32 * LINE_H + PAD_V)
 }
+// ================= resposta no banner (toast com campo de texto): campo + botão Responder
+const REP_H: f32 = 28.0;
+const REP_GAP: f32 = 8.0;
+const REP_BTN_W: f32 = 64.0;
+const REP_MAX: usize = 500;
+/// altura do banner: o cartão, mais a linha da resposta quando o toast tem campo
+fn ban_card_h(nt: &Note) -> f32 {
+    card_h(nt) + if nt.reply.is_some() { REP_GAP + REP_H } else { 0.0 }
+}
+/// (campo, botão) da resposta, no fim do cartão do banner
+fn rep_rects(r: RectF) -> (RectF, RectF) {
+    let (topo, base) = (r.bottom - PAD_V - REP_H, r.bottom - PAD_V);
+    let botao = rf(r.right - PAD_R - REP_BTN_W, topo, r.right - PAD_R, base);
+    (rf(r.left + TEXT_X, topo, botao.left - 6.0, base), botao)
+}
+fn dentro(r: RectF, x: f32, y: f32) -> bool {
+    x >= r.left && x < r.right && y >= r.top && y < r.bottom
+}
+/// a parte final de `s` que cabe em `larg` (o campo mostra o fim do que está sendo digitado)
+fn fim_visivel<'a>(tb: &IDWriteTextFormat, s: &'a str, larg: f32) -> &'a str {
+    let mut i = 0;
+    while i < s.len() && text_w(tb, &s[i..]) > larg {
+        i += s[i..].chars().next().map_or(1, |c| c.len_utf8());
+    }
+    &s[i..]
+}
 // ================= layout com animação: cada peça tem uma chave e anda com mola até o lugar novo
 fn layout() -> Vec<El> {
     let st = n();
@@ -1597,6 +1650,38 @@ unsafe fn draw_card(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal,
         br.SetColor(&p.text);
         dc.DrawTextLayout(pt(tx, row_top + TITLE_H), &l, br, D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
+}
+/// campo de resposta do banner: fundo, contorno (azul quando digitando), texto/dica e botão Responder
+unsafe fn draw_reply(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, r: RectF, nt: &Note, texto: &str, editando: bool) {
+    let (campo, botao) = rep_rects(r);
+    let azul = col(0.04, 0.52, 1.0, 1.0);
+    br.SetColor(&if ui::dark() { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.06) });
+    dc.FillRoundedRectangle(&comum::rr(campo, REP_H / 2.0, REP_H / 2.0), br);
+    br.SetColor(&if editando { azul } else { p.line });
+    let c = rf(campo.left + 0.5, campo.top + 0.5, campo.right - 0.5, campo.bottom - 0.5);
+    dc.DrawRoundedRectangle(&comum::rr(c, REP_H / 2.0 - 0.5, REP_H / 2.0 - 0.5), br, 1.0, None);
+    let tb = tf(TF_BODY);
+    let area = rf(campo.left + 9.0, campo.top, campo.right - 6.0, campo.bottom);
+    let (mostra, cor) = if texto.is_empty() {
+        let dica = match nt.reply.as_deref() {
+            Some(d) if !d.is_empty() => d.to_string(),
+            _ => tr_pick("Digite uma resposta...", "Type a reply...").to_string(),
+        };
+        (dica, p.text2)
+    } else {
+        (fim_visivel(&tb, texto, area.right - area.left).to_string(), p.text)
+    };
+    text(dc, br, &mostra, &tb, area, cor, LEAD, false);
+    if editando {
+        let x = if texto.is_empty() { area.left } else { (area.left + text_w(&tb, &mostra)).min(area.right) };
+        br.SetColor(&p.text);
+        dc.FillRectangle(&rf(x, campo.top + 6.0, x + 1.0, campo.bottom - 6.0), br);
+    }
+    let on = !texto.trim().is_empty();
+    br.SetColor(&if on { azul } else { p.chip });
+    dc.FillRoundedRectangle(&comum::rr(botao, REP_H / 2.0, REP_H / 2.0), br);
+    let tp = tf(TF_PILL);
+    text(dc, br, &tr_pick("Responder", "Reply"), &tp, botao, if on { col(1.0, 1.0, 1.0, 1.0) } else { p.text2 }, CENTER, false);
 }
 unsafe fn draw_circle_button(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, p: &Pal, r: RectF, gear: bool, hover: bool) {
     let rad = (r.right - r.left) / 2.0;
@@ -2771,7 +2856,7 @@ fn avisos_na_ilha() -> bool {
 fn ban_target_y(i: usize) -> f32 {
     let mut y = top();
     for b in n().bans.iter().take(i) {
-        y += card_h(&b.n) + BAN_GAP;
+        y += ban_card_h(&b.n) + BAN_GAP;
     }
     y
 }
@@ -2791,12 +2876,12 @@ fn ban_rect(i: usize) -> RectF {
     let b = &n().bans[i];
     let ox = PAD_L + ban_slide(b, anim::now()) * COL_W;
     let y = if b.y < 0.0 { ban_target_y(i) } else { b.y };
-    rf(ox, y, ox + CARD_W, y + card_h(&b.n))
+    rf(ox, y, ox + CARD_W, y + ban_card_h(&b.n))
 }
 fn banner_h() -> f32 {
     let mut h = top();
     for (i, b) in n().bans.iter().enumerate() {
-        h = h.max(b.y.max(ban_target_y(i)) + card_h(&b.n));
+        h = h.max(b.y.max(ban_target_y(i)) + ban_card_h(&b.n));
     }
     h + 14.0
 }
@@ -2850,6 +2935,10 @@ fn banner_paint() {
                 }
                 let g = Group { aumid: b.n.aumid.clone(), app: b.n.app.clone(), notes: Vec::new() };
                 draw_card(&dc, &br, &p, &g, &b.n, r, &format!("banner:{}", b.n.id));
+                if b.n.reply.is_some() {
+                    let (texto, on) = if st.rep_id == Some(b.n.id) { (st.rep_text.clone(), st.rep_on) } else { (String::new(), false) };
+                    draw_reply(&dc, &br, &p, r, &b.n, &texto, on);
+                }
                 if st.bhover == i as i32 && b.out_at < 0.0 {
                     let c = pt(r.left + 4.0, r.top + 4.0);
                     br.SetColor(&col(0.0, 0.0, 0.0, if dark { 0.35 } else { 0.12 }));
@@ -2870,6 +2959,7 @@ fn banner_hide() {
     let st = n();
     let was = !st.bans.is_empty();
     st.bans.clear();
+    rep_cancel();
     st.bhover = -1;
     st.bhover_x = false;
     st.blast = 0.0;
@@ -2892,6 +2982,9 @@ fn banner_out(i: usize) {
         return;
     }
     st.bans[i].out_at = anim::now();
+    if st.rep_id == Some(st.bans[i].n.id) {
+        rep_cancel();
+    }
     if !ban_any_in() {
         menubar::sound_changed(false);
     }
@@ -2961,7 +3054,7 @@ fn checar_avisos() {
             return;
         }
         let id = AVISO_ID + (SEQ.fetch_add(1, Ordering::Relaxed) + 1 & 0xFF_FFFF);
-        due.push((key, Note { id, aumid: format!("{dir}\\{exe}"), app: tr(app), title, body, time: now_ft() }));
+        due.push((key, Note { id, aumid: format!("{dir}\\{exe}"), app: tr(app), title, body, time: now_ft(), ..Default::default() }));
     };
     for v in read_tsv(&shell_data("lembretes.txt")) {
         // R id lista feito data título notas sinal
@@ -3050,7 +3143,7 @@ fn checar_avisos() {
         }
         wnd_post(WM_NC_DATA, 0);
         banner_show_note(nt);
-        if windows_toasts_enabled() && !crate::principal::nao_incomodar(Default::default()) {
+        if !crate::central::foco_ligado() && !crate::principal::nao_incomodar(Default::default()) {
             shell::sound("notificacao");
         }
     }
@@ -3062,7 +3155,7 @@ fn local_tm(secs: i64) -> SYSTEMTIME {
 fn banner_show_note(nt: Note) {
     let st = n();
     // Foco / Não Perturbe ou jogo/vídeo em tela cheia: sem banner (a notificação fica na Central)
-    if !windows_toasts_enabled() || crate::principal::nao_incomodar(Default::default()) {
+    if crate::central::foco_ligado() || crate::principal::nao_incomodar(Default::default()) {
         log!("notificação: banner calado (foco ou tela cheia)");
         return;
     }
@@ -3162,6 +3255,50 @@ fn banner_frame() {
     }
     banner_paint();
 }
+/// índice do banner que está com a resposta sendo digitada
+fn rep_idx() -> Option<usize> {
+    let st = n();
+    let id = st.rep_id?;
+    st.bans.iter().position(|b| b.n.id == id && b.out_at < 0.0)
+}
+fn rep_cancel() {
+    let st = n();
+    st.rep_id = None;
+    st.rep_on = false;
+    st.rep_text.clear();
+}
+/// clique no campo: o banner ganha o foco (ele não ativa sozinho, por causa do WS_EX_NOACTIVATE)
+fn rep_focar(h: HWND, i: usize) {
+    let st = n();
+    let id = st.bans[i].n.id;
+    if st.rep_id != Some(id) {
+        st.rep_text.clear();
+    }
+    st.rep_id = Some(id);
+    st.rep_on = true;
+    unsafe {
+        let _ = SetForegroundWindow(h);
+        let _ = SetFocus(h);
+    }
+    banner_paint();
+}
+/// Responder: o Windows não entrega a resposta ao app que mandou o toast, então o texto vai para a
+/// área de transferência, o app abre e a notificação sai (igual a um clique nela)
+fn rep_enviar(i: usize) {
+    let texto = n().rep_text.trim().to_string();
+    if texto.is_empty() {
+        return;
+    }
+    let nt = n().bans[i].n.clone();
+    let owner = n().bwnd;
+    rep_cancel();
+    comum::util::clipboard_set_text(owner, &texto);
+    banner_out(i);
+    if open_app(&nt) {
+        remove_ids(&[nt.id]);
+    }
+}
+
 unsafe extern "system" fn banner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     let st = n();
     match m {
@@ -3173,6 +3310,40 @@ unsafe extern "system" fn banner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
             return LRESULT(0);
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_CHAR => {
+            if st.rep_on {
+                let Some(i) = rep_idx() else {
+                    rep_cancel();
+                    return LRESULT(0);
+                };
+                match char::from_u32(w.0 as u32) {
+                    Some('\r' | '\n') => rep_enviar(i),
+                    Some('\u{8}') => {
+                        st.rep_text.pop();
+                    }
+                    Some('\u{1b}') => rep_cancel(),
+                    Some(c) if !c.is_control() && st.rep_text.chars().count() < REP_MAX => st.rep_text.push(c),
+                    _ => {}
+                }
+                banner_paint();
+            }
+            return LRESULT(0);
+        }
+        WM_KEYDOWN if st.rep_on && w.0 == 'V' as usize && tecla_desce(VK_CONTROL) => {
+            if let Some(t) = comum::util::clipboard_get_text(h) {
+                let cabe = REP_MAX.saturating_sub(st.rep_text.chars().count());
+                st.rep_text.extend(t.chars().map(|c| if c.is_control() { ' ' } else { c }).take(cabe));
+                banner_paint();
+            }
+            return LRESULT(0);
+        }
+        WM_ACTIVATE => {
+            // perdeu o foco: para de digitar (o texto fica guardado até clicar no campo de novo)
+            if (w.0 & 0xFFFF) as u32 == WA_INACTIVE && st.rep_on {
+                st.rep_on = false;
+                banner_paint();
+            }
+        }
         WM_NC_BFRAME => {
             banner_frame();
             ui::frame_ack(h, WM_NC_BFRAME);
@@ -3185,7 +3356,7 @@ unsafe extern "system" fn banner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
                     if st.bans[i].out_at >= 0.0 {
                         continue;
                     }
-                    if i as i32 == st.bhover {
+                    if i as i32 == st.bhover || (st.rep_on && st.rep_id == Some(st.bans[i].n.id)) {
                         st.bans[i].until = st.bans[i].until.max(now + 1500); // com o ponteiro em cima não some
                     } else if now >= st.bans[i].until {
                         banner_out(i);
@@ -3226,6 +3397,22 @@ unsafe extern "system" fn banner_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
                 if on_x {
                     banner_out(hv as usize);
                     return LRESULT(0);
+                }
+                if st.bans[hv as usize].n.reply.is_some() {
+                    let i = hv as usize;
+                    let (campo, botao) = rep_rects(ban_rect(i));
+                    if dentro(campo, p.x, p.y) {
+                        rep_focar(h, i);
+                        return LRESULT(0);
+                    }
+                    if dentro(botao, p.x, p.y) {
+                        if st.rep_id == Some(st.bans[i].n.id) && !st.rep_text.trim().is_empty() {
+                            rep_enviar(i);
+                        } else {
+                            rep_focar(h, i);
+                        }
+                        return LRESULT(0);
+                    }
                 }
                 let nt = st.bans[hv as usize].n.clone();
                 banner_out(hv as usize);
@@ -3312,6 +3499,7 @@ unsafe extern "system" fn on_toast(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, 
     st.toast_rect = r;
     st.toast_moved = true;
     let _ = SetWindowPos(h, None, -32000, -32000, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    let _ = ShowWindow(h, SW_HIDE);
     RAPIDO_ATE.store(GetTickCount().wrapping_add(3000), Ordering::Relaxed); // a leitura vem já, e depressa por 3 s
     wake();
 }
@@ -3509,7 +3697,7 @@ pub struct Brief {
 fn exemplos() -> Vec<Note> {
     let agora = now_ft();
     let min = 600_000_000i64;
-    let nota = |id: u32, aumid: &str, app: &str, title: &str, body: &str, mins: i64| Note { id, aumid: aumid.into(), app: app.into(), title: title.into(), body: body.into(), time: agora - mins * min };
+    let nota = |id: u32, aumid: &str, app: &str, title: &str, body: &str, mins: i64| Note { id, aumid: aumid.into(), app: app.into(), title: title.into(), body: body.into(), time: agora - mins * min, ..Default::default() };
     vec![
         nota(1, "exemplo.mensagens", &tr("Mensagens"), "Ana", &tr("Chego em 10 minutos, pode ir pedindo o café."), 2),
         nota(2, "exemplo.mensagens", &tr("Mensagens"), "Ana", &tr("Você viu o e-mail da reunião?"), 15),

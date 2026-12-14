@@ -31,6 +31,18 @@ thread_local! {
     static CANTOS: RefCell<HashMap<usize, ZoomComCantos>> = RefCell::new(HashMap::new());
 }
 
+/// A janela ampliada pode andar 1 px sozinha depois de expandir (o Chromium reajusta a moldura ~1,5 s
+/// depois, medido: a borda direita foi e voltou 1 px). Com igualdade exata, esse passo apagava o
+/// retângulo guardado e a janela ficava presa no tamanho ampliado para sempre: o próximo alternar
+/// guardava o próprio tamanho ampliado como "antes". Perto o bastante ainda é a mesma janela ampliada.
+const TOLERANCIA_CANTOS: i32 = 24;
+fn perto(a: RECT, b: RECT) -> bool {
+    (a.left - b.left).abs() <= TOLERANCIA_CANTOS
+        && (a.top - b.top).abs() <= TOLERANCIA_CANTOS
+        && (a.right - b.right).abs() <= TOLERANCIA_CANTOS
+        && (a.bottom - b.bottom).abs() <= TOLERANCIA_CANTOS
+}
+
 #[derive(Clone, Copy)]
 struct ZoomComCantos {
     antes: RECT,
@@ -97,7 +109,7 @@ pub fn alternar_cantos(h: HWND, restaurar_apenas: bool) -> bool {
         let anterior = CANTOS.with(|janelas| janelas.borrow().get(&(h.0 as usize)).copied());
         if let Some(zoom) = anterior {
             esquecer_cantos(h);
-            if atual == zoom.ampliada {
+            if perto(atual, zoom.ampliada) {
                 return posicionar(h, zoom.antes);
             }
         }
@@ -127,7 +139,16 @@ pub fn alternar_cantos(h: HWND, restaurar_apenas: bool) -> bool {
         }
         let mut ampliada = destino;
         let _ = GetWindowRect(h, &mut ampliada);
-        CANTOS.with(|janelas| janelas.borrow_mut().insert(h.0 as usize, ZoomComCantos { antes: atual, ampliada, canto }));
+        // já estava cheia (o estado se perdeu, ex.: o Shell reiniciou com a janela ampliada): guardar o
+        // tamanho cheio como "antes" prendia a janela nele. Volta para 3/4 da área, no meio.
+        let antes = if perto(atual, destino) {
+            let (w, hh) = ((destino.right - destino.left) * 3 / 4, (destino.bottom - destino.top) * 3 / 4);
+            let (x, y) = (destino.left + (destino.right - destino.left - w) / 2, destino.top + (destino.bottom - destino.top - hh) / 2);
+            RECT { left: x, top: y, right: x + w, bottom: y + hh }
+        } else {
+            atual
+        };
+        CANTOS.with(|janelas| janelas.borrow_mut().insert(h.0 as usize, ZoomComCantos { antes, ampliada, canto }));
         set_prop(h, PROP_CANTOS);
         true
     }
@@ -139,10 +160,19 @@ pub fn revisar_cantos(h: HWND) {
     }
     unsafe {
         let mut atual = RECT::default();
-        if !IsIconic(h).as_bool() && !IsZoomed(h).as_bool() && GetWindowRect(h, &mut atual).is_ok()
-            && CANTOS.with(|janelas| janelas.borrow().get(&(h.0 as usize)).is_some_and(|zoom| zoom.ampliada != atual)) {
-            esquecer_cantos(h);
+        if IsIconic(h).as_bool() || IsZoomed(h).as_bool() || GetWindowRect(h, &mut atual).is_err() {
+            return;
         }
+        // Não esquece aqui: ao voltar de minimizada, o retângulo passa por valores intermediários e
+        // esquecer nesse instante perdia o "antes" do mesmo jeito. Quem decide é o alternar: perto do
+        // ampliado restaura, longe dele trata como janela mexida à mão e amplia de novo.
+        CANTOS.with(|janelas| {
+            if let Some(zoom) = janelas.borrow_mut().get_mut(&(h.0 as usize)) {
+                if perto(atual, zoom.ampliada) {
+                    zoom.ampliada = atual; // acompanha o passo de 1 px sem perder o "antes"
+                }
+            }
+        });
     }
 }
 
@@ -385,6 +415,14 @@ extern "system" fn sub_abrir(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _:
                     }
                 }
             }
+            if (p.flags & SWP_NOMOVE).0 == 0 && p.x <= -30000 && p.y <= -30000 && IsWindowVisible(h).as_bool() {
+                let mut cl = BOOL(0);
+                let ok = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cl as *mut _ as *mut c_void, 4).is_ok() && cl.as_bool();
+                let mut wr = RECT::default();
+                if !ok && GetWindowRect(h, &mut wr).is_ok() && wr.left > -30000 {
+                    minimizar(h);
+                }
+            }
         }
         if m == WM_NCDESTROY {
             esquecer_cantos(h);
@@ -395,6 +433,15 @@ extern "system" fn sub_abrir(h: HWND, m: u32, w: WPARAM, l: LPARAM, _: usize, _:
     }
 }
 
+/// avisa o Shell antes de minimizar para o gênio começar com a janela ainda na tela (sem piscar a mesa)
+pub fn minimizar(h: HWND) {
+    unsafe {
+        if let Some(sh) = shell() {
+            let mut r = 0usize;
+            SendMessageTimeoutW(sh, reg_msg("ShellJanelaMinimizar"), WPARAM(h.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 400, Some(&mut r));
+        }
+    }
+}
 /// chamar logo depois de criar a janela, antes de mostrar
 pub fn janela(h: HWND) {
     if !h.0.is_null() {
@@ -409,6 +456,16 @@ pub fn janela_com_cantos(h: HWND) {
     set_prop(h, PROP_ZOOM);
 }
 
+/// está ampliada com cantos agora (estado guardado e retângulo ainda perto do ampliado)?
+pub fn cantos_ampliada(h: HWND) -> bool {
+    unsafe {
+        let mut atual = RECT::default();
+        !IsIconic(h).as_bool()
+            && GetWindowRect(h, &mut atual).is_ok()
+            && CANTOS.with(|janelas| janelas.borrow().get(&(h.0 as usize)).is_some_and(|zoom| perto(atual, zoom.ampliada)))
+    }
+}
+
 /// w = 0: maximizar; w = 1: restaurar ou minimizar.
 pub fn atalho_cantos(h: HWND, restaurar: bool) {
     unsafe {
@@ -416,7 +473,7 @@ pub fn atalho_cantos(h: HWND, restaurar: bool) {
             if !alternar_cantos(h, true) {
                 let _ = ShowWindow(h, if IsZoomed(h).as_bool() { SW_RESTORE } else { SW_MINIMIZE });
             }
-        } else if !IsZoomed(h).as_bool() && !prop(h, PROP_CANTOS) && !alternar_cantos(h, false) {
+        } else if !IsZoomed(h).as_bool() && !cantos_ampliada(h) && !alternar_cantos(h, false) {
             let _ = ShowWindow(h, SW_MAXIMIZE);
         }
     }

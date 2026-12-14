@@ -155,7 +155,8 @@ fn drives(out: &mut Vec<SideEntry>, title: &str, clouds: &[(String, String, u8)]
         let root = format!("{}:\\", (b'A' + d) as char);
         let rw = wz(&root);
         let t = unsafe { GetDriveTypeW(pc(&rw)) };
-        if t != DRIVE_FIXED && t != DRIVE_REMOVABLE && t != DRIVE_REMOTE {
+        let hidden = is_drive_hidden((b'A' + d) as char);
+        if hidden || (t != DRIVE_FIXED && t != DRIVE_REMOVABLE && t != DRIVE_REMOTE) {
             continue;
         }
         if s().side_cloud && clouds.iter().any(|c| same_path(&c.1, &root)) {

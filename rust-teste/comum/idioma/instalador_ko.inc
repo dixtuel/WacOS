@@ -105,3 +105,6 @@
 { L"O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.|The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region.", L"설치 프로그램과 WacOS가 이 언어를 사용합니다. 나중에 시스템 설정 > 일반 > 언어 및 지역에서 변경할 수 있습니다." },
 { L"Idioma|Language", L"언어" },
 { L"Procura a versão mais nova e instala, com os seus ajustes mantidos.|Looks for the latest version and installs it; your settings stay.", L"최신 버전을 찾아 설치합니다. 설정은 그대로 유지됩니다." },
+{ L"Escolher quais apps instalar|Choose which apps to install", L"설치할 앱 선택" },
+{ L"obrigatório|required", L"필수" },
+{ L"Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.|Previously removed apps can be reinstalled by running WacOSSetup from a release package.", L"이전에 제거한 앱은 릴리스 패키지에서 WacOSSetup을 실행하여 다시 설치할 수 있습니다." },

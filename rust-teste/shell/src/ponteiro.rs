@@ -414,6 +414,15 @@ pub fn tema_leopard(on: bool) {
     if shell::foto() {
         return;
     }
+    if comum::cursor::is_custom_active_in_registry() {
+        comum::cursor::restore_original();
+    }
+    tema_leopard_inner(on);
+    if comum::cursor::is_custom_enabled() {
+        comum::cursor::sync();
+    }
+}
+fn tema_leopard_inner(on: bool) {
     let dir = leo_dir();
     let arrow = format!("{dir}\\Normal Select.cur");
     let ativo = ler_cur(Some("Arrow")).eq_ignore_ascii_case(&arrow); // o cursor do Leopard já está aplicado

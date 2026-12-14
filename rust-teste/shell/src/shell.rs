@@ -15,6 +15,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Globalization::*;
 use comum::windows::Win32::Graphics::Dwm::*;
+use comum::windows::Win32::Graphics::Gdi::{MonitorFromWindow, HMONITOR, MONITOR_DEFAULTTONULL};
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::*;
@@ -309,9 +310,21 @@ pub fn alheias_no_topo() -> Vec<HWND> {
 }
 /// devolve as alheias por cima, na mesma ordem
 pub fn devolve_alheias(v: &[HWND]) {
+    if v.is_empty() {
+        return;
+    }
     unsafe {
+        // Raising an always-on-top window on the game's monitor can interrupt exclusive fullscreen.
+        let exclusive_monitor = if SHQueryUserNotificationState().is_ok_and(|state| state == QUNS_RUNNING_D3D_FULL_SCREEN) {
+            MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTONULL)
+        } else {
+            HMONITOR::default()
+        };
         for w in v.iter().rev() {
             if IsWindow(*w).as_bool() && IsWindowVisible(*w).as_bool() {
+                if !exclusive_monitor.is_invalid() && MonitorFromWindow(*w, MONITOR_DEFAULTTONULL) == exclusive_monitor {
+                    continue;
+                }
                 let _ = SetWindowPos(*w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
             }
         }
@@ -358,11 +371,16 @@ pub fn hora(st: &SYSTEMTIME, segundos: bool, ampm: bool) -> String {
     let mut suf = [0u16; 16];
     let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), if st.wHour < 12 { LOCALE_S1159 } else { LOCALE_S2359 }, Some(&mut suf)) };
     let sufixo = if n > 1 { from_w(&suf) } else if st.wHour < 12 { "AM".into() } else { "PM".into() };
-    let mut r = if segundos { format!("{h}:{:02}:{:02}", st.wMinute, st.wSecond) } else { format!("{h}:{:02}", st.wMinute) };
-    if ampm {
-        r += &format!(" {sufixo}");
+    let r = if segundos { format!("{h}:{:02}:{:02}", st.wMinute, st.wSecond) } else { format!("{h}:{:02}", st.wMinute) };
+    if !ampm {
+        return r;
     }
-    r
+    // em chinês o AM/PM vem antes da hora (下午 12:39, como no macOS de Taiwan)
+    if matches!(comum::idioma::current(), comum::idioma::ZH | comum::idioma::ZHTW) {
+        format!("{sufixo} {r}")
+    } else {
+        format!("{r} {sufixo}")
+    }
 }
 /// a pasta do programa por trás de um item da pasta Aplicativos, de um atalho ou de um .exe (issue #38: DELTARUNE)
 pub fn pasta_do_app(alvo: &str) -> String {
@@ -526,6 +544,28 @@ pub fn sound(name: &str) {
     unsafe {
         let _ = PlaySoundW(pc(&pw), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
     }
+}
+/// toca sons\siri\<name>.wav (ou sons\mac\<fallback>.wav) numa thread se siri_sons=1
+pub fn siri_sound(name: &str, fallback: Option<&str>) {
+    if foto() || setting("siri_sons", "0") != "1" {
+        return;
+    }
+    let root = install_dir();
+    let p = root.join("sons").join("siri").join(format!("{name}.wav"));
+    let fb = fallback.map(|f| root.join("sons").join("mac").join(format!("{f}.wav")));
+    std::thread::spawn(move || {
+        let alvo = if p.is_file() {
+            Some(p)
+        } else {
+            fb.filter(|f| f.is_file())
+        };
+        if let Some(a) = alvo {
+            let pw = wz(&a.to_string_lossy());
+            unsafe {
+                let _ = PlaySoundW(pc(&pw), None, SND_FILENAME | SND_ASYNC | SND_NODEFAULT);
+            }
+        }
+    });
 }
 /// abre o Ajustes do Sistema na página
 pub fn open_settings(page: &str) {

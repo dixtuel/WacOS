@@ -152,7 +152,7 @@ pub fn mostrar(jogo: HWND) {
                     rt.DrawRoundedRectangle(&rr(rf(r.left + 0.25, r.top + 0.25, r.right - 0.25, r.bottom - 0.25), raio - 0.25, raio - 0.25), &b, 0.5, None);
                     // o controle (Segoe Fluent Icons E7FC) num círculo azul, como o ícone do Game Mode
                     let (cx, cy) = (r.left + 10.0 + 15.0, (r.top + r.bottom) / 2.0);
-                    b.SetColor(&col(0.0, 0.48, 1.0, 1.0));
+                    b.SetColor(&crate::ui::destaque_ou(col(0.0, 0.48, 1.0, 1.0)));
                     rt.FillEllipse(&D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: 15.0, radiusY: 15.0 }, &b);
                     b.SetColor(&col(1.0, 1.0, 1.0, 1.0));
                     rt.DrawText(&w("\u{E7FC}"), &tfi, &rf(cx - 15.0, cy - 15.0, cx + 15.0, cy + 15.0), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);

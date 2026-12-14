@@ -160,8 +160,14 @@ pub(super) fn lights() {
         ],
         semaforo::Kind::Fill,
     );
+    // semaforos_direita=1: os três botões vão para o canto direito, na ordem do Windows; a conta é a do projeto
+    let (mut rcc, h) = (RECT::default(), ui::wnd());
+    unsafe {
+        let _ = GetClientRect(h, &mut rcc);
+    }
+    let cw = rcc.right as f32 / (unsafe { GetDpiForWindow(h) }.max(96) as f32 / 96.0);
     for (i, fill) in fills.into_iter().enumerate() {
-        let x = 20.0 + i as f32 * 20.0;
+        let x = semaforo::luz_x(i as i32, cw, 20.0, 20.0);
         let c = comum::pt(x, 25.0);
         let radius = if golden { 7.0 } else { 6.5 };
         if lit && (leopard || golden) {

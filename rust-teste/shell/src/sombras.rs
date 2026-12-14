@@ -333,6 +333,13 @@ pub fn start() {
         let _ = EnumWindows(Some(enum_cb), LPARAM(0));
     }
 }
+/// o gancho de posição voltou (o jogo saiu da frente): as sombras vão para onde as janelas estão agora
+pub fn refresca() {
+    if s().hooks[0].is_invalid() {
+        return; // sombras desligadas
+    }
+    update_all();
+}
 pub fn stop() {
     let st = s();
     for hk in st.hooks.iter_mut() {

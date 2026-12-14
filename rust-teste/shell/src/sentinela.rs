@@ -129,6 +129,16 @@ fn vigiar(alvo: isize, tid: u32) {
                 return;
             }
         };
+        // fecha o handle em qualquer saída (as antecipadas o vazavam)
+        struct Fecha(HANDLE);
+        impl Drop for Fecha {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = CloseHandle(self.0);
+                }
+            }
+        }
+        let _fecha = Fecha(t);
         let mut registros = 0;
         loop {
             std::thread::sleep(std::time::Duration::from_millis(250));
@@ -139,15 +149,17 @@ fn vigiar(alvo: isize, tid: u32) {
             if !IsWindow(alvo).as_bool() {
                 return; // o Shell está saindo
             }
-            if registros >= 30 {
-                while !responde(alvo, 1000) && IsWindow(alvo).as_bool() {}
-                continue;
-            }
             let (msg, jan) = (ULTIMA_MSG.load(Ordering::Relaxed), HWND(ULTIMA_JANELA.load(Ordering::Relaxed) as *mut c_void));
-            let pcs = pilha(t, 40);
             let mut cls = [0u16; 64];
             let n = if jan.0.is_null() { 0 } else { GetClassNameW(jan, &mut cls) };
             let cls = if n > 0 { String::from_utf16_lossy(&cls[..n as usize]) } else { "?".into() };
+            if registros >= 30 {
+                // depois de 30 pilhas guardadas não para de registrar: o travamento continua no log, só sem a pilha
+                log!("sentinela: interface parada há 1 s (mensagem 0x{msg:04X} em {cls}); pilha omitida (limite de 30)");
+                while !responde(alvo, 1000) && IsWindow(alvo).as_bool() {}
+                continue;
+            }
+            let pcs = pilha(t, 40);
             registros += 1;
             log!("sentinela: interface parada há 1 s (mensagem 0x{msg:04X} em {cls}); pilha: {}", texto(&pcs));
             let mut segunda = false;

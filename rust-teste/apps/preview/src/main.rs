@@ -38,6 +38,15 @@ const WM_PV_PAGE: u32 = WM_APP + 2;
 const WM_PV_ASK: u32 = WM_APP + 3;
 const WM_PV_TEXTO: u32 = WM_APP + 9;
 const TOOLH: f32 = 52.0;
+/// semaforos_direita=1: os três botões da janela ficam no canto direito da barra (a WacOSWindow.dll os desenha a 26,
+/// 49 e 72 pt da borda). O que a barra tem encostado à direita recua esta faixa, para não ficar debaixo deles.
+fn recuo_dir() -> f32 {
+    if comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
 const MB: f32 = 42.0;
 const GAP: f32 = 18.0;
 const MARGIN: f32 = 24.0;
@@ -1282,12 +1291,13 @@ fn paint() {
         let empty = a().pages.is_empty();
         let pdf = a().pdf;
         a().btns = [(0xE70F, B_MARK), (0xE78C, B_EXPORT), (0xE7AD, B_ROT), (0xE71F, B_OUT), (0xE8A3, B_IN), (0xE9A6, B_FIT), (0xE749, B_PRINT)].iter().map(|&(g, id)| Btn { glyph: g, id, r: rf(0.0, 0.0, 0.0, 0.0) }).collect();
-        let mut bx = wd - 14.0;
+        let rd = recuo_dir();
+        let mut bx = wd - 14.0 - rd;
         let markup = a().markup;
         let hover = a().hover_btn;
         if a().unified {
             // macOS 27: da direita para a esquerda imprimir, exportar, girar, marcar (redondos) e a cápsula −/ajustar/+
-            bx = wd - 8.0;
+            bx = wd - 8.0 - rd;
             for k in [6usize, 1, 2, 0] {
                 let r = rf(bx - 36.0, 8.0, bx, 44.0);
                 a().btns[k].r = r;
@@ -1301,7 +1311,7 @@ fn paint() {
             a().btns[4].r = rf(cap.left + 72.0, 8.0, cap.left + 106.0, 44.0);
             bx = cap.left - 8.0;
             if pdf && a().pages.len() > 1 {
-                let sx = if xs > 0.0 { xs - 58.0 } else { 84.0 };
+                let sx = if xs > 0.0 { xs - 58.0 } else { comum::semaforo::faixa_esq() + 5.0 };
                 let r = rf(sx, 8.0, sx + 50.0, 44.0);
                 a().btns.push(Btn { glyph: 0xE8A0, id: B_SIDE, r });
                 glass(&rt, &br, dark, r);
@@ -1343,9 +1353,10 @@ fn paint() {
             if xs > 0.0 {
                 xs + 12.0
             } else if pdf && a().pages.len() > 1 {
-                146.0
+                // a faixa dos três botões (79) e, se houver, o botão da barra lateral (50) e as margens
+                comum::semaforo::faixa_esq() + 67.0
             } else {
-                96.0
+                comum::semaforo::faixa_esq() + 17.0
             }
         } else {
             16.0
@@ -1356,7 +1367,7 @@ fn paint() {
         if a().unified && a().foto.is_some() {
             // no --foto não há a WacOSWindow.dll: os três botões vão desenhados aqui, onde ela os poria
             for (k, c) in semaforo::pick([col(1.0, 0.373, 0.345, 1.0), col(0.996, 0.737, 0.180, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill).iter().enumerate() {
-                let ce = pt(26.0 + 23.0 * k as f32, 26.0);
+                let ce = pt(semaforo::luz_x(k as i32, wd, 26.0, 23.0), 26.0);
                 br.SetColor(c);
                 rt.FillEllipse(&ell(ce, 7.0, 7.0), &br);
             }
@@ -1605,7 +1616,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             if !IsZoomed(h).as_bool() && p.y < (5.0 * s) as i32 {
                 return LRESULT(HTTOP as isize);
             }
-            if y >= TOOLH || x < 84.0 || a().btns.iter().any(|b| hit(&b.r, x, y)) {
+            if y >= TOOLH || x < comum::semaforo::faixa_esq() || a().btns.iter().any(|b| hit(&b.r, x, y)) {
                 return LRESULT(HTCLIENT as isize);
             }
             return LRESULT(HTCAPTION as isize);

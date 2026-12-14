@@ -41,23 +41,18 @@ static THREAD: AtomicBool = AtomicBool::new(false);
 
 /// ms, vezes a velocidade das animações (Ajustes > Mesa e Dock)
 fn dur() -> f64 {
-    (if TAHOE.load(Ordering::Relaxed) { 170.0 } else { DUR_SEQUOIA }) * anim::velocidade() as f64
+    (if TAHOE.load(Ordering::Relaxed) { 220.0 } else { 200.0 }) * anim::velocidade() as f64
 }
 fn ov() -> HWND {
     HWND(OV.load(Ordering::Relaxed) as *mut _)
 }
 fn frame(it: &Item, u: f32) {
-    let tahoe = TAHOE.load(Ordering::Relaxed);
-    let e = 1.0 - (1.0 - u.clamp(0.0, 1.0)).powi(3);
-    let s = if tahoe {
-        if u >= 1.0 {
-            1.0
-        } else {
-            0.985 + 0.015 * anim::spring(u.max(0.0) * 0.17, 0.20, 0.54)
-        }
-    } else {
-        0.94 + 0.06 * e
-    };
+    let t = u.clamp(0.0, 1.0);
+    // curva ease-in-out suave na escala (93% -> 100%) e fade suave de entrada (macOS / Tahoe)
+    let sc_e = anim::bezier(t, 0.22, 1.0, 0.36, 1.0);
+    let s = if t >= 1.0 { 1.0 } else { 0.93 + 0.07 * sc_e };
+    let ft = (t / 0.72).clamp(0.0, 1.0);
+    let fade = ft * ft * (3.0 - 2.0 * ft);
     let org = *ORG.lock().unwrap();
     let (w, hh) = ((it.vis.right - it.vis.left) as f32, (it.vis.bottom - it.vis.top) as f32);
     let (cx, cy) = ((it.vis.left + it.vis.right) as f32 / 2.0 - org.0 as f32, (it.vis.top + it.vis.bottom) as f32 / 2.0 - org.1 as f32);
@@ -66,7 +61,7 @@ fn frame(it: &Item, u: f32) {
         dwFlags: DWM_TNP_RECTDESTINATION | DWM_TNP_RECTSOURCE | DWM_TNP_OPACITY | DWM_TNP_VISIBLE,
         rcDestination: RECT { left: r(cx - w * s / 2.0), top: r(cy - hh * s / 2.0), right: r(cx + w * s / 2.0), bottom: r(cy + hh * s / 2.0) },
         rcSource: it.src,
-        opacity: (255.0 * (u / if tahoe { 0.5 } else { 0.7 }).clamp(0.0, 1.0)).round() as u8, // aparece um pouco antes de crescer todo
+        opacity: (255.0 * fade).round() as u8, // fade ease-in-out suave antes de assentar
         fVisible: true.into(),
         ..Default::default()
     };

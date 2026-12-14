@@ -183,7 +183,7 @@ pub(crate) fn stem_of(name: &str) -> (String, String) {
 pub(crate) fn free_name(folder: &str, stem: &str, ext: &str) -> String {
     let mut n = format!("{stem}{ext}");
     let mut k = 2;
-    while std::path::Path::new(&join(folder, &n)).exists() {
+    while std::fs::symlink_metadata(join(folder, &n)).is_ok() {
         n = format!("{stem} {k}{ext}");
         k += 1;
     }
@@ -777,10 +777,10 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
             let n = comum::novoarq::fixar_no_dock(paths);
             flash(&if n > 0 { tr("Adicionado ao Dock") } else { tr("Já está no Dock") });
         }
-        M_LAUNCHPAD => {
-            let n = comum::novoarq::fixar_no_launchpad(paths);
-            flash(&if n > 0 { tr("Adicionado ao Launchpad") } else { tr("Já está no Launchpad") });
-        }
+        M_LAUNCHPAD => match comum::novoarq::fixar_no_launchpad(paths) {
+            Ok(n) => flash(&if n > 0 { tr("Adicionado ao Launchpad") } else { tr("Já está no Launchpad") }),
+            Err(e) => flash(&format!("{} ({e})", tr("Não foi possível adicionar ao Launchpad"))),
+        },
         _ if id >= M_NEWFILE0 && ((id - M_NEWFILE0) as usize) < novos.len() => {
             match comum::novoarq::criar(folder, &novos[(id - M_NEWFILE0) as usize]) {
                 Ok(c) => {

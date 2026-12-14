@@ -4,7 +4,8 @@
 use std::fmt::Write as _;
 use std::path::PathBuf;
 
-const LINGUAS: [&str; 13] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar"];
+// "zh_tw" (com _): o nome da constante gerada é T_ZH_TW; o código do idioma= é "zh-tw" (idioma.rs)
+const LINGUAS: [&str; 14] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar", "zh_tw"];
 
 /// Lê um literal L"..." do C a partir de `i` (aponta para o L). Devolve (texto, posição depois das aspas).
 fn literal(b: &[char], mut i: usize) -> (String, usize) {
@@ -102,12 +103,10 @@ fn main() {
     for l in LINGUAS {
         let p = raiz.join(format!("idioma_{l}.inc"));
         println!("cargo:rerun-if-changed={}", p.display());
-        // Algumas línguas, como o árabe recém-adicionado, ainda não têm o
-        // arquivo legado em src/comum; nesses casos, os complementos Rust
-        // abaixo são a fonte completa das traduções disponíveis.
-        let mut v = std::fs::read_to_string(&p)
-            .map(|t| pares(t.trim_start_matches('\u{feff}')))
-            .unwrap_or_default();
+        // idioma novo só no Rust (o árabe, o zh_tw): sem o dicionário do C++, vale só o complemento de rust-teste/comum/idioma
+        let t = std::fs::read_to_string(&p).unwrap_or_default();
+        let t = t.trim_start_matches('\u{feff}');
+        let mut v = pares(t);
         // complemento: traduções que entraram no main do C++ depois do ponto do porte (rust-teste/comum/idioma)
         // e os arquivos de cada assunto (ajustes-windows_<l>.inc: o Configurações do Windows no Ajustes), à parte para
         // várias sessões não mexerem no mesmo arquivo

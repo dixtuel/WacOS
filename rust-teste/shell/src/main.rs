@@ -3,6 +3,8 @@
 #![allow(dead_code)]
 
 mod abrir;
+mod bateria_barra; // o painel da Bateria na barra de menus
+mod foco_barra; // o menu do Foco na barra de menus (barra_foco)
 mod wifi_barra; // o painel de Wi-Fi na barra de menus (Kind::Net)
 mod ajudante;
 mod alertas;
@@ -45,6 +47,7 @@ mod gestos; // três dedos no touchpad (pedido do Discord), gesto_tres_dedos
 mod icns; // .icns do macOS como ícone próprio do Dock
 mod iconpicker;
 mod ilha;
+mod isla_bridge;
 mod ilha_claude; // o uso e a atividade do Claude Code na Ilha (ajuste ilha_claude)
 mod spotify; // controle de volume do Spotify na Ilha
 mod indice;
@@ -185,6 +188,26 @@ fn main() {
                 1
             }
         });
+    }
+    if args.iter().any(|a| a == "--previa-bloqueio") {
+        // a tela de bloqueio ao vivo, sem bloquear nem sair da sessão (Esc fecha); roda ao lado do Shell aberto
+        use comum::windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use comum::windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+        unsafe {
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let hi: comum::windows::Win32::Foundation::HINSTANCE = GetModuleHandleW(None).map(|m| comum::windows::Win32::Foundation::HINSTANCE(m.0)).unwrap_or_default();
+            shell::set_inst(hi);
+            // log próprio: o shell.log é do Shell aberto
+            shell::log_abrir(&format!("{}\\wacos-previa-bloqueio.log", std::env::var("TEMP").unwrap_or_else(|_| ".".into())));
+            if !ui::init() {
+                log!("prévia: erro no Direct2D/DirectWrite");
+                std::process::exit(1);
+            }
+            shell::load_settings();
+            let r = bloqueio::previa(hi);
+            log!("prévia: fim ({r})");
+            std::process::exit(r);
+        }
     }
     // o Shell de verdade (barras, ganchos, janelas); os módulos que faltam portar estão em pendente.rs (sem efeito)
     std::process::exit(principal::rodar(&args));

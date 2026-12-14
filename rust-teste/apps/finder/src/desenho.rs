@@ -12,6 +12,7 @@ use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::{GetLocalTime, GetTickCount};
+use comum::windows::Win32::System::WindowsProgramming::{DRIVE_CDROM, DRIVE_REMOTE, DRIVE_REMOVABLE};
 use comum::*;
 
 use crate::base::*;
@@ -371,6 +372,9 @@ pub unsafe fn draw_tool_icon(rt: &ID2D1RenderTarget, k: usize, r: RectF, b: &ID2
 
 // ---- pastas, documentos e discos
 pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
+    scaled_png_pixels(file, 0)
+}
+fn scaled_png_pixels(file: &std::path::Path, side: u32) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let p = wz(&file.to_string_lossy());
@@ -378,21 +382,46 @@ pub fn png_pixels(file: &std::path::Path) -> Option<(u32, u32, Vec<u8>)> {
         let fr = dec.GetFrame(0).ok()?;
         let cv = f.CreateFormatConverter().ok()?;
         cv.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+        if side > 0 {
+            let (mut width, mut height) = (0, 0);
+            cv.GetSize(&mut width, &mut height).ok()?;
+            if side < width && width == height {
+                let scaler = f.CreateBitmapScaler().ok()?;
+                scaler.Initialize(&cv, side, side, WICBitmapInterpolationModeFant).ok()?;
+                let mut px = vec![0u8; (side * side * 4) as usize];
+                scaler.CopyPixels(std::ptr::null(), side * 4, &mut px).ok()?;
+                return Some((side, side, px));
+            }
+        }
         let (mut w_, mut h) = (0, 0);
         cv.GetSize(&mut w_, &mut h).ok()?;
-        let mut px = vec![0u8; (w_ * h * 4) as usize];
+        let pixels = w_.checked_mul(h)?;
+        if pixels == 0 || pixels > 4096 * 4096 {
+            return None;
+        }
+        let mut px = vec![0u8; pixels as usize * 4];
         cv.CopyPixels(std::ptr::null(), w_ * 4, &mut px).ok()?;
         Some((w_, h, px))
     }
 }
-/// bitmap de um PNG do pacote (icones\<pasta>\<nome>.png), guardado por alvo de desenho
+const SIDEBAR_DIR: &str = "finder-sidebar";
+
 fn pack_bitmap(rt: &ID2D1RenderTarget, dir: &str, name: &str) -> Option<ID2D1Bitmap> {
     let key = format!("{dir}\\{name}");
     if let Some(b) = s().pack_bmps.get(&key) {
         return b.clone();
     }
-    let file = install_dir().join("icones").join(dir).join(format!("{name}.png"));
-    let b = png_pixels(&file).and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
+    let filename = format!("{name}.png");
+    let custom = if dir == SIDEBAR_DIR {
+        comum::ajustes::caminho_padrao().and_then(|settings| {
+            png_pixels(&settings.with_file_name(dir).join(&filename))
+        })
+    } else {
+        None
+    };
+    let b = custom
+        .or_else(|| png_pixels(&install_dir().join("icones").join(dir).join(filename)))
+        .and_then(|(w_, h, px)| unsafe { bitmap_bgra(rt, w_, h, &px) });
     s().pack_bmps.insert(key, b.clone());
     b
 }
@@ -651,7 +680,7 @@ pub fn side_panel_r() -> f32 {
     19.0
 }
 /// PR #343: os ícones do Google Drive e do OneDrive (traço fino, como os outros da barra lateral), em SVG
-unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) -> bool {
+unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32, modern: bool) -> bool {
     const GOOGLE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 8.28,5.03 Q 8.90,3.95 10.15,3.95 L 13.85,3.95 Q 15.10,3.95 15.72,5.03 L 20.68,13.61 Q 21.30,14.69 20.68,15.77 L 18.82,18.98 Q 18.20,20.06 16.95,20.06 L 7.05,20.06 Q 5.80,20.06 5.18,18.98 L 3.32,15.77 Q 2.70,14.69 3.32,13.61 Z"/><path d="M 9.06,4.22 L 15.10,14.69"/><path d="M 5.96,19.79 L 12.00,9.32"/><path d="M 20.99,14.69 L 8.90,14.69"/></svg>"##;
     const ONEDRIVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#3897FF" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><path d="M 6.45,18.40 A 4.45,4.45 0 1,1 6.69,9.51 A 5.75,5.75 0 0,1 17.83,11.02 A 3.70,3.70 0 1,1 18.25,18.40 Z"/><path d="M 6.69,9.51 Q 8.19,9.59 21.32,16.77"/><path d="M 2.94,16.69 Q 16.34,11.19 17.83,11.02"/></svg>"##;
     if cloud != 1 && cloud != 3 {
@@ -681,12 +710,45 @@ unsafe fn draw_cloud_brand(rt: &ID2D1RenderTarget, cloud: u8, cx: f32, cy: f32) 
     let mut old = Default::default();
     rt.GetTransform(&mut old);
     // a largura visível dos dois SVGs igual à dos outros símbolos da barra lateral
-    let k = if google { 0.72 } else { 0.67 };
+    let k = if google { 0.72 } else { 0.67 } + if modern { 0.14 } else { 0.0 };
     let half = 12.0 * k;
     let m = comum::windows::Foundation::Numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: cx - half, M32: cy - half };
     rt.SetTransform(&(m * old));
     dc5.DrawSvgDocument(&doc);
     rt.SetTransform(&old);
+    true
+}
+unsafe fn draw_sidebar_symbol(rt: &ID2D1RenderTarget, b: &ID2D1Brush, entry: &SideEntry, cx: f32, cy: f32) -> bool {
+    let name = match entry.glyph {
+        0xE823 => "recents",
+        0xE71D => "applications",
+        0xE7F4 if entry.tag == VIEW_COMPUTER => "computer",
+        0xE7F4 => "desktop",
+        0xE8A5 => "documents",
+        0xE896 => "downloads",
+        0xE91B => "pictures",
+        0xE8D6 => "music",
+        0xE714 => "movies",
+        0xE80F => "home",
+        0xE753 if entry.cloud == 2 => "icloud",
+        0xEDA2 => "internal-drive",
+        0xE88E => "external-drive",
+        0xE968 => "remote-drive",
+        0xE8B7 => "folder",
+        _ => return false,
+    };
+    let Some(mask) = pack_bitmap(rt, SIDEBAR_DIR, name) else { return false };
+    let size = mask.GetPixelSize();
+    let scale = 24.0 / size.width.max(size.height) as f32;
+    let (w, h) = (size.width as f32 * scale, size.height as f32 * scale);
+    let dpi = s().scale;
+    let left = ((cx - w / 2.0) * dpi).round() / dpi;
+    let top = ((cy - h / 2.0) * dpi).round() / dpi;
+    let dest = rf(left, top, left + w, top + h);
+    let old = rt.GetAntialiasMode();
+    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    rt.FillOpacityMask(&mask, b, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&dest), None);
+    rt.SetAntialiasMode(old);
     true
 }
 pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1SolidColorBrush) {
@@ -720,6 +782,10 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
     }
     let leo_side = !tahoe && crate::leopard_theme();
     let dark = s().dark;
+    let blue = tahoe && dark && matches!(crate::tema().accent.as_str(), "" | "azul");
+    let icon_accent = if blue { rgb(16, 165, 255, 1.0) } else { crate::accent(dark) };
+    let icon_neutral = if dark { rgb(196, 195, 197, 1.0) } else { col(pal.text.r, pal.text.g, pal.text.b, 0.70) };
+    let modern_glyph = s().f.side_glyph.clone();
     let (side_f, hdr_f) = (s().f.side.clone(), s().f.side_hdr.clone());
     for k in 0..s().side.len() {
         let e = s().side[k].clone();
@@ -794,8 +860,14 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
             b.SetColor(&crate::rgb_u32(e.tag_color));
             rt.FillEllipse(&ell(pt(24.7 + dx, cy), 5.0, 5.0), b);
         } else {
-            // os ícones da barra lateral na cor de destaque, mais clara no escuro, como no Mac
-            b.SetColor(&crate::accent(dark));
+            let color = if tahoe && (e.fav < 0 || e.glyph == 0xE80F) {
+                icon_neutral
+            } else if blue && cur {
+                rgb(45, 179, 255, 1.0)
+            } else {
+                icon_accent
+            };
+            b.SetColor(&color);
             let pasta = [0xE7F4, 0xE8A5, 0xE896, 0xE91B, 0xE8D6, 0xE714, 0xE80F, 0xE8B7].contains(&e.glyph);
             let leo_icon = if leo_side {
                 Some(if e.tag == VIEW_COMPUTER {
@@ -827,7 +899,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 None
             };
             let ib = rf(16.7 + dx, cy - 8.0, 32.7 + dx, cy + 8.0);
-            if draw_cloud_brand(rt, e.cloud, 24.7 + dx, cy) {
+            let cx = 24.7 + dx;
+            if draw_cloud_brand(rt, e.cloud, cx, cy, tahoe) || (tahoe && draw_sidebar_symbol(rt, &bb, &e, cx, cy)) {
             } else if leo_icon.map(|n| draw_leo_png(rt, n, ib)).unwrap_or(false) {
             } else if leo_side && pasta {
                 draw_folder(rt, ib, if e.glyph == 0xE8B7 { 0 } else { e.glyph }, b);
@@ -835,7 +908,8 @@ pub unsafe fn draw_sidebar(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1Solid
                 if leo_side {
                     b.SetColor(&if cur { col(1.0, 1.0, 1.0, 1.0) } else { rgb(96, 110, 128, 1.0) });
                 }
-                draw_glyph(rt, e.glyph, rf(15.7 + dx, y, 33.7 + dx, y + srh), &bb, None);
+                let half = if tahoe { 10.0 } else { 9.0 };
+                draw_glyph(rt, e.glyph, rf(cx - half, y, cx + half, y + srh), &bb, tahoe.then_some(&modern_glyph));
             }
         }
         b.SetColor(&if tahoe && cur {
@@ -1143,8 +1217,74 @@ pub fn thumb_bucket() -> i32 {
 pub fn is_app_file(e: &Entry) -> bool {
     ["exe", "msi", "lnk", "url", "appref-ms"].contains(&ext_of(e).as_str())
 }
-/// Disco no estilo do Mac: caixa prateada achatada com faixa escura e luz.
-pub unsafe fn draw_drive(rt: &ID2D1RenderTarget, bx: RectF, b: &ID2D1SolidColorBrush) {
+fn drive_asset(kind: u32, leopard: bool) -> &'static str {
+    match kind {
+        DRIVE_CDROM => "CD",
+        DRIVE_REMOTE if leopard => "side rede",
+        DRIVE_REMOVABLE if leopard => "side removivel",
+        _ if leopard => "side disco",
+        _ => "HD",
+    }
+}
+
+fn tint_drive(px: &mut [u8], kind: u32) {
+    let tint = match kind {
+        DRIVE_REMOVABLE => [0.23, 0.76, 1.18],
+        DRIVE_REMOTE => [1.15, 0.84, 0.36],
+        _ => return,
+    };
+    for p in px.chunks_exact_mut(4) {
+        let light = 0.11 * p[0] as f32 + 0.59 * p[1] as f32 + 0.30 * p[2] as f32;
+        for (channel, factor) in tint.iter().enumerate() {
+            let color = 0.2 * p[channel] as f32 + 0.8 * light * factor;
+            p[channel] = color.round().min(p[3] as f32) as u8;
+        }
+    }
+}
+
+fn drive_bitmap(rt: &ID2D1RenderTarget, kind: u32, side: u32) -> Option<ID2D1Bitmap> {
+    let key = format!("drive:{kind}:{side}");
+    if let Some(bmp) = s().pack_bmps.get(&key) {
+        return bmp.clone();
+    }
+    let file = install_dir().join("icones/sequoia").join(format!("{}.png", drive_asset(kind, false)));
+    let bmp = scaled_png_pixels(&file, side).and_then(|(w, h, mut px)| {
+        tint_drive(&mut px, kind);
+        unsafe { bitmap_bgra(rt, w, h, &px) }
+    });
+    s().pack_bmps.insert(key, bmp.clone());
+    bmp
+}
+
+unsafe fn draw_drive(rt: &ID2D1RenderTarget, kind: u32, bx: RectF, b: &ID2D1SolidColorBrush) {
+    if !s().tahoe && crate::leopard_theme() && draw_leo_png(rt, drive_asset(kind, true), bx) {
+        return;
+    }
+    let side = (bx.right - bx.left).min(bx.bottom - bx.top);
+    let x = (bx.left + bx.right - side) * 0.5;
+    let y = (bx.top + bx.bottom - side) * 0.5;
+    let square = rf(x, y, x + side, y + side);
+    let pixels = (side * s().scale).ceil().clamp(1.0, 256.0) as u32;
+    let pixels = if pixels <= 64 { pixels } else { pixels.next_power_of_two() };
+    if let Some(bmp) = drive_bitmap(rt, kind, pixels) {
+        rt.DrawBitmap(&bmp, Some(&square), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+    } else {
+        draw_drive_fallback(rt, square, b);
+    }
+    if kind == DRIVE_REMOTE {
+        let c = pt(x + side * 0.74, y + side * 0.74);
+        let r = side * 0.22;
+        let stroke = (r * 0.15).max(0.8);
+        b.SetColor(&col(0.02, 0.36, 0.82, 1.0));
+        rt.FillEllipse(&ell(c, r, r), b);
+        b.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+        rt.DrawEllipse(&ell(c, r, r), b, stroke, None);
+        rt.DrawEllipse(&ell(c, r * 0.44, r), b, stroke, None);
+        rt.DrawLine(pt(c.x - r, c.y), pt(c.x + r, c.y), b, stroke, None);
+    }
+}
+
+unsafe fn draw_drive_fallback(rt: &ID2D1RenderTarget, bx: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = bx.right - bx.left;
     let h = w_ * 0.62;
     let (cx, bottom) = ((bx.left + bx.right) / 2.0, bx.bottom - w_ * 0.08);
@@ -1178,10 +1318,6 @@ pub fn thumb_alpha(key: &str) -> f32 {
     let a_ = a_.max(0.0);
     a_ * (2.0 - a_) // desacelera no fim
 }
-fn is_drive_root(p: &str) -> bool {
-    let b = p.as_bytes();
-    b.len() == 3 && b[1] == b':'
-}
 pub fn dim_color(mut c: D2D1_COLOR_F, hidden: bool, factor: f32) -> D2D1_COLOR_F {
     if hidden {
         c.a *= factor;
@@ -1190,25 +1326,15 @@ pub fn dim_color(mut c: D2D1_COLOR_F, hidden: bool, factor: f32) -> D2D1_COLOR_F
 }
 unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &ID2D1SolidColorBrush) {
     let tahoe = s().tahoe;
-    if !tahoe && crate::leopard_theme() {
-        // Leopard: discos e documentos com os ícones do 10.5
-        if e.dir && is_drive_root(&e.path) {
-            let pw = wz(&e.path);
-            let rem = comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&pw)) == 2;
-            if draw_leo_png(rt, if rem { "side removivel" } else { "side disco" }, ir) {
-                return;
-            }
-        }
-        if !e.dir {
-            let n = leopard::doc_icon(&e.name);
-            if !n.is_empty() && draw_leo_png(rt, n, ir) {
-                return;
-            }
-        }
-    }
     if e.dir && is_drive_root(&e.path) {
-        draw_drive(rt, ir, b);
+        draw_drive(rt, e.drive_type, ir, b);
         return;
+    }
+    if !e.dir && !tahoe && crate::leopard_theme() {
+        let n = leopard::doc_icon(&e.name);
+        if !n.is_empty() && draw_leo_png(rt, n, ir) {
+            return;
+        }
     }
     if e.dir && pastacor::draw(rt, &e.path, ir, tahoe) {
         return; // cor e símbolo escolhidos (Personalizar Pasta)
@@ -1270,6 +1396,10 @@ pub unsafe fn draw_entry_icon(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
 /// sem esmaecer os ocultos: o Quick Look mostra o arquivo em cheio (porte do GitHub PR #78)
 pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b: &ID2D1SolidColorBrush) {
     let tahoe = s().tahoe;
+    if e.dir && is_drive_root(&e.path) {
+        draw_drive(rt, e.drive_type, bx, b);
+        return;
+    }
     if e.dir && pastacor::draw(rt, &e.path, bx, tahoe) {
         return;
     }
@@ -1281,6 +1411,26 @@ pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b:
         return;
     }
     let big = format!("{}|G", e.key());
+    // Quick Look: a foto na resolução da tela (até 2560 px), não a miniatura de 512 ampliada (ficava borrada). Enquanto
+    // ela não chega, a de 512 fica no lugar; só uma fica guardada por vez (cada uma tem dezenas de MB)
+    let i = crate::quicklook::ql_item();
+    if s().ql && i >= 0 && s().items[i as usize].path == e.path && !s().kinds.contains_key(&e.key()) {
+        let q = format!("{}|Q", e.key());
+        if let Some(Some(bmp)) = crate::image_for(&q) {
+            let sz = bmp.GetPixelSize();
+            let k = ((bx.right - bx.left) / sz.width as f32).min((bx.bottom - bx.top) / sz.height as f32);
+            let (w_, h) = (sz.width as f32 * k, sz.height as f32 * k);
+            let (cx, cy) = ((bx.left + bx.right) / 2.0, (bx.top + bx.bottom) / 2.0);
+            rt.DrawBitmap(&bmp, Some(&rf(cx - w_ / 2.0, cy - h / 2.0, cx + w_ / 2.0, cy + h / 2.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            return;
+        }
+        if !s().requested.contains(&q) {
+            s().images.retain(|k, _| !k.ends_with("|Q"));
+            s().requested.retain(|k| !k.ends_with("|Q"));
+            s().requested.insert(q.clone());
+            crate::request_thumb(&e.path, &q, 2560);
+        }
+    }
     if let Some(Some(bmp)) = crate::image_for(&big) {
         let sz = bmp.GetPixelSize();
         let k = ((bx.right - bx.left) / sz.width as f32).min((bx.bottom - bx.top) / sz.height as f32);
@@ -1434,6 +1584,41 @@ pub fn hit_header(p: Ponto) -> Option<SortCol> {
 #[allow(unused)]
 fn _uso() {
     let _ = unsafe { GetTickCount() };
+}
+
+#[cfg(test)]
+mod drive_tests {
+    use super::*;
+    use comum::windows::Win32::System::WindowsProgramming::DRIVE_FIXED;
+
+    #[test]
+    fn only_volume_roots_get_drive_icons() {
+        for root in ["C:\\", "e:/", "T:\\"] {
+            assert!(is_drive_root(root));
+        }
+        for path in ["", "C:", "C:x", "C:\\x", "1:\\", "\\\\server\\share"] {
+            assert!(!is_drive_root(path));
+        }
+    }
+
+    #[test]
+    fn volumes_use_distinct_artwork() {
+        assert_eq!(drive_asset(DRIVE_FIXED, false), "HD");
+        assert_eq!(drive_asset(DRIVE_CDROM, false), "CD");
+        assert_eq!(drive_asset(DRIVE_REMOTE, true), "side rede");
+        assert_eq!(drive_asset(DRIVE_REMOVABLE, true), "side removivel");
+        let pixel = [120, 120, 120, 128];
+        let [fixed, usb, network] = [DRIVE_FIXED, DRIVE_REMOVABLE, DRIVE_REMOTE].map(|kind| {
+            let mut result = pixel;
+            tint_drive(&mut result, kind);
+            assert_eq!(result[3], pixel[3]);
+            assert!(result[..3].iter().all(|&c| c <= result[3]));
+            result
+        });
+        assert_eq!(fixed, pixel);
+        assert!(usb[2] > usb[1] && usb[1] > usb[0]);
+        assert!(network[0] > network[1] && network[1] > network[2]);
+    }
 }
 
 #[cfg(test)]

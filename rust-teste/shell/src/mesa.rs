@@ -538,6 +538,24 @@ fn bump_pulse() {
 unsafe extern "system" fn pulse_timer(_: HWND, _: u32, _: usize, _: u32) {
     bump_pulse();
 }
+/// arrastando um arquivo (SHDoDragDrop/DoDragDrop): o laço do arraste é do Windows e segura a thread da interface
+/// enquanto o botão está apertado. Sem avisar o vigia, um arraste demorado (mais de 15 s com o botão apertado)
+/// parecia um Shell travado e o vigia derrubava o Shell no meio do arraste
+pub fn arrastando(on: bool) {
+    static EV: AtomicIsize = AtomicIsize::new(0);
+    unsafe {
+        if EV.load(Ordering::Relaxed) == 0 {
+            let n = wz(&format!("SequoiaShellArraste-{}", GetCurrentProcessId()));
+            if let Ok(h) = CreateEventW(None, true, false, pc(&n)) {
+                EV.store(h.0 as isize, Ordering::Relaxed);
+            }
+        }
+        let h = HANDLE(EV.load(Ordering::Relaxed) as _);
+        if !h.is_invalid() {
+            let _ = if on { SetEvent(h) } else { ResetEvent(h) };
+        }
+    }
+}
 fn start_watchdog() {
     let st = s();
     unsafe {
@@ -962,7 +980,10 @@ fn arrange(forget_saved: bool) {
     // barra ainda sem o tamanho) vai para outro lugar só por enquanto: o lugar guardado não é apagado
     let mut provisorio: Vec<usize> = Vec::new();
     let lv = livre();
-    for i in 0..st.items.len() {
+    // quem já está na tela fica com a casa dele: um item novo com um lugar velho guardado (de um arquivo apagado com o
+    // mesmo nome) tomava a casa e o dono dela ia para o lugar do clique, parecendo que os dois trocaram de lugar
+    let ordem: Vec<usize> = (0..st.items.len()).filter(|&i| st.items[i].col >= 0).chain((0..st.items.len()).filter(|&i| st.items[i].col < 0)).collect();
+    for i in ordem {
         let it = &mut st.items[i];
         if forget_saved {
             (it.col, it.row, it.ox, it.oy) = (-1, -1, 0.0, 0.0);
@@ -1312,10 +1333,21 @@ fn reload() {
     }
 }
 fn queue_icons() {
+    queue_icons_em(false);
+}
+/// relê os ícones de todos sem tirar os atuais da tela (take_icons troca cada um quando o novo chega)
+fn renova_icones() {
+    ICON_GEN.fetch_add(1, Ordering::Relaxed);
+    for it in s().items.iter_mut() {
+        it.loading = false;
+    }
+    queue_icons_em(true);
+}
+fn queue_icons_em(todos: bool) {
     let st = s();
     let mut todo = Vec::new();
     for it in st.items.iter_mut() {
-        if !it.stack && it.px.is_empty() && !it.loading {
+        if !it.stack && (todos || it.px.is_empty()) && !it.loading {
             it.loading = true;
             todo.push((it.path.clone(), it.disco));
         }
@@ -1571,7 +1603,7 @@ unsafe fn draw_icons(rt: &ID2D1RenderTarget) {
             let mut tm = DWRITE_TEXT_METRICS::default();
             let _ = lay.GetMetrics(&mut tm);
             let h = tm.height.min(lb.bottom - lb.top);
-            br.SetColor(&col(0.04, 0.38, 0.88, 1.0));
+            br.SetColor(&ui::destaque_ou(col(0.04, 0.38, 0.88, 1.0)));
             rt.FillRoundedRectangle(&comum::rr(rf(lb.left + tm.left - 4.0 * k, lb.top - k, lb.left + tm.left + tm.width + 4.0 * k, lb.top + h + k), 4.0 * k, 4.0 * k), &br);
         } else if !claro {
             // sombra do nome, como no Mac
@@ -2208,6 +2240,29 @@ fn open_item(it: &Item) {
     if shell::open_calculator(&it.path) || nomes::abrir_no_app_mac(&it.path) {
         return;
     }
+    // programas e instaladores: pergunta antes de abrir (Abrir / Abrir como Administrador / Cancelar)
+    if !dir {
+        let alvo = if ext_of(&target) == ".lnk" { lnk_target(&it.path).unwrap_or_default() } else { String::new() };
+        let ext_exe = if alvo.is_empty() { ext_of(&target) } else { ext_of(&alvo) };
+        if [".exe", ".msi", ".bat", ".cmd", ".com", ".ps1"].contains(&ext_exe.as_str()) {
+            let icone = if alvo.is_empty() { target.clone() } else { alvo };
+            let (p, d) = (it.path.clone(), parent(&it.path));
+            crate::alertas::escolher(
+                &tr("Abrir “{}”?").replace("{}", &it.name),
+                &tr("Ele é um programa ou instalador e pode fazer alterações neste computador."),
+                &tr("Abrir"),
+                &tr("Cancelar"),
+                &tr("Abrir como Administrador"),
+                Box::new(move |r| match r {
+                    1 => shell::abrir(None, &p, "", &d, SW_SHOWNORMAL),
+                    2 => shell::abrir(Some("runas"), &p, "", &d, SW_SHOWNORMAL),
+                    _ => {}
+                }),
+                &icone,
+            );
+            return;
+        }
+    }
     shell::abrir(None, &it.path, "", &parent(&it.path), SW_SHOWNORMAL);
 }
 fn open_selection() {
@@ -2291,17 +2346,26 @@ fn new_folder(client: POINT) {
         log!("mesa: ERRO criando pasta ({e})");
         return;
     }
+    esquece_lugar(&p);
     let (c, r) = cell_at(client);
     st.drop_hint = POINT { x: c, y: r };
     st.drop_hint_at = unsafe { GetTickCount() };
     st.rename_after = lower(&p);
     reload();
 }
+/// o item criado agora nasce onde foi o clique, não no lugar guardado de um item antigo apagado com o mesmo nome
+fn esquece_lugar(p: &str) {
+    let st = s();
+    let k = lower(p);
+    st.pos.remove(&k);
+    st.off.remove(&k);
+}
 /// Novo Arquivo › (issue #454): o arquivo do tipo escolhido no lugar do clique, já com o nome em edição
 fn new_file(client: POINT, t: &comum::novoarq::Tipo) {
     let st = s();
     match comum::novoarq::criar(&st.user_desk, t) {
         Ok(p) => {
+            esquece_lugar(&p);
             let (c, r) = cell_at(client);
             st.drop_hint = POINT { x: c, y: r };
             st.drop_hint_at = unsafe { GetTickCount() };
@@ -2776,7 +2840,9 @@ fn start_drag(idx: usize) {
         let ib = icon_box(&st.items[idx]);
         st.grab = POINT { x: c.x - p.r.left - ib.left as i32, y: c.y - p.r.top - ib.top as i32 };
         imagem_do_arraste(&obj, &st.items[idx], st.grab, ib.right - ib.left);
+        arrastando(true);
         let _ = SHDoDragDrop(p.h, &obj, None, DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK);
+        arrastando(false);
     }
     st.drag_src = false;
     st.drag_anchor = -1;
@@ -2818,8 +2884,10 @@ fn item_menu(h: HWND, screen: POINT, idx: usize) {
         return;
     }
     if r.extra == 2 {
-        let n = comum::novoarq::fixar_no_launchpad(&paths);
-        log!("mesa: {n} de {} itens adicionados ao Launchpad", paths.len());
+        match comum::novoarq::fixar_no_launchpad(&paths) {
+            Ok(n) => log!("mesa: {n} de {} itens adicionados ao Launchpad", paths.len()),
+            Err(e) => log!("mesa: não gravou o Launchpad ({e})"),
+        }
         return;
     }
     if r.chosen || r.rename {
@@ -3393,6 +3461,15 @@ unsafe extern "system" fn desk_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> L
             }
             return LRESULT(0);
         }
+        // Alt+F4 com a mesa na frente (Discord, build-69): o DefWindowProc virava SC_CLOSE -> WM_CLOSE -> DestroyWindow,
+        // a janela da mesa sumia com todos os ícones e só o 2º Alt+F4 (já no Progman do Explorador) abria a "Desligar o
+        // Windows", que piscava antes do alerta do Mac. Agora a mesa nunca fecha: o Alt+F4 abre o Desligar daqui
+        // (desligar.rs). Quem destrói a mesa é o próprio Shell, com DestroyWindow direto
+        WM_SYSCOMMAND if (wp.0 & 0xFFF0) as u32 == SC_CLOSE => {
+            crate::desligar::alt_f4_na_mesa();
+            return LRESULT(0);
+        }
+        WM_CLOSE => return LRESULT(0),
         WM_DESTROY => {
             if is_primary {
                 let _ = RevokeDragDrop(h);
@@ -3937,9 +4014,9 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, wp: WPARAM, l: LPARAM) -> LR
                 let _ = SHChangeNotification_Unlock(lock);
             }
             if ev & (SHCNE_ASSOCCHANGED.0 | SHCNE_UPDATEIMAGE.0) as i32 != 0 {
-                forget_icons();
-                queue_icons();
-                redraw();
+                // o Lixo cheio/vazio manda UPDATEIMAGE a cada exclusão: apagar os ícones fazia a mesa inteira sumir por um
+                // instante até eles voltarem. Os antigos ficam na tela até os novos chegarem
+                renova_icones();
             }
             reload_logo(h);
             return LRESULT(0);
@@ -3999,6 +4076,9 @@ fn show_desktop_toggle() {
     unsafe {
         if !st.shown.iter().any(|h| IsWindow(*h).as_bool() && IsIconic(*h).as_bool()) {
             st.shown.clear();
+        }
+        if st.shown.is_empty() && crate::revelar::toggle() {
+            return;
         }
         if !st.shown.is_empty() {
             // devolve de trás para a frente: a que estava na frente termina na frente
@@ -4068,6 +4148,7 @@ fn show_desktop_toggle() {
             TRUE
         }
         let mode = if host.0.is_null() { SW_MINIMIZE } else { SW_SHOWMINNOACTIVE };
+        crate::genio::pause(1200); // todas de uma vez, sem o gênio (várias animações juntas travavam com Win+D repetido)
         let _ = EnumWindows(Some(cb), LPARAM(mode.0 as isize));
     }
 }
@@ -4413,6 +4494,8 @@ pub fn watchdog(args: &[String]) -> bool {
         };
         let mut done = false;
         // Shell travado: encerra e abre ele de novo (no lugar de devolver o Explorador)
+        // o novo Shell recebe --depois-de <pid>: com o PC ocupado o antigo pode levar mais de 5 s para sair e ainda segurar
+        // o mutex de instância única; sem isso o novo saía calado e ficava sem Shell nenhum
         let restart = |why: &str, done: &mut bool| {
             vlog(why);
             let killed = TerminateProcess(proc_, 1).is_ok();
@@ -4423,7 +4506,7 @@ pub fn watchdog(args: &[String]) -> bool {
             }
             let _ = SystemParametersInfoW(SPI_SETCURSORS, 0, None, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)); // o ponteiro pode ter ficado grande
             std::thread::sleep(std::time::Duration::from_millis(500));
-            if std::process::Command::new(&exe).current_dir(parent(&exe)).spawn().is_ok() {
+            if std::process::Command::new(&exe).arg("--depois-de").arg(pid.to_string()).current_dir(parent(&exe)).spawn().is_ok() {
                 vlog("Shell aberto de novo");
             } else {
                 vlog("não consegui abrir o Shell de novo; abrindo o Explorador");
@@ -4498,6 +4581,8 @@ pub fn watchdog(args: &[String]) -> bool {
             let _ = RegisterHotKey(None, 1, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, VK_F11.0 as u32);
             let hs = [ev, proc_];
             let mut hung_since = 0u32;
+            let mut arraste = HANDLE::default();
+            let mut arraste_desde = 0u32;
             loop {
                 r = MsgWaitForMultipleObjects(Some(&hs), false, 1000, QS_ALLINPUT);
                 if r == WAIT_OBJECT_0 || r.0 == WAIT_OBJECT_0.0 + 1 {
@@ -4518,6 +4603,25 @@ pub fn watchdog(args: &[String]) -> bool {
                     hung_since = 0;
                 }
                 last_loop = now;
+                // arraste de arquivo em andamento (até 2 min): a thread está no laço do Windows, não travada
+                if arraste.is_invalid() {
+                    arraste = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("SequoiaShellArraste-{pid}")))).unwrap_or_default();
+                }
+                if !arraste.is_invalid() && WaitForSingleObject(arraste, 0) == WAIT_OBJECT_0 {
+                    if arraste_desde == 0 {
+                        arraste_desde = now;
+                    }
+                    if now.wrapping_sub(arraste_desde) < 120_000 {
+                        pulse_since = now;
+                        hung_since = 0;
+                        if !pulse.is_null() {
+                            last_pulse = std::ptr::read_volatile(pulse);
+                        }
+                        continue;
+                    }
+                } else {
+                    arraste_desde = 0;
+                }
                 // pulso parado há 20 s: a interface está presa, mesmo respondendo a mensagens
                 if pulse.is_null() {
                     if pulse_map.is_invalid() {
@@ -4596,7 +4700,7 @@ pub fn watchdog(args: &[String]) -> bool {
                     let caiu = (codigo & 0xF000_0000) == 0xC000_0000 || codigo == 3;
                     if lived > 30.0 && (caiu || (winlogon_is_ours() && GetShellWindow().0.is_null())) {
                         vlog("reiniciando o Shell após queda");
-                        if std::process::Command::new(&exe).current_dir(parent(&exe)).spawn().is_err() && GetShellWindow().0.is_null() {
+                        if std::process::Command::new(&exe).arg("--depois-de").arg(pid.to_string()).current_dir(parent(&exe)).spawn().is_err() && GetShellWindow().0.is_null() {
                             start_explorer("vigia: o Shell não reabriu");
                         }
                     } else if GetShellWindow().0.is_null() {
@@ -4609,6 +4713,74 @@ pub fn watchdog(args: &[String]) -> bool {
             let _ = UnmapViewOfFile(MEMORY_MAPPED_VIEW_ADDRESS { Value: pulse as *mut _ });
         }
         for h in [pulse_map, proc_, ev] {
+            if !h.is_invalid() {
+                let _ = CloseHandle(h);
+            }
+        }
+    }
+    true
+}
+// ---------------------------------------------------------------------------
+// Vigia da partida: o vigia da mesa só começa no fim da partida (mesa::start). Se o Shell registrado como shell do
+// Windows caísse, travasse ou desistisse antes disso (Direct2D indisponível, janelas não criadas, pânico), ninguém
+// abria o Explorador e a tela ficava preta até reiniciar o PC. Este ajudante nasce logo no começo e só cuida disso.
+fn nome_pronta(pid: u32) -> Vec<u16> {
+    wz(&format!("SequoiaShellPartidaPronta-{pid}"))
+}
+/// no começo da partida: com o Shell registrado no Winlogon e sem Explorador, abre o vigia da partida
+pub fn vigia_partida_inicia() {
+    if shell::foto() || !winlogon_is_ours() || !explorer_progman().0.is_null() {
+        return;
+    }
+    unsafe {
+        let pid = GetCurrentProcessId();
+        // o evento fica aberto até o Shell sair (o vigia o abre pelo nome)
+        let _ = CreateEventW(None, true, false, pc(&nome_pronta(pid)));
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new(&exe).arg("--vigia-partida").arg(pid.to_string()).creation_flags(0x0800_0000).spawn();
+    }
+}
+/// fim da partida (o vigia da mesa já está de pé): o vigia da partida sai
+pub fn vigia_partida_pronta() {
+    unsafe {
+        if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, pc(&nome_pronta(GetCurrentProcessId()))) {
+            let _ = SetEvent(h);
+            let _ = CloseHandle(h);
+        }
+    }
+}
+/// WacOSShell.exe --vigia-partida <pid>: o Shell saiu antes de ficar pronto, ou ficou 2 min sem ficar pronto, e não há
+/// Explorador: abre o Explorador (encerrando o Shell preso) para a tela não ficar preta
+pub fn vigia_partida(args: &[String]) -> bool {
+    let Some(i) = args.iter().position(|a| a == "--vigia-partida") else { return false };
+    let pid: u32 = args.get(i + 1).and_then(|p| p.parse().ok()).unwrap_or(0);
+    unsafe {
+        let Ok(proc_) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_TERMINATE, false, pid) else { return true };
+        let pronta = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&nome_pronta(pid))).unwrap_or_default();
+        let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        let log_path = format!("{}\\shell.log", parent(&exe));
+        let vlog = |t: &str| {
+            use std::io::Write;
+            if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open(&log_path) {
+                let st = GetLocalTime();
+                let _ = writeln!(f, "{:02}:{:02}:{:02} vigia da partida: {t}", st.wHour, st.wMinute, st.wSecond);
+            }
+        };
+        let r = if pronta.is_invalid() { WaitForSingleObject(proc_, 120_000) } else { WaitForMultipleObjects(&[pronta, proc_], false, 120_000) };
+        let saiu = if pronta.is_invalid() { r == WAIT_OBJECT_0 } else { r.0 == WAIT_OBJECT_0.0 + 1 };
+        let pronto = !pronta.is_invalid() && r == WAIT_OBJECT_0;
+        if !pronto && GetSystemMetrics(SM_SHUTTINGDOWN) == 0 && explorer_progman().0.is_null() {
+            if saiu {
+                vlog("o Shell saiu antes de terminar a partida; abrindo o Explorador");
+            } else {
+                vlog("o Shell não terminou a partida em 2 min; encerrando e abrindo o Explorador");
+                let _ = TerminateProcess(proc_, 1);
+                WaitForSingleObject(proc_, 5000);
+            }
+            start_explorer("vigia da partida");
+        }
+        for h in [pronta, proc_] {
             if !h.is_invalid() {
                 let _ = CloseHandle(h);
             }

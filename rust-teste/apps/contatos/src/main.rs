@@ -181,6 +181,15 @@ fn sem_nome(s: &str) -> String {
     }
 }
 
+/// com os botões da janela à direita (semaforos_direita), a faixa da direita da barra unificada fica livre para eles
+fn recuo_dir() -> f32 {
+    if bar() > 0.0 && comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
+
 fn paint_golden() {
     a().hits.clear();
     let dark = dark();
@@ -212,7 +221,8 @@ fn paint_golden() {
     {
         let ed = tr("Editar");
         let w_ = 58f32.max(text_w(tf!(row), &ed) + 26.0);
-        let r = rf(sz.width - 10.0 - w_, 8.0, sz.width - 10.0, 44.0);
+        let d = recuo_dir();
+        let r = rf(sz.width - 10.0 - d - w_, 8.0, sz.width - 10.0 - d, 44.0);
         if c.is_some() {
             glass_button(r, true, false);
             text(&ed, tf!(center), r, white);
@@ -326,9 +336,12 @@ fn paint_golden() {
             text(&tr("Nenhum Contato"), tf!(center), rf(0.0, G_LIST, sbw, sz.height * 0.6), gray);
         }
     } else {
-        let sb = rf(114.0 - 18.5, 26.0 - 18.5, 114.0 + 18.5, 26.0 + 18.5);
+        // sem a barra lateral, o botão abre o canto: com os três botões à esquerda (faixa de 79 pt) ficava a 114; com
+        // semaforos_direita=1 a faixa não existe e ele volta para a margem de sempre
+        let sx = comum::semaforo::faixa_esq() + 35.0;
+        let sb = rf(sx - 18.5, 26.0 - 18.5, sx + 18.5, 26.0 + 18.5);
         glass_button(sb, true, false);
-        icon_sidebar(pt(114.0, 26.0), white);
+        icon_sidebar(pt(sx, 26.0), white);
         hit(8, 0, sb);
         bar_button(sb);
     }

@@ -4,8 +4,10 @@
 // 5 horas e o dia, com o custo estimado pelo preço da API. Os números vêm do ilha_claude.rs (só arquivos locais).
 
 const CLAUDE_COR: Cor = Cor { r: 0.851, g: 0.467, b: 0.341, a: 1.0 };
-const TM_CLAUDE: usize = 149;
-const WM_IL_CLAUDE: u32 = WM_APP + 32;
+// o 149 é o TM_SOME (ilha.rs), que vem antes no proc_: o timer da estrela era morto no primeiro tique
+const TM_CLAUDE: usize = 150;
+// o WM_APP + 32 é o WM_IL_LETRA (ilha.rs), que vem antes no proc_: os avisos do Claude nunca chegavam
+const WM_IL_CLAUDE: u32 = WM_APP + 12;
 /// o período armado do TM_CLAUDE (0 = desligado); re-armar a cada update_timers adiaria o disparo
 static RITMO_CLAUDE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 

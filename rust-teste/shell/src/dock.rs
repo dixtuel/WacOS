@@ -1935,14 +1935,29 @@ fn paint_back() {
             st.last_bg = rf(0.0, 0.0, 0.0, 0.0);
             return;
         }
+        let was_visible = IsWindowVisible(st.back).as_bool();
         let same = st.bg.left == st.last_bg.left && st.bg.top == st.last_bg.top && st.bg.right == st.last_bg.right && st.bg.bottom == st.last_bg.bottom;
-        if same && IsWindowVisible(st.back).as_bool() {
+        if same && was_visible {
             return;
         }
+        // Ao reaparecer (ex.: ocultar automático sobre app maximizado/tela cheia), garante que o Dock volte ao topo
+        // (o Windows pode rebaixar janelas TOPMOST atrás de apps DirectComposition/Mica em primeiro plano).
+        if !was_visible {
+            let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            menus_por_cima();
+        }
+        // Só posiciona o vidro atrás de thumb_wnd quando thumb_wnd está realmente visível; quando escondida,
+        // thumb_wnd fica no fundo da ordem Z e puxava o vidro do Dock para trás das janelas dos outros apps.
+        let after = if !st.thumb_wnd.0.is_null() && IsWindowVisible(st.thumb_wnd).as_bool() {
+            let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            st.thumb_wnd
+        } else {
+            st.icons
+        };
         st.last_bg = st.bg;
         let rad = dock_radius();
         if st.glass {
-            let _ = SetWindowPos(st.back, if st.thumb_wnd.0.is_null() { st.icons } else { st.thumb_wnd }, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             backdrop::set(st.back, w as f32, h as f32, rad * k, glass_tint());
             return;
         }
@@ -1952,7 +1967,7 @@ fn paint_back() {
         y += inn;
         w -= 2 * inn;
         h -= 2 * inn;
-        let _ = SetWindowPos(st.back, if st.thumb_wnd.0.is_null() { st.icons } else { st.thumb_wnd }, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        let _ = SetWindowPos(st.back, after, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         let Some(rt) = ui::begin(&mut st.sb, w, h, k) else { return };
         let dark = ui::dark();
         let mut fill = if dark { col(0.11, 0.11, 0.12, 0.30) } else { col(1.0, 1.0, 1.0, 0.20) };
@@ -2814,7 +2829,16 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
             }
             if (i as i32 == st.press && !st.dragging && GetKeyState(VK_LBUTTON.0 as i32) < 0) || i as i32 == st.drop_hit {
                 br.SetColor(&col(0.0, 0.0, 0.0, if i as i32 == st.drop_hit { 0.25 } else { 0.35 }));
-                rt.FillRoundedRectangle(&comum::rr(iw, art * 0.22, art * 0.22), &br);
+                if let Some(bb) = &b {
+                    // como no Mac, só o desenho do ícone escurece: o quadrado arredondado por cima aparecia como uma sombra
+                    // em volta dos ícones que não enchem a caixa (redondos, recortados)
+                    let modo = rt.GetAntialiasMode();
+                    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+                    rt.FillOpacityMask(bb, &br, D2D1_OPACITY_MASK_CONTENT_GRAPHICS, Some(&iw), None);
+                    rt.SetAntialiasMode(modo);
+                } else {
+                    rt.FillRoundedRectangle(&comum::rr(iw, art * 0.22, art * 0.22), &br);
+                }
             }
             rt.SetTransform(&dock_t);
         }
@@ -2839,14 +2863,15 @@ unsafe fn paint_on(rt: &ID2D1RenderTarget, k: f32, lbox: Option<LabelBox>) {
                         col(0.05, 0.07, 0.20, 0.85)
                     }
                 } else if dark {
-                    col(1.0, 1.0, 1.0, 0.55)
+                    col(1.0, 1.0, 1.0, 0.70) // Sequoia: cinza claro no escuro, como no Mac
                 } else {
-                    col(0.0, 0.0, 0.0, 0.50)
+                    col(0.0, 0.0, 0.0, 0.55)
                 });
                 // issue #444: "Grande" (dock_indicador_tamanho) para quem não enxerga o ponto do Mac
                 let grande = if st.indicador_grande { 1.7 } else { 1.0 };
-                let dr = (tile * if th { 0.028 } else { 0.034 }).max(1.25) * grande;
-                let dyy = bg.bottom - tile * if th { 0.088 } else { 0.068 };
+                // como no Mac: o ponto um pouco maior e um pouco mais alto, longe da borda de baixo do Dock (48 pt: ~4 pt de diâmetro)
+                let dr = (tile * if th { 0.038 } else { 0.042 }).max(1.5) * grande;
+                let dyy = bg.bottom - tile * if th { 0.12 } else { 0.10 };
                 if st.indicador == 1 {
                     let hw = tile * 0.16;
                     rt.FillRoundedRectangle(&comum::rr(rf(it.cx - hw, dyy - dr * 0.8, it.cx + hw, dyy + dr * 0.8), dr * 0.8, dr * 0.8), &br);
@@ -3312,9 +3337,13 @@ fn context_menu(i: usize) {
         let w = ap.wins[(id - 3000) as usize].hwnd;
         unsafe {
             if IsIconic(w).as_bool() {
-                shell::restaurar(w);
+                if !genio::restore_auto(w) {
+                    shell::restaurar(w);
+                    let _ = SetForegroundWindow(w);
+                }
+            } else {
+                let _ = SetForegroundWindow(w);
             }
-            let _ = SetForegroundWindow(w);
         }
     }
 }
@@ -3396,6 +3425,8 @@ fn background_menu(x: f32) {
     }
     if id == 2 {
         st.magnify = !st.magnify;
+        // como os outros itens deste menu: a escolha fica gravada, senão a próxima recarga dos ajustes a desfazia
+        shell::set_setting("ampliacao", if st.magnify { "1" } else { "0" });
     }
     if id == 3 {
         shell::open_settings("dock");
@@ -3831,11 +3862,21 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 }
                 return LRESULT(0);
             }
+            // o ponteiro acabou de entrar com a ampliação ligada: o Dock sobe para o topo antes de os ícones crescerem.
+            // Uma janela "sempre por cima" que veio para a frente depois do Dock (vídeo ou jogo em tela inteira, por
+            // exemplo) ficava por cima dele e os ícones ampliados apareciam cortados, embaixo dela
+            if st.magnify && st.mouse_x < 0.0 {
+                sobe_para_ampliar();
+            }
+            let entering = st.mouse_x < 0.0;
             st.mouse_x = x;
             st.last_mouse_x = x;
             // o ponteiro pode sair sem WM_MOUSELEAVE (depois do clique com captura, ou o Dock descendo por baixo dele
             // quando um app abre e ele se esconde): a ampliação ficava enorme. Uma olhada a cada 150 ms resolve
-            SetTimer(h, TIMER_SAIDA, 150, None);
+            if entering {
+                SetTimer(h, TIMER_SAIDA, 150, None);
+                keep_magnification_visible(st);
+            }
             if animating() {
                 ui::frame_clock(st.icons, WM_DOCKFRAME, true);
             }
@@ -3883,6 +3924,20 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             paint();
             return LRESULT(0);
         }
+        WM_CAPTURECHANGED if st.dragging || st.resizing || st.press >= 0 => {
+            // Outro aplicativo tomou a captura: não haverá botão solto para encerrar o arrasto.
+            st.resizing = false;
+            st.press = -1;
+            st.dragging = false;
+            st.drag_out = false;
+            st.drag_to = -1;
+            st.mouse_x = -1.0;
+            st.hover = -1;
+            arrasta_fim();
+            ui::frame_clock(st.icons, WM_DOCKFRAME, true);
+            paint();
+            return LRESULT(0);
+        }
         WM_LBUTTONUP => {
             if st.resizing {
                 st.resizing = false;
@@ -3892,11 +3947,11 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
                 paint();
                 return LRESULT(0);
             }
+            // ReleaseCapture também manda WM_CAPTURECHANGED; já consome o estado deste botão solto.
+            let p = std::mem::replace(&mut st.press, -1);
+            let dragging = std::mem::take(&mut st.dragging);
             let _ = ReleaseCapture();
-            let p = st.press;
-            st.press = -1;
-            if st.dragging {
-                st.dragging = false;
+            if dragging {
                 arrasta_fim();
                 if p >= 0 && st.items[p as usize].kind == Kind::App {
                     let ai = st.items[p as usize].app;
@@ -4000,6 +4055,7 @@ unsafe fn icons_proc_v(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
             if st.dragging || st.press >= 0 {
                 return LRESULT(0);
             }
+            keep_magnification_visible(st);
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
             let sob = WindowFromPoint(c);
@@ -4483,6 +4539,24 @@ pub fn create(hi: HINSTANCE) -> bool {
     }
     true
 }
+/// tela: de onde a janela minimizada `h` sai ao voltar pelo gênio (miniatura no Dock, ou ícone do app, ou alvo padrão)
+pub fn restore_origin(h: HWND) -> RECT {
+    if FUNDO.load(Ordering::Relaxed) == 0 && !EXTRA.get().is_empty() && !h.0.is_null() {
+        if let Some(v) = view_of_monitor(unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }) {
+            let _g = UseView::new(v);
+            return restore_origin(h);
+        }
+    }
+    if let Some(mw) = d().items.iter().find(|x| x.kind == Kind::MinWin && x.win == h).copied() {
+        let (sz, top) = (mw.size, d().bg.top + pad_top() + d().tile - mw.size);
+        return to_screen_rect(rf(mw.cx - sz / 2.0, top, mw.cx + sz / 2.0, top + sz));
+    }
+    let ic = app_icon_target(h);
+    if ic.right > ic.left {
+        return ic;
+    }
+    minimize_target(h)
+}
 /// tela: onde a janela minimizada vai parar (no ícone do app com dock_minimizar_no_icone)
 pub fn minimize_target(h: HWND) -> RECT {
     // PR #355: com um Dock em cada monitor, o do monitor da janela
@@ -4694,6 +4768,80 @@ pub fn external_drop(p: POINT) -> Option<i32> {
     }
     r
 }
+/// a ampliação começou: o Dock (vidro, ícones e miniaturas) e os menus do Shell vão para o topo da faixa "sempre por
+/// cima" só se alguma janela de outro programa estiver acima do Dock e cobrir a faixa dele. Diferente do raise(), as
+/// alheias não voltam por cima: enquanto o ponteiro está no Dock, os ícones ampliados precisam ficar visíveis
+fn sobe_para_ampliar() {
+    let st = d();
+    if st.icons.0.is_null() {
+        return;
+    }
+    unsafe {
+        let mut faixa = RECT::default();
+        let _ = GetWindowRect(st.icons, &mut faixa);
+        let eu = comum::windows::Win32::System::Threading::GetCurrentProcessId();
+        let mut cobre = false;
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        while !w.0.is_null() && w != st.icons {
+            if IsWindowVisible(w).as_bool() {
+                let mut pid = 0;
+                GetWindowThreadProcessId(w, Some(&mut pid));
+                let mut r = RECT::default();
+                let mut x = RECT::default();
+                if pid != eu && GetWindowRect(w, &mut r).is_ok() && IntersectRect(&mut x, &r, &faixa).as_bool() && !["tooltips_class32", "#32768"].contains(&shell::class_name(w).as_str()) {
+                    cobre = true;
+                    break;
+                }
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+        }
+        if !cobre {
+            return;
+        }
+        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        if !st.thumb_wnd.0.is_null() {
+            let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    menus_por_cima();
+}
+fn covers_magnification(area: RECT, window: RECT, class: &str) -> bool {
+    !matches!(class, "#32768" | "tooltips_class32" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+        && window.left.max(area.left) < window.right.min(area.right)
+        && window.top.max(area.top) < window.bottom.min(area.bottom)
+}
+
+fn keep_magnification_visible(st: &D) {
+    if !st.magnify || st.mouse_x < 0.0 || st.reveal < 0.5 || st.fullscreen || st.desligado || st.icons.0.is_null() {
+        return;
+    }
+    let area = to_screen_rect(rf(st.bg.left, 0.0, st.bg.right, st.bg.bottom));
+    unsafe {
+        let mut above = st.icons;
+        for _ in 0..256 {
+            let Ok(w) = GetWindow(above, GW_HWNDPREV) else { break };
+            if w.0.is_null() || w == st.icons {
+                break;
+            }
+            above = w;
+            if !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() || shell::nossa(w) {
+                continue;
+            }
+            let mut r = RECT::default();
+            if GetWindowRect(w, &mut r).is_err() || !covers_magnification(area, r, &shell::class_name(w)) {
+                continue;
+            }
+            let mut cloaked = 0u32;
+            let _ = DwmGetWindowAttribute(w, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut c_void, 4);
+            if cloaked == 0 {
+                raise_layers(st);
+                break;
+            }
+        }
+    }
+}
+
 /// por cima de janelas de tela inteira nossas (Launchpad)
 pub fn raise() {
     each(raise_v); // PR #355: em todos os Docks
@@ -4704,15 +4852,21 @@ fn raise_v() {
         return;
     }
     let alheias = shell::alheias_no_topo();
+    raise_layers(st);
+    shell::devolve_alheias(&alheias);
+}
+fn raise_layers(st: &D) {
     unsafe {
-        let _ = SetWindowPos(st.back, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         let _ = SetWindowPos(st.icons, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        if !st.thumb_wnd.0.is_null() {
+        let after = if !st.thumb_wnd.0.is_null() && IsWindowVisible(st.thumb_wnd).as_bool() {
             let _ = SetWindowPos(st.thumb_wnd, st.icons, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); // miniaturas acima do vidro
-        }
+            st.thumb_wnd
+        } else {
+            st.icons
+        };
+        let _ = SetWindowPos(st.back, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
     menus_por_cima();
-    shell::devolve_alheias(&alheias);
 }
 /// modo foto: o Dock desenhado na tela da foto (tela: px; escala), com o mouse opcional sobre um app (etiqueta e
 /// ampliação)
@@ -4751,6 +4905,26 @@ fn label_of_an_app_index_outside_the_list_is_empty() {
 #[cfg(test)]
 mod dock_physics_tests {
     use super::*;
+
+    #[test]
+    fn magnification_detects_overlap_above_the_glass() {
+        let area = RECT { left: 315, top: 873, right: 1605, bottom: 1074 };
+        let app = RECT { left: 0, top: 30, right: 1920, bottom: 985 };
+        assert!(covers_magnification(area, app, "Chrome_WidgetWin_1"));
+        assert!(!covers_magnification(area, RECT { bottom: area.top, ..app }, "App"));
+        assert!(!covers_magnification(area, RECT { left: area.right, ..app }, "App"));
+        for class in ["#32768", "tooltips_class32", "Shell_TrayWnd", "Shell_SecondaryTrayWnd"] {
+            assert!(!covers_magnification(area, app, class));
+        }
+    }
+
+    #[test]
+    fn magnification_handles_side_docks_on_negative_monitors() {
+        let area = RECT { left: -240, top: 220, right: 0, bottom: 880 };
+        let app = RECT { left: -1920, top: 0, right: -92, bottom: 1080 };
+        assert!(covers_magnification(area, app, "App"));
+        assert!(!covers_magnification(area, RECT { top: 881, ..app }, "App"));
+    }
 
     #[test]
     fn end_of_hop_lands_cleanly_at_ground() {

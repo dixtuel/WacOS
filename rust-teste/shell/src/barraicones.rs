@@ -101,20 +101,35 @@ fn builtin_svg(t: &TrayIcon) -> String {
     let f = format!("{}{slug}.svg", builtin_dir());
     if std::path::Path::new(&f).exists() { f } else { String::new() }
 }
+// a barra desenha os ícones a cada quadro: o resultado fica guardado para não consultar o disco toda vez
+// (com o disco ocupado, cada consulta chegou a travar a interface por mais de 1 s)
+thread_local! {
+    static CUSTOM: std::cell::RefCell<std::collections::HashMap<String, String>> = Default::default();
+}
+fn esquecer_custom() {
+    CUSTOM.with(|c| c.borrow_mut().clear());
+}
 fn custom_path(key: &str) -> String {
     let d = custom_dir();
     if key.is_empty() || d.is_empty() {
         return String::new();
     }
+    if let Some(f) = CUSTOM.with(|c| c.borrow().get(key).cloned()) {
+        return f;
+    }
+    let mut achado = String::new();
     for ext in ["svg", "png"] {
         let f = format!("{d}{key}.{ext}");
         if std::path::Path::new(&f).exists() {
-            return f;
+            achado = f;
+            break;
         }
     }
-    String::new()
+    CUSTOM.with(|c| c.borrow_mut().insert(key.to_string(), achado.clone()));
+    achado
 }
 fn delete_custom(key: &str) -> bool {
+    esquecer_custom();
     let d = custom_dir();
     if key.is_empty() || d.is_empty() {
         return false;
@@ -415,6 +430,7 @@ pub fn restore(t: &TrayIcon) {
     icons_changed();
 }
 fn save_custom(key: &str, src: &str) -> bool {
+    esquecer_custom();
     let d = custom_dir();
     if key.is_empty() || d.is_empty() {
         return false;

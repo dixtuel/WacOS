@@ -698,6 +698,19 @@ pub fn pausar(p: bool) {
         std::thread::spawn(hook_thread);
     }
 }
+/// Win+D: mostra ou restaura a mesa deslizando as janelas para as bordas pelo compositor; false se o revelar não está ativo
+pub fn toggle() -> bool {
+    let st = s();
+    if st.wnd.0.is_null() {
+        return false;
+    }
+    if st.revealed {
+        restore();
+        return true;
+    }
+    reveal();
+    st.revealed
+}
 /// outra janela veio para a frente (clicou na faixa de uma janela, Alt+Tab, Dock): todas voltam
 pub fn foreground(h: HWND) {
     let st = s();

@@ -123,6 +123,12 @@ fn marca_uso() {
 }
 /// 10 min sem uso de verdade: a escuta do nome fica com o reconhecimento do Windows
 fn whisper_ocioso() -> bool {
+    // (11/12/2026, "se reiniciar o app a escuta do nome para": o uso começa a contar agora. Sem isso, o
+    // WSERV_USO em 0 contra o GetTickCount64 do Windows (ligado há horas) já parecia 10 min de ociosidade no
+    // primeiro segundo, e a escuta do nome começava no reconhecimento do Windows, que não pegava o nome; ela
+    // só voltava ao Whisper depois que a pessoa usasse o assistente uma vez)
+    static INICIO: std::sync::Once = std::sync::Once::new();
+    INICIO.call_once(|| WSERV_USO.store(agora(), Ordering::SeqCst));
     agora().saturating_sub(WSERV_USO.load(Ordering::SeqCst)) > 10 * 60000
 }
 fn porta_livre() -> Option<u16> {
@@ -159,7 +165,7 @@ fn whisper_abre() -> std::result::Result<u16, String> {
     }
     let caminho = comum::whisper::caminho_modelo(&modelo);
     if !comum::whisper::modelo_instalado(&modelo) {
-        return Err("o modelo do Whisper não está baixado".into());
+        return Err(tr("o modelo do Whisper não está baixado"));
     }
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8).to_string();
     for (motor, exe) in comum::whisper::motores() {
@@ -203,7 +209,7 @@ fn whisper_abre() -> std::result::Result<u16, String> {
         let _ = ch.kill();
         let _ = ch.wait();
     }
-    Err("o Whisper não abriu".into())
+    Err(tr("o Whisper não abriu"))
 }
 /// fecha o servidor depois de 10 min sem uso
 fn whisper_vigia() {
@@ -272,7 +278,7 @@ fn whisper_texto(wav: &[u8], dica: &str) -> std::result::Result<String, String> 
         if let Some(mut w) = WSERV.lock().unwrap().take() {
             let _ = w.ch.kill();
         }
-        return Err(if st == 0 { "o Whisper não respondeu".into() } else { format!("Whisper HTTP {st}") });
+        return Err(if st == 0 { tr("o Whisper não respondeu") } else { format!("Whisper HTTP {st}") });
     }
     let t = siri::jle(&r, "text", 0).map(|x| x.0).unwrap_or_default().trim().to_string();
     let motor = WSERV.lock().unwrap().as_ref().map(|w| w.motor).unwrap_or("?");
@@ -290,7 +296,7 @@ fn limpa_whisper(t: &str) -> String {
 fn transcreve_groq(wav: &[u8]) -> std::result::Result<String, String> {
     let chave = siri::le_chave(CHAVE_GROQ);
     if chave.is_empty() {
-        return Err("sem a chave do Groq".into());
+        return Err(tr("sem a chave do Groq"));
     }
     let t0 = agora();
     let (bd, corpo) = multipart(&[("model", "whisper-large-v3-turbo".into()), ("response_format", "json".into()), ("temperature", "0".into()), ("language", idioma_whisper())], wav);
@@ -305,9 +311,9 @@ fn transcreve_groq(wav: &[u8]) -> std::result::Result<String, String> {
     if st != 200 {
         let e = siri::erro_do_servico(&String::from_utf8_lossy(&erro)).chars().take(140).collect::<String>();
         return Err(match st {
-            0 => "sem conexão".into(),
-            401 => "a chave do Groq não vale".into(),
-            429 => "limite do plano grátis do Groq".into(),
+            0 => tr("sem conexão"),
+            401 => tr("a chave do Groq não vale"),
+            429 => tr("limite do plano grátis do Groq"),
             _ => format!("Groq HTTP {st} {e}"),
         });
     }

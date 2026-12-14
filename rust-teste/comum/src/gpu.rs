@@ -72,10 +72,22 @@ pub fn compartilhar(d: ID3D11Device) -> ID3D11Device {
 pub fn trocar(d: ID3D11Device) {
     *COMPARTILHADO.lock().unwrap_or_else(|e| e.into_inner()) = Some(Compartilhado(d));
 }
-/// D3D11CreateDevice na placa da tela (ou no padrão, se não der), com suporte a BGRA; o do processo, se já houver
+/// D3D11CreateDevice na placa da tela (ou no padrão, se não der), com suporte a BGRA; o do processo, se já houver.
+/// Se o do processo caiu (driver reiniciado depois de um jogo, troca de placa) e ninguém trocou ainda, um novo
+/// fica no lugar: quem refaz o que perdeu (o vidro real) não recebe de volta o dispositivo morto
 pub fn criar_na_tela() -> Option<ID3D11Device> {
     if let Some(d) = compartilhado() {
-        return Some(d);
+        if unsafe { d.GetDeviceRemovedReason() }.is_ok() {
+            return Some(d);
+        }
+        let n = criar_novo()?;
+        unsafe {
+            if let Ok(mt) = n.cast::<ID3D11Multithread>() {
+                let _ = mt.SetMultithreadProtected(true);
+            }
+        }
+        trocar(n.clone());
+        return Some(n);
     }
     criar_novo().map(compartilhar)
 }

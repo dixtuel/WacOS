@@ -1,4 +1,7 @@
 pub fn add_months(year: u16, month: u16, day: u16, months: u16) -> (u16, u16, u16) {
+    if !(1..=12).contains(&month) {
+        return (year, month, day); // mês inválido: não calcula em cima de dado quebrado
+    }
     let index = month - 1 + months;
     let year = year + index / 12;
     let month = index % 12 + 1;

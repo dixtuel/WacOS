@@ -170,7 +170,7 @@ const SETTINGS: &[(&str, &str, &str)] = &[
     ("Contas de Internet", "email e-mail contas internet accounts mail", "contas"),
     ("Game Center", "jogos xbox games", "jogos"),
     ("iCloud", "onedrive nuvem backup cloud", "nuvem"),
-    ("Teclado", "repetição teclas digitação keyboard typing repeat", "teclado"),
+    ("Teclado", "repetição teclas digitação teclado de toque touch keyboard tabtip keyboard typing repeat", "teclado"),
     ("Mouse", "rastreamento clique rolagem pointer scroll tracking", "mouse"),
     ("Trackpad", "touchpad gestos gestures", "trackpad"),
     ("Impressoras e Scanners", "imprimir scanner printers print", "impressoras"),
@@ -243,6 +243,7 @@ const WIN_TOOLS: &[(&str, &str, &str, &str, &str)] = &[
     ("Configurações do Mouse", "Mouse settings", "ms-settings:mousetouchpad", "", "mouse speed velocidade scroll"),
     ("Configurações do Touchpad", "Touchpad settings", "ms-settings:devices-touchpad", "", "touchpad gestures gestos"),
     ("Digitação", "Typing settings", "ms-settings:typing", "", "keyboard teclado autocorrect"),
+    ("Teclado de Toque do Windows", "Windows Touch Keyboard", "touchkeyboard:", "", "touch keyboard teclado de toque tabtip on-screen keyboard"),
     ("Reprodução Automática", "AutoPlay settings", "ms-settings:autoplay", "", "autoplay usb"),
     ("Status da Rede", "Network status", "ms-settings:network-status", "", "internet rede network"),
     ("Configurações de Wi-Fi", "Wi-Fi settings", "ms-settings:network-wifi", "", "wifi wireless rede sem fio"),
@@ -632,9 +633,13 @@ fn palavras_casam(busca: &str, q: &str) -> bool {
     alguma
 }
 /// atalhos que não são apps (desinstaladores, manuais, sites)
-fn skip(n: &str) -> bool {
+fn skip(n: &str, parsing: &str) -> bool {
     let l = n.to_lowercase();
-    ["uninstall", "desinstalar", "remover ", "readme", "leia-me", "read me", "website", "manual", "documentation", "documentação", "release notes", "license", "licença"].iter().any(|w| l.contains(w))
+    if ["remover ", "readme", "leia-me", "read me", "website", "manual", "documentation", "documentação", "release notes", "license", "licença"].iter().any(|w| l.contains(w)) {
+        return true;
+    }
+    // desinstalador se reconhece pelo alvo do atalho: pelo nome, "Revo Uninstaller" (o app) sumia da busca
+    (l.contains("uninstall") || l.contains("desinstalar")) && apps::atalho_desinstalador(parsing)
 }
 // ---- o que o usuário mais usa (spotlight-uso.txt + UserAssist)
 #[derive(Clone, Default)]
@@ -884,6 +889,12 @@ fn abre_win(target: &str) {
     }
     let bytes = with_dados(|d| d.win_id.get(target).cloned()).unwrap_or_default();
     let t = target[WIN_PREFIXO.len()..].to_string();
+    if t == "touchkeyboard:" {
+        std::thread::spawn(|| {
+            comum::touch_keyboard::toggle();
+        });
+        return;
+    }
     std::thread::spawn(move || unsafe {
         let ci = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         let (arq, args) = t.split_once('|').map(|(a, b)| (a.to_string(), b.to_string())).unwrap_or((t.clone(), String::new()));
@@ -947,7 +958,7 @@ fn load_apps() {
                     CoTaskMemFree(Some(parse.0 as *const c_void));
                     // atalho do Menu Iniciar para um programa que não existe mais: fica de fora
                     let quebrado = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().get(2) == Some(&b'\\') && !std::path::Path::new(&p).exists();
-                    if !skip(&n) && !quebrado {
+                    if !skip(&n, &p) && !quebrado {
                         found.push(LApp { lower: fold(&n), name: n, parsing: p, ..Default::default() });
                     }
                 }
@@ -1373,8 +1384,9 @@ fn imagem_do_app(r: &Res, px: i32) -> Option<(ui::Img, bool)> {
 }
 /// a imagem do app, se é pequena e se é um ícone no formato do Mac (pacote ou ícone próprio, GitHub #69)
 fn imagem_do_app_mac(r: &Res, px: i32) -> Option<(ui::Img, bool, bool)> {
-    let exe = if r.target.to_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
-    let png = apps::pack_icon_by_name(&r.name, &exe);
+    let exe = if r.target.to_ascii_lowercase().ends_with(".exe") { r.target.clone() } else { String::new() };
+    let icon_exe = if exe.is_empty() { apps::apps_folder_icon_exe(&r.target) } else { String::new() };
+    let png = apps::launcher_icon_path(&r.name, &exe, &icon_exe);
     if let Some(mut i) = if png.is_empty() { None } else { ui::load_png(&png) } {
         if apps::is_custom_icon_path(&png) {
             ui::normalize_mac_icon(&mut i);
@@ -2415,12 +2427,12 @@ fn colors() -> Pal {
     let p = |a: [Cor; 8]| Pal { tint: a[0], text: a[1], text2: a[2], sep: a[3], sel: a[4], hi: a[5], card: a[6], place: a[7] };
     // macOS 27: sempre escuro e esfumado, com texto branco, também no modo claro
     if liquid::golden() {
-        return p([col(0.09, 0.07, 0.06, 0.42), col(1.0, 1.0, 1.0, 0.95), col(1.0, 1.0, 1.0, 0.55), col(1.0, 1.0, 1.0, 0.10), col(0.04, 0.45, 0.96, 1.0), col(1.0, 1.0, 1.0, 0.14), col(1.0, 1.0, 1.0, 0.08), col(1.0, 1.0, 1.0, 0.50)]);
+        return p([col(0.09, 0.07, 0.06, 0.42), col(1.0, 1.0, 1.0, 0.95), col(1.0, 1.0, 1.0, 0.55), col(1.0, 1.0, 1.0, 0.10), crate::ui::destaque_ou(col(0.04, 0.45, 0.96, 1.0)), col(1.0, 1.0, 1.0, 0.14), col(1.0, 1.0, 1.0, 0.08), col(1.0, 1.0, 1.0, 0.50)]);
     }
     if ui::dark() {
-        return p([col(0.12, 0.12, 0.13, 0.62), col(1.0, 1.0, 1.0, 0.92), col(1.0, 1.0, 1.0, 0.50), col(1.0, 1.0, 1.0, 0.10), col(0.04, 0.40, 0.86, 1.0), col(1.0, 1.0, 1.0, 0.12), col(1.0, 1.0, 1.0, 0.07), col(1.0, 1.0, 1.0, 0.32)]);
+        return p([col(0.12, 0.12, 0.13, 0.62), col(1.0, 1.0, 1.0, 0.92), col(1.0, 1.0, 1.0, 0.50), col(1.0, 1.0, 1.0, 0.10), crate::ui::destaque_ou(col(0.04, 0.40, 0.86, 1.0)), col(1.0, 1.0, 1.0, 0.12), col(1.0, 1.0, 1.0, 0.07), col(1.0, 1.0, 1.0, 0.32)]);
     }
-    p([col(0.97, 0.97, 0.98, 0.62), col(0.0, 0.0, 0.0, 0.86), col(0.0, 0.0, 0.0, 0.48), col(0.0, 0.0, 0.0, 0.10), col(0.04, 0.45, 0.93, 1.0), col(0.0, 0.0, 0.0, 0.09), col(1.0, 1.0, 1.0, 0.55), col(0.0, 0.0, 0.0, 0.28)])
+    p([col(0.97, 0.97, 0.98, 0.62), col(0.0, 0.0, 0.0, 0.86), col(0.0, 0.0, 0.0, 0.48), col(0.0, 0.0, 0.0, 0.10), crate::ui::destaque_ou(col(0.04, 0.45, 0.93, 1.0)), col(0.0, 0.0, 0.0, 0.09), col(1.0, 1.0, 1.0, 0.55), col(0.0, 0.0, 0.0, 0.28)])
 }
 unsafe fn text(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF, br: &ID2D1SolidColorBrush, c: Cor) {
     br.SetColor(&c);
@@ -3767,6 +3779,9 @@ fn open_row(rowi: i32, reveal: bool) {
         let _ = AllowSetForegroundWindow(ASFW_ANY);
     }
     close(false);
+    if r.kind != Kind::Ai {
+        shell::siri_sound("spotlight_enter", Some("Pop"));
+    }
     crate::apps::espera_abrir(); // o app aberto fica na frente quando o Spotlight some (issue #268)
     match r.kind {
         Kind::App => {
@@ -3866,7 +3881,9 @@ fn start_file_drag(h: HWND, rowi: i32) {
         }
         st.fpress = -1;
         st.file_drag = true;
+        crate::mesa::arrastando(true);
         let hr = SHDoDragDrop(h, &d, None, DROPEFFECT_COPY | DROPEFFECT_LINK);
+        crate::mesa::arrastando(false);
         st.file_drag = false;
         let eff = hr.as_ref().map(|e| e.0).unwrap_or(0);
         log!("spotlight: arrastou {path} -> efeito {eff}");
@@ -5111,6 +5128,9 @@ fn open_with(mode: i32) {
         st.prev_fg = if !fg.0.is_null() && pid != GetCurrentProcessId() { fg } else { HWND::default() };
         st.regrabs = 0;
         let _ = ShowWindow(st.wnd, SW_SHOW);
+    }
+    if !was_visible {
+        shell::siri_sound("spotlight_open", Some("Tink"));
     }
     grab(st.wnd);
     st.caret_on = true;

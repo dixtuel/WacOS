@@ -1033,25 +1033,31 @@ fn key_rect(k: &KeyDef) -> RectF {
     let y = top + k.row as f32 * (kh + gy);
     rf(x, y, x + kw, y + kh)
 }
+/// os três botões da janela: à esquerda ou, com semaforos_direita=1, no canto direito na ordem do Windows (minimizar,
+/// ampliar, fechar, o fechar na ponta). O desenho, o realce e o clique usam este ponto
 fn light_center(k: i32) -> Ponto {
+    let wd = client().0;
     if leo() {
-        pt(14.5 + k as f32 * 21.0, 11.0)
+        pt(semaforo::luz_x(k, wd, 14.5, 21.0), 11.0)
     } else {
-        pt(23.0 + k as f32 * 23.0, 25.0)
+        pt(semaforo::luz_x(k, wd, 23.0, 23.0), 25.0)
     }
 }
 fn side_btn_center() -> Ponto {
     if leo() {
-        pt(client().0 - 34.0, 11.0)
+        let recuo = if semaforo::direita() { semaforo::faixa_botoes(14.5, 21.0, 7.0) } else { 0.0 };
+        pt(client().0 - 34.0 - recuo, 11.0)
     } else {
         pt(side() + if a().mode == Mode::Basic { 123.5 } else { 105.5 }, 26.0)
     }
 }
 fn mode_btn_center() -> Ponto {
+    // semaforos_direita=1: o botão do modo sai de baixo dos três botões, que agora ficam na ponta direita
+    let recuo = if semaforo::direita() { semaforo::faixa_botoes(23.0, 23.0, 7.0) + 4.0 } else { 0.0 };
     if leo() {
-        pt(client().0 - 13.0, 11.0)
+        pt(client().0 - 13.0 - recuo, 11.0)
     } else {
-        pt(client().0 - 26.5, 26.0)
+        pt(client().0 - 26.5 - recuo, 26.0)
     }
 }
 fn hist_rect(i: usize) -> RectF {
@@ -3249,7 +3255,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: if m == WM_NCMOUSEMOVE { TME_LEAVE | TME_NONCLIENT } else { TME_LEAVE }, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
                 let tg = hit_target(p);
-                let hl = p.x < 82.0 && p.y < TB;
+                let hl = p.y < TB && (0..3).any(|k| (p.x - light_center(k).x).abs() <= 10.0);
                 if tg != a().hover || hl != a().hover_lights {
                     a().hover = tg;
                     a().hover_lights = hl;

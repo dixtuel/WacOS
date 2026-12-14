@@ -87,16 +87,91 @@ impl Default for Cell {
 }
 type Line = Vec<Cell>;
 
+// Widths must match tmux/conhost or the cursor drifts: East Asian Width W/F = 2, combining marks = 0 (Unicode 16 tables).
+const LARGOS: &[(u32, u32)] = &[
+    (0x1100, 0x115F), (0x231A, 0x231B), (0x2329, 0x232A), (0x23E9, 0x23EC), (0x23F0, 0x23F0), (0x23F3, 0x23F3), (0x25FD, 0x25FE), (0x2614, 0x2615),
+    (0x2630, 0x2637), (0x2648, 0x2653), (0x267F, 0x267F), (0x268A, 0x268F), (0x2693, 0x2693), (0x26A1, 0x26A1), (0x26AA, 0x26AB), (0x26BD, 0x26BE),
+    (0x26C4, 0x26C5), (0x26CE, 0x26CE), (0x26D4, 0x26D4), (0x26EA, 0x26EA), (0x26F2, 0x26F3), (0x26F5, 0x26F5), (0x26FA, 0x26FA), (0x26FD, 0x26FD),
+    (0x2705, 0x2705), (0x270A, 0x270B), (0x2728, 0x2728), (0x274C, 0x274C), (0x274E, 0x274E), (0x2753, 0x2755), (0x2757, 0x2757), (0x2795, 0x2797),
+    (0x27B0, 0x27B0), (0x27BF, 0x27BF), (0x2B1B, 0x2B1C), (0x2B50, 0x2B50), (0x2B55, 0x2B55), (0x2E80, 0x2E99), (0x2E9B, 0x2EF3), (0x2F00, 0x2FD5),
+    (0x2FF0, 0x303E), (0x3041, 0x3096), (0x3099, 0x30FF), (0x3105, 0x312F), (0x3131, 0x318E), (0x3190, 0x31E5), (0x31EF, 0x321E), (0x3220, 0x3247),
+    (0x3250, 0xA48C), (0xA490, 0xA4C6), (0xA960, 0xA97C), (0xAC00, 0xD7A3), (0xF900, 0xFAFF), (0xFE10, 0xFE19), (0xFE30, 0xFE52), (0xFE54, 0xFE66),
+    (0xFE68, 0xFE6B), (0xFF01, 0xFF60), (0xFFE0, 0xFFE6), (0x16FE0, 0x16FE4), (0x16FF0, 0x16FF1), (0x17000, 0x187F7), (0x18800, 0x18CD5), (0x18CFF, 0x18D08),
+    (0x1AFF0, 0x1AFF3), (0x1AFF5, 0x1AFFB), (0x1AFFD, 0x1AFFE), (0x1B000, 0x1B122), (0x1B132, 0x1B132), (0x1B150, 0x1B152), (0x1B155, 0x1B155), (0x1B164, 0x1B167),
+    (0x1B170, 0x1B2FB), (0x1D300, 0x1D356), (0x1D360, 0x1D376), (0x1F004, 0x1F004), (0x1F0CF, 0x1F0CF), (0x1F18E, 0x1F18E), (0x1F191, 0x1F19A), (0x1F200, 0x1F202),
+    (0x1F210, 0x1F23B), (0x1F240, 0x1F248), (0x1F250, 0x1F251), (0x1F260, 0x1F265), (0x1F300, 0x1F320), (0x1F32D, 0x1F335), (0x1F337, 0x1F37C), (0x1F37E, 0x1F393),
+    (0x1F3A0, 0x1F3CA), (0x1F3CF, 0x1F3D3), (0x1F3E0, 0x1F3F0), (0x1F3F4, 0x1F3F4), (0x1F3F8, 0x1F43E), (0x1F440, 0x1F440), (0x1F442, 0x1F4FC), (0x1F4FF, 0x1F53D),
+    (0x1F54B, 0x1F54E), (0x1F550, 0x1F567), (0x1F57A, 0x1F57A), (0x1F595, 0x1F596), (0x1F5A4, 0x1F5A4), (0x1F5FB, 0x1F64F), (0x1F680, 0x1F6C5), (0x1F6CC, 0x1F6CC),
+    (0x1F6D0, 0x1F6D2), (0x1F6D5, 0x1F6D7), (0x1F6DC, 0x1F6DF), (0x1F6EB, 0x1F6EC), (0x1F6F4, 0x1F6FC), (0x1F7E0, 0x1F7EB), (0x1F7F0, 0x1F7F0), (0x1F90C, 0x1F93A),
+    (0x1F93C, 0x1F945), (0x1F947, 0x1F9FF), (0x1FA70, 0x1FA7C), (0x1FA80, 0x1FA89), (0x1FA8F, 0x1FAC6), (0x1FACE, 0x1FADC), (0x1FADF, 0x1FAE9), (0x1FAF0, 0x1FAF8),
+    (0x20000, 0x2FFFD), (0x30000, 0x3FFFD),
+];
+const ZERO: &[(u32, u32)] = &[
+    (0x300, 0x36F), (0x483, 0x489), (0x591, 0x5BD), (0x5BF, 0x5BF), (0x5C1, 0x5C2), (0x5C4, 0x5C5), (0x5C7, 0x5C7), (0x610, 0x61A),
+    (0x64B, 0x65F), (0x670, 0x670), (0x6D6, 0x6DC), (0x6DF, 0x6E4), (0x6E7, 0x6E8), (0x6EA, 0x6ED), (0x711, 0x711), (0x730, 0x74A),
+    (0x7A6, 0x7B0), (0x7EB, 0x7F3), (0x7FD, 0x7FD), (0x816, 0x819), (0x81B, 0x823), (0x825, 0x827), (0x829, 0x82D), (0x859, 0x85B),
+    (0x897, 0x89F), (0x8CA, 0x8E1), (0x8E3, 0x902), (0x93A, 0x93A), (0x93C, 0x93C), (0x941, 0x948), (0x94D, 0x94D), (0x951, 0x957),
+    (0x962, 0x963), (0x981, 0x981), (0x9BC, 0x9BC), (0x9C1, 0x9C4), (0x9CD, 0x9CD), (0x9E2, 0x9E3), (0x9FE, 0x9FE), (0xA01, 0xA02),
+    (0xA3C, 0xA3C), (0xA41, 0xA42), (0xA47, 0xA48), (0xA4B, 0xA4D), (0xA51, 0xA51), (0xA70, 0xA71), (0xA75, 0xA75), (0xA81, 0xA82),
+    (0xABC, 0xABC), (0xAC1, 0xAC5), (0xAC7, 0xAC8), (0xACD, 0xACD), (0xAE2, 0xAE3), (0xAFA, 0xAFF), (0xB01, 0xB01), (0xB3C, 0xB3C),
+    (0xB3F, 0xB3F), (0xB41, 0xB44), (0xB4D, 0xB4D), (0xB55, 0xB56), (0xB62, 0xB63), (0xB82, 0xB82), (0xBC0, 0xBC0), (0xBCD, 0xBCD),
+    (0xC00, 0xC00), (0xC04, 0xC04), (0xC3C, 0xC3C), (0xC3E, 0xC40), (0xC46, 0xC48), (0xC4A, 0xC4D), (0xC55, 0xC56), (0xC62, 0xC63),
+    (0xC81, 0xC81), (0xCBC, 0xCBC), (0xCBF, 0xCBF), (0xCC6, 0xCC6), (0xCCC, 0xCCD), (0xCE2, 0xCE3), (0xD00, 0xD01), (0xD3B, 0xD3C),
+    (0xD41, 0xD44), (0xD4D, 0xD4D), (0xD62, 0xD63), (0xD81, 0xD81), (0xDCA, 0xDCA), (0xDD2, 0xDD4), (0xDD6, 0xDD6), (0xE31, 0xE31),
+    (0xE34, 0xE3A), (0xE47, 0xE4E), (0xEB1, 0xEB1), (0xEB4, 0xEBC), (0xEC8, 0xECE), (0xF18, 0xF19), (0xF35, 0xF35), (0xF37, 0xF37),
+    (0xF39, 0xF39), (0xF71, 0xF7E), (0xF80, 0xF84), (0xF86, 0xF87), (0xF8D, 0xF97), (0xF99, 0xFBC), (0xFC6, 0xFC6), (0x102D, 0x1030),
+    (0x1032, 0x1037), (0x1039, 0x103A), (0x103D, 0x103E), (0x1058, 0x1059), (0x105E, 0x1060), (0x1071, 0x1074), (0x1082, 0x1082), (0x1085, 0x1086),
+    (0x108D, 0x108D), (0x109D, 0x109D), (0x1160, 0x11FF), (0x135D, 0x135F), (0x1712, 0x1714), (0x1732, 0x1733), (0x1752, 0x1753), (0x1772, 0x1773),
+    (0x17B4, 0x17B5), (0x17B7, 0x17BD), (0x17C6, 0x17C6), (0x17C9, 0x17D3), (0x17DD, 0x17DD), (0x180B, 0x180D), (0x180F, 0x180F), (0x1885, 0x1886),
+    (0x18A9, 0x18A9), (0x1920, 0x1922), (0x1927, 0x1928), (0x1932, 0x1932), (0x1939, 0x193B), (0x1A17, 0x1A18), (0x1A1B, 0x1A1B), (0x1A56, 0x1A56),
+    (0x1A58, 0x1A5E), (0x1A60, 0x1A60), (0x1A62, 0x1A62), (0x1A65, 0x1A6C), (0x1A73, 0x1A7C), (0x1A7F, 0x1A7F), (0x1AB0, 0x1ACE), (0x1B00, 0x1B03),
+    (0x1B34, 0x1B34), (0x1B36, 0x1B3A), (0x1B3C, 0x1B3C), (0x1B42, 0x1B42), (0x1B6B, 0x1B73), (0x1B80, 0x1B81), (0x1BA2, 0x1BA5), (0x1BA8, 0x1BA9),
+    (0x1BAB, 0x1BAD), (0x1BE6, 0x1BE6), (0x1BE8, 0x1BE9), (0x1BED, 0x1BED), (0x1BEF, 0x1BF1), (0x1C2C, 0x1C33), (0x1C36, 0x1C37), (0x1CD0, 0x1CD2),
+    (0x1CD4, 0x1CE0), (0x1CE2, 0x1CE8), (0x1CED, 0x1CED), (0x1CF4, 0x1CF4), (0x1CF8, 0x1CF9), (0x1DC0, 0x1DFF), (0x200B, 0x200D), (0x2060, 0x2060),
+    (0x20D0, 0x20F0), (0x2CEF, 0x2CF1), (0x2D7F, 0x2D7F), (0x2DE0, 0x2DFF), (0x302A, 0x302D), (0x3099, 0x309A), (0xA66F, 0xA672), (0xA674, 0xA67D),
+    (0xA69E, 0xA69F), (0xA6F0, 0xA6F1), (0xA802, 0xA802), (0xA806, 0xA806), (0xA80B, 0xA80B), (0xA825, 0xA826), (0xA82C, 0xA82C), (0xA8C4, 0xA8C5),
+    (0xA8E0, 0xA8F1), (0xA8FF, 0xA8FF), (0xA926, 0xA92D), (0xA947, 0xA951), (0xA980, 0xA982), (0xA9B3, 0xA9B3), (0xA9B6, 0xA9B9), (0xA9BC, 0xA9BD),
+    (0xA9E5, 0xA9E5), (0xAA29, 0xAA2E), (0xAA31, 0xAA32), (0xAA35, 0xAA36), (0xAA43, 0xAA43), (0xAA4C, 0xAA4C), (0xAA7C, 0xAA7C), (0xAAB0, 0xAAB0),
+    (0xAAB2, 0xAAB4), (0xAAB7, 0xAAB8), (0xAABE, 0xAABF), (0xAAC1, 0xAAC1), (0xAAEC, 0xAAED), (0xAAF6, 0xAAF6), (0xABE5, 0xABE5), (0xABE8, 0xABE8),
+    (0xABED, 0xABED), (0xFB1E, 0xFB1E), (0xFE00, 0xFE0F), (0xFE20, 0xFE2F), (0xFEFF, 0xFEFF), (0x101FD, 0x101FD), (0x102E0, 0x102E0), (0x10376, 0x1037A),
+    (0x10A01, 0x10A03), (0x10A05, 0x10A06), (0x10A0C, 0x10A0F), (0x10A38, 0x10A3A), (0x10A3F, 0x10A3F), (0x10AE5, 0x10AE6), (0x10D24, 0x10D27), (0x10D69, 0x10D6D),
+    (0x10EAB, 0x10EAC), (0x10EFC, 0x10EFF), (0x10F46, 0x10F50), (0x10F82, 0x10F85), (0x11001, 0x11001), (0x11038, 0x11046), (0x11070, 0x11070), (0x11073, 0x11074),
+    (0x1107F, 0x11081), (0x110B3, 0x110B6), (0x110B9, 0x110BA), (0x110C2, 0x110C2), (0x11100, 0x11102), (0x11127, 0x1112B), (0x1112D, 0x11134), (0x11173, 0x11173),
+    (0x11180, 0x11181), (0x111B6, 0x111BE), (0x111C9, 0x111CC), (0x111CF, 0x111CF), (0x1122F, 0x11231), (0x11234, 0x11234), (0x11236, 0x11237), (0x1123E, 0x1123E),
+    (0x11241, 0x11241), (0x112DF, 0x112DF), (0x112E3, 0x112EA), (0x11300, 0x11301), (0x1133B, 0x1133C), (0x11340, 0x11340), (0x11366, 0x1136C), (0x11370, 0x11374),
+    (0x113BB, 0x113C0), (0x113CE, 0x113CE), (0x113D0, 0x113D0), (0x113D2, 0x113D2), (0x113E1, 0x113E2), (0x11438, 0x1143F), (0x11442, 0x11444), (0x11446, 0x11446),
+    (0x1145E, 0x1145E), (0x114B3, 0x114B8), (0x114BA, 0x114BA), (0x114BF, 0x114C0), (0x114C2, 0x114C3), (0x115B2, 0x115B5), (0x115BC, 0x115BD), (0x115BF, 0x115C0),
+    (0x115DC, 0x115DD), (0x11633, 0x1163A), (0x1163D, 0x1163D), (0x1163F, 0x11640), (0x116AB, 0x116AB), (0x116AD, 0x116AD), (0x116B0, 0x116B5), (0x116B7, 0x116B7),
+    (0x1171D, 0x1171D), (0x1171F, 0x1171F), (0x11722, 0x11725), (0x11727, 0x1172B), (0x1182F, 0x11837), (0x11839, 0x1183A), (0x1193B, 0x1193C), (0x1193E, 0x1193E),
+    (0x11943, 0x11943), (0x119D4, 0x119D7), (0x119DA, 0x119DB), (0x119E0, 0x119E0), (0x11A01, 0x11A0A), (0x11A33, 0x11A38), (0x11A3B, 0x11A3E), (0x11A47, 0x11A47),
+    (0x11A51, 0x11A56), (0x11A59, 0x11A5B), (0x11A8A, 0x11A96), (0x11A98, 0x11A99), (0x11C30, 0x11C36), (0x11C38, 0x11C3D), (0x11C3F, 0x11C3F), (0x11C92, 0x11CA7),
+    (0x11CAA, 0x11CB0), (0x11CB2, 0x11CB3), (0x11CB5, 0x11CB6), (0x11D31, 0x11D36), (0x11D3A, 0x11D3A), (0x11D3C, 0x11D3D), (0x11D3F, 0x11D45), (0x11D47, 0x11D47),
+    (0x11D90, 0x11D91), (0x11D95, 0x11D95), (0x11D97, 0x11D97), (0x11EF3, 0x11EF4), (0x11F00, 0x11F01), (0x11F36, 0x11F3A), (0x11F40, 0x11F40), (0x11F42, 0x11F42),
+    (0x11F5A, 0x11F5A), (0x13440, 0x13440), (0x13447, 0x13455), (0x1611E, 0x16129), (0x1612D, 0x1612F), (0x16AF0, 0x16AF4), (0x16B30, 0x16B36), (0x16F4F, 0x16F4F),
+    (0x16F8F, 0x16F92), (0x16FE4, 0x16FE4), (0x1BC9D, 0x1BC9E), (0x1CF00, 0x1CF2D), (0x1CF30, 0x1CF46), (0x1D167, 0x1D169), (0x1D17B, 0x1D182), (0x1D185, 0x1D18B),
+    (0x1D1AA, 0x1D1AD), (0x1D242, 0x1D244), (0x1DA00, 0x1DA36), (0x1DA3B, 0x1DA6C), (0x1DA75, 0x1DA75), (0x1DA84, 0x1DA84), (0x1DA9B, 0x1DA9F), (0x1DAA1, 0x1DAAF),
+    (0x1E000, 0x1E006), (0x1E008, 0x1E018), (0x1E01B, 0x1E021), (0x1E023, 0x1E024), (0x1E026, 0x1E02A), (0x1E08F, 0x1E08F), (0x1E130, 0x1E136), (0x1E2AE, 0x1E2AE),
+    (0x1E2EC, 0x1E2EF), (0x1E4EC, 0x1E4EF), (0x1E5EE, 0x1E5EF), (0x1E8D0, 0x1E8D6), (0x1E944, 0x1E94A), (0xE0100, 0xE01EF),
+];
 fn char_width(c: char) -> i32 {
     let c = c as u32;
-    if (0x300..=0x36F).contains(&c) || c == 0x200B || c == 0x200D || (0xFE00..=0xFE0F).contains(&c) {
-        return 0;
+    if c < 0x300 {
+        return 1;
     }
-    let largo = [(0x1100, 0x115F), (0x2E80, 0xA4CF), (0xAC00, 0xD7A3), (0xF900, 0xFAFF), (0xFE30, 0xFE4F), (0xFF00, 0xFF60), (0xFFE0, 0xFFE6), (0x1F300, 0x1FAFF), (0x20000, 0x3FFFD)];
-    if largo.iter().any(|&(a, b)| (a..=b).contains(&c)) {
+    let em = |t: &[(u32, u32)]| t.binary_search_by(|&(a, b)| if b < c { std::cmp::Ordering::Less } else if a > c { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal }).is_ok();
+    if em(ZERO) {
+        0
+    } else if em(LARGOS) {
         2
     } else {
         1
+    }
+}
+
+#[test]
+fn char_width_matches_tmux() {
+    for (c, w) in [('a', 1), ('\u{301}', 0), ('中', 2), ('한', 2), ('😀', 2), ('✅', 2), ('⏺', 1), ('✻', 1), ('▛', 1), ('\u{e0a0}', 1)] {
+        assert_eq!(char_width(c), w, "{c:?}");
     }
 }
 
@@ -119,6 +194,8 @@ struct Screen {
     auto_wrap: bool,
     app_cursor: bool,
     bracketed_paste: bool,
+    mouse: u16,
+    mouse_sgr: bool,
     top: i32,
     bottom: i32,
     pen: Cell,
@@ -307,6 +384,7 @@ struct Parser {
     st: St,
     params: String,
     privc: u8,
+    inter: bool,
     osc: Vec<u8>,
     utf8: Vec<u8>,
     need: i32,
@@ -327,6 +405,8 @@ struct App {
     base: f32,
     active: bool,
     hover_lights: bool,
+    mouse_last: POINT,
+    mouse_down: bool,
     shown: bool,
     view: i32,
     selecting: bool,
@@ -440,6 +520,8 @@ fn csi(fin: u8) {
                 7 => s.auto_wrap = on,
                 1 => s.app_cursor = on,
                 2004 => s.bracketed_paste = on,
+                1000 | 1002 | 1003 => s.mouse = if on { m as u16 } else { 0 },
+                1006 => s.mouse_sgr = on,
                 1049 | 1047 | 47 => {
                     if on && !s.use_alt {
                         if m == 1049 {
@@ -470,10 +552,14 @@ fn csi(fin: u8) {
         }
         return;
     }
+    // CSI < u (kitty keyboard pop, sent by Claude Code) would otherwise hit 'u' and restore a stale cursor
+    if a().ps.privc != 0 || a().ps.inter {
+        return;
+    }
     let (cy, cx) = (s.cy as usize, s.cx as usize);
     match fin {
-        b'A' => s.cy = (if s.cy == s.top { s.top } else { 0 }).max(s.cy - pp(0, 1)),
-        b'B' | b'e' => s.cy = (s.rows - 1).min(s.cy + pp(0, 1)),
+        b'A' => s.cy = (if s.cy >= s.top { s.top } else { 0 }).max(s.cy - pp(0, 1)),
+        b'B' | b'e' => s.cy = (if s.cy <= s.bottom { s.bottom } else { s.rows - 1 }).min(s.cy + pp(0, 1)),
         b'C' | b'a' => s.cx = (s.cols - 1).min(s.cx + pp(0, 1)),
         b'D' => s.cx = (s.cx - pp(0, 1)).max(0),
         b'E' => {
@@ -642,6 +728,7 @@ fn feed(data: &[u8]) {
                         ps.st = St::Csi;
                         ps.params.clear();
                         ps.privc = 0;
+                        ps.inter = false;
                     }
                     b']' => {
                         ps.st = St::Osc;
@@ -683,7 +770,9 @@ fn feed(data: &[u8]) {
                     csi(c);
                 } else if matches!(c, b'?' | b'>' | b'=' | b'<') {
                     ps.privc = c;
-                } else if !(0x20..=0x2F).contains(&c) {
+                } else if (0x20..=0x2F).contains(&c) {
+                    ps.inter = true;
+                } else {
                     ps.params.push(c as char);
                 }
             }
@@ -934,6 +1023,92 @@ fn bg_of(d: &Cell) -> u32 {
         resolve(d.bg, false)
     }
 }
+/// Prompt icons (oh-my-posh, starship...) live in the Private Use Area, which only Nerd Fonts cover.
+fn reserva_nerd() -> Option<IDWriteFontFallback> {
+    unsafe {
+        let mut col: Option<IDWriteFontCollection> = None;
+        dw().GetSystemFontCollection(&mut col, false).ok()?;
+        let col = col?;
+        let mut melhor = (0, String::new());
+        for i in 0..col.GetFontFamilyCount() {
+            let Ok(nomes) = col.GetFontFamily(i).and_then(|f| f.GetFamilyNames()) else { continue };
+            let mut buf = vec![0u16; nomes.GetStringLength(0).unwrap_or(0) as usize + 1];
+            if nomes.GetString(0, &mut buf).is_err() {
+                continue;
+            }
+            let nome = String::from_utf16_lossy(&buf[..buf.len() - 1]);
+            let nota = if nome.contains("Symbols Nerd Font Mono") {
+                4
+            } else if nome.contains("Symbols Nerd Font") {
+                3
+            } else if nome.contains("Nerd Font Mono") || nome.ends_with(" NFM") {
+                2
+            } else if nome.contains("Nerd Font") || nome.ends_with(" NF") {
+                1
+            } else {
+                0
+            };
+            if nota > melhor.0 {
+                melhor = (nota, nome);
+            }
+        }
+        if melhor.0 == 0 {
+            return None;
+        }
+        let b = dw().cast::<IDWriteFactory2>().ok()?.CreateFontFallbackBuilder().ok()?;
+        let fam = wz(&melhor.1);
+        let pua = [DWRITE_UNICODE_RANGE { first: 0xE000, last: 0xF8FF }, DWRITE_UNICODE_RANGE { first: 0xF0000, last: 0xFFFFD }];
+        let _ = b.AddMapping(&pua, &[fam.as_ptr()], None, PCWSTR::null(), PCWSTR::null(), 1.0);
+        if let Some(base) = cjk::reserva(dw()) {
+            let _ = b.AddMappings(&base);
+        }
+        b.CreateFontFallback().ok()
+    }
+}
+
+/// Block elements U+2580..259F drawn as rectangles: the fonts lack the quadrants of the Claude Code mascot, and the
+/// fallback font drew them at another size.
+unsafe fn bloco(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, ch: u32, l: f32, t: f32, r: f32, b: f32) {
+    let sc = scale();
+    let snap = |v: f32| (v * sc).round() / sc;
+    let (l, t, r, b) = (snap(l), snap(t), snap(r), snap(b));
+    let (w, h) = (r - l, b - t);
+    let (mx, my) = (snap(l + w / 2.0), snap(t + h / 2.0));
+    let fill = |x1: f32, y1: f32, x2: f32, y2: f32| rt.FillRectangle(&rf(x1, y1, x2, y2), br);
+    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_ALIASED);
+    match ch {
+        0x2580 => fill(l, t, r, my),
+        0x2581..=0x2588 => fill(l, snap(b - h * (ch - 0x2580) as f32 / 8.0), r, b), // ▁..█
+        0x2589..=0x258F => fill(l, t, snap(l + w * (0x2590 - ch) as f32 / 8.0), b), // ▉..▏
+        0x2590 => fill(mx, t, r, b),
+        0x2591..=0x2593 => {
+            // ░▒▓
+            let c = br.GetColor();
+            br.SetColor(&D2D1_COLOR_F { a: c.a * (ch - 0x2590) as f32 / 4.0, ..c });
+            fill(l, t, r, b);
+            br.SetColor(&c);
+        }
+        0x2594 => fill(l, t, r, snap(t + h / 8.0)),
+        0x2595 => fill(snap(r - w / 8.0), t, r, b),
+        _ => {
+            // quadrants ▖..▟: 1 top left, 2 top right, 4 bottom left, 8 bottom right
+            let m = [4u8, 8, 1, 13, 9, 7, 11, 2, 6, 14][(ch - 0x2596) as usize];
+            if m & 1 != 0 {
+                fill(l, t, mx, my);
+            }
+            if m & 2 != 0 {
+                fill(mx, t, r, my);
+            }
+            if m & 4 != 0 {
+                fill(l, my, mx, b);
+            }
+            if m & 8 != 0 {
+                fill(mx, my, r, b);
+            }
+        }
+    }
+    rt.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+}
 fn ln(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, x1: f32, y1: f32, x2: f32, y2: f32, wd: f32) {
     unsafe { rt.DrawLine(pt(x1, y1), pt(x2, y2), b, wd, None) }
 }
@@ -995,17 +1170,22 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
                 if fg_of(d) != fg || d.attr & (A_BOLD | A_UNDER | A_DIM | A_ITAL) != at {
                     break;
                 }
-                let largo = char_width(d.ch) == 2;
-                if largo && e > c {
-                    break; // largos sozinhos (posição exata)
+                // non-ASCII glyphs often come from a fallback font with another advance: draw each in its own cell
+                let so = !d.ch.is_ascii();
+                if so && e > c {
+                    break;
                 }
                 push_char(&mut run, d.ch);
                 e += 1;
-                if largo {
+                if so {
                     break;
                 }
             }
-            if run.iter().any(|&u| u != b' ' as u16) {
+            let ch0 = l[c].ch as u32;
+            if (0x2580..=0x259F).contains(&ch0) {
+                br.SetColor(&hexc(fg, if at & A_DIM != 0 { 0.6 } else { 1.0 }));
+                bloco(rt, &br, ch0, x0 + c as f32 * cw, y, x0 + (c + 1) as f32 * cw, y + chh);
+            } else if run.iter().any(|&u| u != b' ' as u16) {
                 br.SetColor(&hexc(fg, if at & A_DIM != 0 { 0.6 } else { 1.0 }));
                 let tf = if at & A_BOLD != 0 { &a().tf_mono_b } else { &a().tf_mono };
                 rt.DrawText(&run, tf, &rf(x0 + c as f32 * cw, y, x0 + (e + 2) as f32 * cw, y + chh), &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
@@ -1062,7 +1242,8 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
     let lit = active || a().hover_lights;
     for k in 0..3 {
         // padrão do projeto: 14 pt, 23 entre centros; barra fina: o primeiro em 19
-        let c = pt(19.0 + k as f32 * 23.0, TITLE_H / 2.0);
+        // semaforos_direita=1: os três botões vão para o canto direito, como os da DLL
+        let c = pt(semaforo::luz_x(k as i32, sw, 19.0, 23.0), TITLE_H / 2.0);
         br.SetColor(&if lit { fill[k] } else { col(0.30, 0.30, 0.31, 1.0) });
         rt.FillEllipse(&ell(c, 7.0, 7.0), &br);
         semaforo::gloss(rt, c, 7.0, &br);
@@ -1094,7 +1275,8 @@ unsafe fn render_into(rt: &ID2D1RenderTarget) {
     }
     let folder = !a().scr.cwd.is_empty();
     let total = tw + if folder { 22.0 } else { 0.0 };
-    let mut tx = ((sw - total) / 2.0).max(84.0);
+    // a faixa dos três botões à esquerda (72) e 12 de margem; com semaforos_direita=1 a esquerda fica livre
+    let mut tx = ((sw - total) / 2.0).max(if semaforo::direita() { 12.0 } else { 84.0 });
     if folder {
         // pasta do Finder em miniatura
         let (fx, fy) = (tx, TITLE_H / 2.0 - 7.0);
@@ -1183,6 +1365,37 @@ fn cell_at(px: i32, py: i32) -> POINT {
     let c = ((x / a().cw).round() as i32).clamp(0, a().scr.cols);
     let r = ((y / a().ch).floor() as i32).clamp(0, a().scr.rows - 1);
     POINT { x: c, y: hist_count() - a().view + r }
+}
+/// Mouse reporting (DECSET 1000/1002/1003). Shift bypasses it to select text, as in Terminal.app.
+unsafe fn mouse_report(button: u8, px: i32, py: i32, press: bool) -> bool {
+    if a().scr.mouse == 0 || GetKeyState(VK_SHIFT.0 as i32) < 0 {
+        return false;
+    }
+    let s = scale();
+    let (x, y) = (px as f32 / s - PAD_X, py as f32 / s - TITLE_H - PAD_Y);
+    let col = ((x / a().cw).floor() as i32).clamp(0, a().scr.cols - 1);
+    let row = ((y / a().ch).floor() as i32).clamp(0, a().scr.rows - 1);
+    let mut b = button as i32;
+    if GetKeyState(VK_MENU.0 as i32) < 0 {
+        b |= 8;
+    }
+    if GetKeyState(VK_CONTROL.0 as i32) < 0 {
+        b |= 16;
+    }
+    if b & 32 != 0 {
+        if a().mouse_last == (POINT { x: col, y: row }) {
+            return true;
+        }
+    }
+    a().mouse_last = POINT { x: col, y: row };
+    if a().scr.mouse_sgr {
+        send(format!("\x1b[<{};{};{}{}", b, col + 1, row + 1, if press { 'M' } else { 'm' }).as_bytes());
+    } else if col < 223 && row < 223 {
+        // X10 encoding has no release button: release is button 3
+        let b = if press { b } else { 3 | (b & !3) };
+        send(&[0x1b, b'[', b'M', (32 + b) as u8, (33 + col) as u8, (33 + row) as u8]);
+    }
+    true
 }
 fn selection_text() -> String {
     let (mut p, mut q) = (a().sel_a, a().sel_b);
@@ -1423,7 +1636,10 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
             }
         }
     }
-    if p.y as f32 / s < TITLE_H && p.x as f32 / s >= 84.0 {
+    // arrasta pela barra, fora da faixa dos três botões (à esquerda ou, com semaforos_direita=1, à direita)
+    let (bx, bxa) = (p.x as f32 / s, p.y as f32 / s);
+    let fora = if semaforo::direita() { bx < client().0 - 72.0 } else { bx >= 84.0 };
+    if bxa < TITLE_H && fora {
         return LRESULT(HTCAPTION as isize);
     }
     LRESULT(HTCLIENT as isize)
@@ -1622,6 +1838,14 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             }
             WM_MOUSEWHEEL => {
                 let lines = (wheel_delta(w_) / 120.0) as i32 * 3;
+                let mut p = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                let _ = ScreenToClient(h, &mut p);
+                if lines != 0 && mouse_report(if lines > 0 { 64 } else { 65 }, p.x, p.y, true) {
+                    for _ in 1..lines.abs() / 3 {
+                        mouse_report(if lines > 0 { 64 } else { 65 }, p.x, p.y, true);
+                    }
+                    return LRESULT(0);
+                }
                 if a().scr.use_alt {
                     let up = lines > 0;
                     let seq: &[u8] = match (up, a().scr.app_cursor) {
@@ -1643,7 +1867,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
                 if y < TITLE_H {
                     for k in 0..3 {
-                        if (x - (19.0 + k as f32 * 23.0)).abs() <= 9.0 && (y - TITLE_H / 2.0).abs() <= 9.0 {
+                        if (x - semaforo::luz_x(k as i32, client().0, 19.0, 23.0)).abs() <= 9.0 && (y - TITLE_H / 2.0).abs() <= 9.0 {
                             match k {
                                 0 => {
                                     let _ = PostMessageW(h, WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -1656,6 +1880,11 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                             return LRESULT(0);
                         }
                     }
+                    return LRESULT(0);
+                }
+                if mouse_report(0, get_x_lparam(l), get_y_lparam(l), true) {
+                    a().mouse_down = true;
+                    SetCapture(h);
                     return LRESULT(0);
                 }
                 let c = cell_at(get_x_lparam(l), get_y_lparam(l));
@@ -1690,13 +1919,20 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
             WM_MOUSEMOVE => {
                 let s = scale();
                 let (x, y) = (get_x_lparam(l) as f32 / s, get_y_lparam(l) as f32 / s);
-                let hl = y < TITLE_H && x < 84.0;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&x));
+                // a faixa dos três botões: à esquerda (84 pt) ou, com semaforos_direita=1, à direita
+                let cw = client().0;
+                let hl = y < TITLE_H && if semaforo::direita() { x > cw - 72.0 } else { x < 84.0 };
+                let g = semaforo::luz_x(2, cw, 19.0, 23.0);
+                ampliacao::verde(h, hl && (g - 7.0..g + 16.0).contains(&x));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
                     invalidate();
                     let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                     let _ = TrackMouseEvent(&mut t);
+                }
+                let held = [(0x1usize, 0u8), (0x10, 1), (0x2, 2)].iter().find(|(k, _)| w_.0 & k != 0).map(|&(_, b)| b); // MK_LBUTTON, MK_MBUTTON, MK_RBUTTON
+                if !a().selecting && y >= TITLE_H && (a().scr.mouse == 1003 || (a().scr.mouse == 1002 && held.is_some())) {
+                    mouse_report(32 + held.unwrap_or(3), get_x_lparam(l), get_y_lparam(l), true);
                 }
                 if a().selecting {
                     a().sel_b = cell_at(get_x_lparam(l), get_y_lparam(l));
@@ -1715,9 +1951,25 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 if a().selecting {
                     a().selecting = false;
                     let _ = ReleaseCapture();
+                } else if a().mouse_down {
+                    a().mouse_down = false;
+                    let _ = ReleaseCapture();
+                    mouse_report(0, get_x_lparam(l), get_y_lparam(l), false);
                 }
             }
-            WM_RBUTTONUP => context_menu(to_screen_pt(h, get_x_lparam(l), get_y_lparam(l))),
+            WM_MBUTTONDOWN | WM_RBUTTONDOWN => {
+                if get_y_lparam(l) as f32 / scale() >= TITLE_H {
+                    mouse_report(if m == WM_MBUTTONDOWN { 1 } else { 2 }, get_x_lparam(l), get_y_lparam(l), true);
+                }
+            }
+            WM_MBUTTONUP => {
+                mouse_report(1, get_x_lparam(l), get_y_lparam(l), false);
+            }
+            WM_RBUTTONUP => {
+                if !mouse_report(2, get_x_lparam(l), get_y_lparam(l), false) {
+                    context_menu(to_screen_pt(h, get_x_lparam(l), get_y_lparam(l)));
+                }
+            }
             WM_SETCURSOR => {
                 if loword(l.0 as usize) == HTCLIENT {
                     let mut p = POINT::default();
@@ -1820,7 +2072,17 @@ fn main() {
         f
     };
     let px = FONT_PT * 96.0 / 72.0;
-    let tf_mono = mk(&mono, px, DWRITE_FONT_WEIGHT_NORMAL);
+    let nerd = reserva_nerd();
+    let mk_mono = |wt| {
+        let f = mk(&mono, px, wt);
+        if let (Some(fb), Ok(t1)) = (&nerd, f.cast::<IDWriteTextFormat1>()) {
+            unsafe {
+                let _ = t1.SetFontFallback(fb);
+            }
+        }
+        f
+    };
+    let tf_mono = mk_mono(DWRITE_FONT_WEIGHT_NORMAL);
     let tf_title = mk(&ui, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD);
     unsafe {
         let _ = tf_title.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
@@ -1846,7 +2108,7 @@ fn main() {
         reply: String::new(),
         rt: None,
         hrt: None,
-        tf_mono_b: mk(&mono, px, DWRITE_FONT_WEIGHT_BOLD),
+        tf_mono_b: mk_mono(DWRITE_FONT_WEIGHT_BOLD),
         tf_mono,
         tf_title,
         cw,
@@ -1854,6 +2116,8 @@ fn main() {
         base,
         active: true,
         hover_lights: false,
+        mouse_last: POINT::default(),
+        mouse_down: false,
         shown: false,
         view: 0,
         selecting: false,

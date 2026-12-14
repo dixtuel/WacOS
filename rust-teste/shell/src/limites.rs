@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use comum::windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::HiDpi::*;
@@ -36,10 +36,57 @@ static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
     SS.get().get_or_insert_with(|| S { hook_move: HWINEVENTHOOK::default(), hook_show: HWINEVENTHOOK::default(), rechecks: Vec::new(), timer: 0, feitas: Vec::new(), antes: HashMap::new(), era_max: Vec::new(), saiu_max: HashMap::new() })
 }
+/// jogo em "tela cheia sem borda" (Discord, build 69: Rocket League e quase todo jogo sem borda, em um ou mais monitores):
+/// sem barra de título e cobrindo o monitor inteiro, pela janela ou pela área do app. Quem guarda o WS_THICKFRAME sem
+/// moldura (SDL, Unreal) tem a borda invisível no retângulo do DWM, que ficava menor que o monitor: o clamp achava que
+/// não era tela cheia e descia o jogo para baixo da barra de menus (fresta em cima, o pé do jogo cortado). Nunca mexe nela.
+fn sem_borda_cobrindo(h: HWND) -> bool {
+    unsafe {
+        let st = GetWindowLongW(h, GWL_STYLE) as u32;
+        if st & WS_CAPTION.0 == WS_CAPTION.0 || st & WS_CHILD.0 != 0 {
+            return false;
+        }
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        let cobre = |r: &RECT, folga: i32| r.left <= m.left + folga && r.top <= m.top + folga && r.right >= m.right - folga && r.bottom >= m.bottom - folga;
+        let mut wr = RECT::default();
+        if GetWindowRect(h, &mut wr).is_ok() && cobre(&wr, 0) {
+            return true;
+        }
+        // a área do app (o "border in fullscreen" de 1 px do Qt e afins: até 2 px de folga)
+        let mut cr = RECT::default();
+        let mut o = POINT::default();
+        if GetClientRect(h, &mut cr).is_ok() && ClientToScreen(h, &mut o).as_bool() {
+            let cr = RECT { left: cr.left + o.x, top: cr.top + o.y, right: cr.right + o.x, bottom: cr.bottom + o.y };
+            return cobre(&cr, 2);
+        }
+        false
+    }
+}
+/// janela de jogo do tamanho do monitor, ainda com a barra de título: muitos jogos abrem a janela comum já do tamanho da
+/// tela e só depois tiram a barra para a tela cheia sem borda, às vezes sem mover de novo (SWP_NOMOVE). O clamp na hora
+/// de aparecer descia a janela para baixo da barra de menus e ela ficava assim depois de virar tela cheia
+fn jogo_do_tamanho_do_monitor(h: HWND) -> bool {
+    unsafe {
+        let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let mut wr = RECT::default();
+        if !GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() || GetWindowRect(h, &mut wr).is_err() {
+            return false;
+        }
+        let m = mi.rcMonitor;
+        wr.right - wr.left >= m.right - m.left && wr.bottom - wr.top >= m.bottom - m.top && crate::menubar::janela_de_jogo(h)
+    }
+}
 fn candidate(h: HWND) -> bool {
     unsafe {
         if !IsWindow(h).as_bool() || GetAncestor(h, GA_ROOT) != h || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || IsZoomed(h).as_bool() {
             return false;
+        }
+        if sem_borda_cobrindo(h) || jogo_do_tamanho_do_monitor(h) {
+            return false; // tela cheia sem borda (jogo): fica onde o programa pôs
         }
         if crate::janelas::fora_de_tudo(h) {
             return false; // pedido de 02/12/2026: o WacOS não toca nesses programas
@@ -66,7 +113,8 @@ fn slide_thread(h: isize, from: RECT, to: RECT) {
             let u = ((anim::now() - t0) / 180.0).min(1.0);
             let e = 1.0 - (1.0 - u).powi(3); // desacelera no fim
             let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * e).round() as i32;
-            if !IsWindow(hw).as_bool() || IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() {
+            // virou tela cheia sem borda no meio do caminho (o jogo tirou a barra e foi para o monitor inteiro): para
+            if !IsWindow(hw).as_bool() || IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() || sem_borda_cobrindo(hw) {
                 break;
             }
             let (l, t, r, b) = (lerp(from.left, to.left), lerp(from.top, to.top), lerp(from.right, to.right), lerp(from.bottom, to.bottom));
@@ -112,7 +160,9 @@ fn clamp(h: HWND, na_hora: bool) {
             return;
         }
         let (wa, mon) = (principal::work_area_for(hm), mi.rcMonitor);
-        let saiu_max = s().saiu_max.get(&(h.0 as isize)).is_some_and(|t| (GetTickCount().wrapping_sub(*t) as i32) < 0);
+        // só com barra de título: o jogo que sai de maximizado e logo tira a barra para a tela cheia sem borda não desce
+        let com_titulo = GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
+        let saiu_max = com_titulo && s().saiu_max.get(&(h.0 as isize)).is_some_and(|t| (GetTickCount().wrapping_sub(*t) as i32) < 0);
         if !saiu_max && vis.left <= mon.left && vis.top <= mon.top && vis.right >= mon.right && vis.bottom >= mon.bottom {
             return; // tela cheia
         }

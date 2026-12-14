@@ -328,7 +328,11 @@ pub fn go_refresh() {
 pub fn go_open(on: bool) {
     s().go_open = on;
     if on {
-        s().go.set_text("", false);
+        let mut dir = s().folder.clone();
+        if dir.len() > 1 && !dir.ends_with('\\') {
+            dir.push('\\');
+        }
+        s().go.set_text(dir.as_str(), false);
         go_refresh();
         s().caret_on = true;
         crate::set_timer(crate::T_CARET, 530);

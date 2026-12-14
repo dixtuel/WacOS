@@ -51,31 +51,27 @@ use crate::ilha;
 use crate::spotlight;
 use crate::central;
 use crate::notificacoes;
-use comum::windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use crate::tray::{self, TrayIcon};
 use crate::{backdrop, liquid, log, shell, ui};
 
-const BAR_PT_SEQUOIA: f32 = 26.0;
+const TM_LETRA: usize = 3;
+static TM_LETRA_ARMADO: AtomicBool = AtomicBool::new(false);
+static ULTIMA_LETRA: Global<String> = Global::new(String::new());
+/// Sequoia: 24 pt, como no Mac sem entalhe (HIG da Apple; medido num print do Sequoia a 2560x1440, 1:1)
+const BAR_PT_SEQUOIA: f32 = 24.0;
+/// Sequoia: quanto o fundo de um título de menu aberto passa do item, de cada lado (print do Mac: 16 do texto, 11 de folga)
+const MENU_FUNDO_EXTRA: f32 = 5.0;
 /// issue #68: Ajustes > Central de Controle > "Altura da barra de menus" (barra_altura = menor | padrao | maior): -3 ou
-/// +6 pt sobre a do tema. Lida no máximo uma vez por segundo (a altura é usada a cada desenho).
+/// +6 pt sobre a do tema. Lida na hora (o ajuste está na memória): com cache, o aviso dos Ajustes chegava antes de ele
+/// vencer e o apply_theme não via a mudança, a janela ficava com a altura velha até reiniciar o Shell
 fn bar_extra() -> f32 {
-    static V: Global<(f32, u64)> = Global::new((0.0, 0));
-    let v = V.get();
-    let agora = unsafe { comum::windows::Win32::System::SystemInformation::GetTickCount64() };
-    if v.1 == 0 || agora - v.1 > 1000 {
-        v.1 = agora;
-        let a = shell::setting("barra_altura", "padrao");
-        v.0 = if a == "maior" {
-            6.0
-        } else if a == "menor" {
-            -3.0
-        } else {
-            0.0
-        };
+    match shell::setting("barra_altura", "padrao").as_str() {
+        "maior" => 6.0,
+        "menor" => -3.0,
+        _ => 0.0,
     }
-    v.0
 }
-/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 26 (mais a escolha do issue #68)
+/// altura da barra: Tahoe 30 pt (medido no macOS 26), Leopard 22 pt, Sequoia 24 (mais a escolha do issue #68)
 pub fn bar_pt() -> f32 {
     (if liquid::on() {
         30.0
@@ -87,11 +83,16 @@ pub fn bar_pt() -> f32 {
 }
 /// espaço de cada lado de um ícone de status (Mac: ~10 pt; Tahoe ~8)
 fn pad() -> f32 {
-    if liquid::on() {
+    if liquid::on() || tema_seq() {
         8.0
     } else {
         10.0
     }
+}
+/// o tema Sequoia (sem o Liquid Glass e sem o Leopard). Medidas do print do Sequoia a 2560x1440 (1:1): 15 a 20 entre
+/// os símbolos da direita, o texto 1 acima do centro, o relógio a 19 da borda
+fn tema_seq() -> bool {
+    !liquid::on() && !liquid::leopard()
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -109,10 +110,12 @@ enum Kind {
     Sound,
     Bt,
     Input,
+    TouchKeyboard,
     Siri,
     Stats,
     Clima,
     Ia,
+    Foco,
 }
 #[derive(Clone, Copy)]
 struct Hit {
@@ -610,6 +613,8 @@ struct Status {
     phones: bool,
     vol: f32,
     hkl: isize,
+    /// o Não Perturbe ligado (item Foco)
+    foco: bool,
     ssid: String,
     /// issue #44: uso em % (-1 = não lido)
     cpu: i32,
@@ -673,7 +678,9 @@ struct Uso {
     total0: u64,
     pdh: Option<(isize, isize)>,
     pdh_tentou: bool,
-    disco_at: u32,
+    /// disco: (consulta, contador) do tempo ocupado do disco (-1 = não lido)
+    disco: Option<(isize, isize)>,
+    disco_tentou: bool,
     /// rede: contadores da última leitura e a hora (ms) dela
     rede_last: Option<(u64, u64, u32)>,
 }
@@ -740,21 +747,26 @@ fn ler_uso(st: &mut Status, u: &mut Uso) {
         } else {
             -1
         };
-        // disco: quanto do disco do Windows está ocupado (a cada 30 s)
+        // disco: tempo ocupado do disco, como o Gerenciador de Tarefas (contador PhysicalDisk, a cada leitura)
         if q & 8 != 0 {
-            if u.disco_at == 0 || st.disk < 0 || GetTickCount().wrapping_sub(u.disco_at) > 30000 {
-                u.disco_at = GetTickCount();
-                let mut win = [0u16; 260];
-                let n = GetWindowsDirectoryW(Some(&mut win));
-                if n >= 3 {
-                    win[3] = 0;
+            if !u.disco_tentou {
+                u.disco_tentou = true;
+                let mut pq = 0isize;
+                let mut pc = 0isize;
+                if PdhOpenQueryW(PCWSTR::null(), 0, &mut pq) == 0 && PdhAddEnglishCounterW(pq, w!("\\PhysicalDisk(_Total)\\% Disk Time"), 0, &mut pc) == 0 {
+                    PdhCollectQueryData(pq);
+                    u.disco = Some((pq, pc));
                 }
-                let (mut livre, mut total) = (0u64, 0u64);
-                st.disk = if GetDiskFreeSpaceExW(PCWSTR(win.as_ptr()), None, Some(&mut total), Some(&mut livre)).is_ok() && total > 0 { (100.0 * (1.0 - livre as f64 / total as f64)).round() as i32 } else { -1 };
+            } else if let Some((pq, pc)) = u.disco {
+                if PdhCollectQueryData(pq) == 0 {
+                    let mut v: PDH_FMT_COUNTERVALUE = std::mem::zeroed();
+                    if PdhGetFormattedCounterValue(pc, PDH_FMT_DOUBLE, None, &mut v) == 0 && (v.CStatus == PDH_CSTATUS_VALID_DATA || v.CStatus == PDH_CSTATUS_NEW_DATA) {
+                        st.disk = (v.Anonymous.doubleValue.round() as i32).clamp(0, 100);
+                    }
+                }
             }
         } else {
             st.disk = -1;
-            u.disco_at = 0;
         }
         // rede: bytes por segundo das placas físicas ligadas (como o Monitor de Atividade; barra_rede)
         if q & 16 != 0 {
@@ -800,6 +812,7 @@ struct Leitor {
     uso: Uso,
 }
 fn ler_status(st: &mut Status, l: &mut Leitor) {
+    st.foco = central::foco_ligado();
     unsafe {
         let now = GetTickCount();
         // Wi-Fi: existe placa? está conectada? (a cada 5 s)
@@ -979,8 +992,44 @@ fn refresh_status() {
     if shell::setting("barra_bluetooth", "0") == "1" || !shell::setting("barra_baterias_bt", "").is_empty() {
         central::refresh_bluetooth_batteries();
     }
+    foco_expira();
     pede_status();
     pega_status();
+}
+/// "Por 1 hora" / "Até esta noite" no item Foco: passada a hora guardada em foco_ate (segundos Unix), o Não Perturbe
+/// desliga sozinho, como no Mac
+fn foco_expira() {
+    let ate: u64 = shell::setting("foco_ate", "0").parse().unwrap_or(0);
+    if ate == 0 {
+        return;
+    }
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if agora >= ate {
+        shell::set_setting("foco_ate", "0");
+        if central::foco_ligado() {
+            central::foco_definir(false);
+        }
+    }
+}
+/// o fim de "Até esta noite" (19h de hoje) ou, depois das 19h, de "Até amanhã de manhã" (7h de amanhã), em segundos Unix
+pub(crate) fn foco_fim_noite() -> (u64, bool) {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let st = unsafe { GetLocalTime() };
+    let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
+    let meia_noite = agora - seg;
+    if seg < 19 * 3600 {
+        (meia_noite + 19 * 3600, false)
+    } else {
+        (meia_noite + 24 * 3600 + 7 * 3600, true)
+    }
+}
+/// "HH:MM" locais de um instante em segundos Unix (só para hoje ou amanhã)
+pub(crate) fn foco_hora(ate: u64) -> String {
+    let agora = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let st = unsafe { GetLocalTime() };
+    let seg = st.wHour as u64 * 3600 + st.wMinute as u64 * 60 + st.wSecond as u64;
+    let t = (seg + ate.saturating_sub(agora)) % (24 * 3600);
+    format!("{:02}:{:02}", t / 3600, t / 60 % 60)
 }
 fn locale_name(lcid: u32) -> String {
     let mut name = [0u16; 85];
@@ -1398,6 +1447,8 @@ unsafe fn gradient(rt: &ID2D1RenderTarget, stops: &[(f32, Cor)], a: Ponto, b: Po
 }
 unsafe fn txt(rt: &ID2D1RenderTarget, t: &str, tf: &IDWriteTextFormat, r: RectF, b: &ID2D1SolidColorBrush) {
     let w_ = w(t);
+    // Sequoia: as maiúsculas de 6 a 15 numa barra de 24 (1 acima do centro), como no print do Mac
+    let r = if tema_seq() { rf(r.left, r.top - 1.0, r.right, r.bottom - 1.0) } else { r };
     rt.DrawText(&w_, tf, &r, b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
 }
 unsafe fn draw_battery(
@@ -1407,6 +1458,7 @@ unsafe fn draw_battery(
     fg: D2D1_COLOR_F,
     pct: i32,
     charging: bool,
+    plugged: bool,
     inside: bool,
 ) {
     let light_ink = fg.r > 0.5;
@@ -1414,13 +1466,31 @@ unsafe fn draw_battery(
     let inverse = if light_ink { col(0.08, 0.08, 0.08, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) };
     let cy = (body.top + body.bottom) * 0.5;
     let capsule = rr(body, 3.2, 3.2);
-    let low = pct <= 20 && !charging;
+    // como no macOS: carregando, o raio; no carregador sem carregar (cheia ou carga em espera), o plugue (só no Sequoia,
+    // desenhado como o raio). Nos outros temas o raio aparece com o cabo ligado
+    let mac = (!liquid::on() && !liquid::leopard()) && !inside;
+    let plugue = mac && plugged && !charging;
+    let low = pct <= 20 && !charging && !plugue;
     let accent = if light_ink { col(1.0, 0.44, 0.39, 1.0) } else { col(0.68, 0.12, 0.09, 1.0) };
+    // Sequoia (print do Mac a 1:1): o contorno a 40%, a ponta colada nele (2 x 4) e, carregando, o raio grande da altura
+    // da pilha, na cor do texto, com um vão transparente em volta. O vão é recortado numa camada (cópia com alfa 0)
+    let dc_mac: Option<ID2D1DeviceContext> = if mac && (charging || plugue) { rt.cast().ok() } else { None };
+    if let Some(dc) = &dc_mac {
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 1.0, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        dc.PushLayer(&lp, None);
+    }
     br.SetColor(&col(fg.r, fg.g, fg.b, 0.16));
     rt.FillRoundedRectangle(&capsule, br);
-    br.SetColor(&if low { accent } else { col(fg.r, fg.g, fg.b, 0.70) });
+    br.SetColor(&if low { accent } else { col(fg.r, fg.g, fg.b, if mac { 0.42 } else { 0.70 }) });
     rt.DrawRoundedRectangle(&capsule, br, 1.0, None);
-    rt.FillRoundedRectangle(&rr(rf(body.right + 1.4, cy - 2.3, body.right + 3.0, cy + 2.3), 0.8, 0.8), br);
+    if mac {
+        if !low {
+            br.SetColor(&col(fg.r, fg.g, fg.b, 0.55));
+        }
+        rt.FillRoundedRectangle(&rr(rf(body.right + 0.5, cy - 2.0, body.right + 3.0, cy + 2.0), 0.8, 0.8), br);
+    } else {
+        rt.FillRoundedRectangle(&rr(rf(body.right + 1.4, cy - 2.3, body.right + 3.0, cy + 2.3), 0.8, 0.8), br);
+    }
 
     let track = rf(body.left + 1.5, body.top + 1.5, body.right - 1.5, body.bottom - 1.5);
     let edge = track.left + (track.right - track.left) * pct as f32 / 100.0;
@@ -1433,7 +1503,47 @@ unsafe fn draw_battery(
         rt.PopAxisAlignedClip();
     }
 
-    if inside || charging {
+    if let Some(dc) = &dc_mac {
+        // o raio do Mac: a ponta de cima à direita do centro, a de baixo à esquerda, da borda de cima à de baixo
+        let (cx, cyy) = ((body.left + body.right) / 2.0, cy);
+        let raio = if plugue {
+            // o plugue em pé, da altura da pilha: os dois pinos em cima, o corpo de cantos redondos e o fio até embaixo
+            (|| {
+                let d = ui::d2d();
+                let partes: Vec<Option<ID2D1Geometry>> = vec![
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx - 2.5, cyy - 6.0, cx - 1.1, cyy - 2.8), 0.5, 0.5)).ok()?.cast().ok(),
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx + 1.1, cyy - 6.0, cx + 2.5, cyy - 2.8), 0.5, 0.5)).ok()?.cast().ok(),
+                    d.CreateRoundedRectangleGeometry(&rr(rf(cx - 3.6, cyy - 3.4, cx + 3.6, cyy + 1.8), 1.8, 1.8)).ok()?.cast().ok(),
+                    d.CreateRectangleGeometry(&rf(cx - 0.9, cyy + 1.0, cx + 0.9, cyy + 6.2)).ok()?.cast().ok(),
+                ];
+                let g: ID2D1Geometry = d.CreateGeometryGroup(D2D1_FILL_MODE_WINDING, &partes).ok()?.cast().ok()?;
+                Some(g)
+            })()
+        } else {
+            (|| {
+            let g = ui::d2d().CreatePathGeometry().ok()?;
+            let sk = g.Open().ok()?;
+            sk.BeginFigure(pt(cx + 2.0, cyy - 6.2), D2D1_FIGURE_BEGIN_FILLED);
+            sk.AddLines(&[pt(cx - 4.4, cyy + 0.6), pt(cx - 0.6, cyy + 0.6), pt(cx - 1.8, cyy + 6.2), pt(cx + 4.6, cyy - 1.0), pt(cx + 0.8, cyy - 1.0)]);
+            sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sk.Close().ok()?;
+            let g: ID2D1Geometry = g.cast().ok()?;
+            Some(g)
+            })()
+        };
+        if let Some(g) = raio {
+            if let Ok(st) = ui::d2d().CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { lineJoin: D2D1_LINE_JOIN_ROUND, ..Default::default() }, None) {
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                br.SetColor(&col(0.0, 0.0, 0.0, 0.0));
+                dc.DrawGeometry(&g, br, 2.4, &st);
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            }
+            br.SetColor(&ink);
+            dc.FillGeometry(&g, br, None);
+        }
+        dc.PopLayer();
+    }
+    if inside || (charging && dc_mac.is_none()) {
         let number = pct.to_string();
         let tf = inside.then(|| ui::format(9.5, DWRITE_FONT_WEIGHT_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER));
         let text_right = body.right - if charging { 6.5 } else { 0.0 };
@@ -1682,8 +1792,9 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             rt.DrawRoundedRectangle(&comum::rr(rf(r.left + 1.5, 2.5, r.right - 1.5, hh - 2.5), rad - 0.5, rad - 0.5), &br, 0.8, None);
             return;
         }
+        // Sequoia (prints do Mac): o fundo do item aberto ocupa a altura toda da barra, canto 3
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.20) } else { col(0.0, 0.0, 0.0, 0.10) });
-        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 2.0, r.right, hh - 2.0), 4.0, 4.0), &br);
+        rt.FillRoundedRectangle(&comum::rr(rf(r.left, 0.0, r.right, hh), 3.0, 3.0), &br);
     };
     let add = |r: RectF, k: Kind, i: i32| {
         lit_now.set(false);
@@ -1695,18 +1806,30 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             || (k == Kind::Siri && siri::aberta())
             || (k == Kind::Ia && crate::ia_painel::is_open())
             || (k == Kind::Clima && crate::clima_barra::is_open())
+            || (k == Kind::Batt && crate::bateria_barra::is_open())
+            || (k == Kind::Foco && crate::foco_barra::is_open())
             || (k == Kind::Net && crate::wifi_barra::is_open());
         if lit || (bs().hits.len() as i32 - 1 == s().open && bar == s().open_bar) {
-            highlight(r);
+            // Sequoia: o fundo do nome do app e dos títulos de menu vai 16 além do texto (o item tem 11), como no Mac
+            let mais = if !liquid::on() && !leo && matches!(k, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+            highlight(rf(r.left - mais, r.top, r.right + mais, r.bottom));
         }
     };
     let white = col(1.0, 1.0, 1.0, 1.0);
     let fg_or_lit = || if lit_now.get() { white } else { fgc };
     // esquerda (Tahoe: o menu Apple em x 10, com 34 de largura)
-    let mut x = if liquid::on() { 10.0 } else { 8.0 };
-    add(rf(x, 0.0, x + 34.0, hh), Kind::Logo, 0);
+    // Sequoia (print a 2x): o fundo da maçã de x 6 a 47, a maçã de 12 x 15,5 no meio dele, 1,25 acima do centro
+    let seq = !liquid::on() && !leo;
+    let mut x = if liquid::on() { 10.0 } else if seq { 6.0 } else { 8.0 };
+    let logo_w = if seq { 41.0 } else { 34.0 };
+    add(rf(x, 0.0, x + logo_w, hh), Kind::Logo, 0);
     br.SetColor(&fg_or_lit());
-    let maca = rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5);
+    let maca = if seq {
+        let (cx, cy) = (x + logo_w / 2.0 + 0.3, hh / 2.0 - 0.9);
+        rf(cx - 6.4, cy - 8.0, cx + 6.4, cy + 8.0)
+    } else {
+        rf(x + 10.0, hh / 2.0 - 7.5, x + 24.0, hh / 2.0 + 6.5)
+    };
     if shell::setting("logo_barra", "apple") == "windows" {
         // issue #150: logo do Windows no lugar da maçã: quatro quadrados retos
         let (cx, cy, sq, gp) = (x + 17.0, hh / 2.0, 6.2f32, 1.2f32);
@@ -1725,13 +1848,19 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     } else if !simbolo::draw(rt, "apple.logo", maca, &br.cast().unwrap()) {
         draw_logo(rt, &br, x + 17.0, hh / 2.0);
     }
-    x += 34.0;
+    x += logo_w;
     let app_name = s().app_name.clone();
-    let aw = ui::text_width(&tf_b, &app_name) + 20.0;
+    // Sequoia: 11 de cada lado do nome do app e dos menus (23 entre os títulos), o texto no meio do fundo; o nome
+    // começa a 54,5 da borda, então o fundo dele começa 3,5 antes do fim do da maçã (só um aparece por vez)
+    let menu_pad = if seq { 11.0 } else { 10.0 };
+    if seq {
+        x -= 3.5;
+    }
+    let aw = ui::text_width(&tf_b, &app_name) + 2.0 * menu_pad;
     if x + aw <= lim_e {
         add(rf(x, 0.0, x + aw, hh), Kind::App, 0);
         br.SetColor(&fg_or_lit());
-        txt(rt, &app_name, &tf_b, rf(x + 10.0, 0.0, x + aw, hh), &br);
+        txt(rt, &app_name, &tf_b, rf(x + menu_pad, 0.0, x + aw, hh), &br);
         x += aw;
     }
     let left_end = x;
@@ -1814,7 +1943,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     // movida com Command (Ctrl) + arrastar, ela passa para a fila dos itens que mudam de lugar, à esquerda da Central
     if siri::pronta() && shell::setting("barra_siri", "1") != "0" && !ordem().contains(&"barra_siri") {
         let bx = slot(16.0, Kind::Siri, 0, &mut r);
-        if !sym("apple.intelligence", bx, 16.0) {
+        if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
             rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
         }
     }
@@ -1897,154 +2026,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             x += b.w + device_gap;
         }
     };
-    // PR #458 (Enesuygurs, issue #409): o ícone de rede aparece sempre com "Mostrar na Barra de Menus" ligado. Antes sumia
-    // no cabo com o Wi-Fi desconectado e em quem não tem placa Wi-Fi, e não havia ícone de Ethernet.
-    // Wi-Fi conectado > cabo (Ethernet) > Wi-Fi riscado
-    // Wi-Fi, bateria, som, Bluetooth, fonte de entrada, Spotlight e Siri na ordem guardada (Command/Ctrl + arrastar muda); arrastando um deles (da barra ou da
-    // Central de Controle), o que é arrastado sai do lugar e os vizinhos se afastam para abrir o vão onde ele vai cair
-    let principal = bar == s().bar;
-    let vao = if principal { VAO.get().clone() } else { Vao::default() };
-    let visivel = |k: &str| match k {
-        "barra_wifi" => shell::setting("barra_wifi", "1") == "1",
-        "barra_bateria" => st.batt && shell::setting("barra_bateria", "1") == "1",
-        "barra_som" => st.sound && shell::setting("barra_som", "0") == "1",
-        "barra_bluetooth" => show_bt || !baterias.is_empty(),
-        "barra_teclado" => shell::setting("barra_teclado", "1") == "1",
-        "barra_spotlight" => !leo && shell::setting("barra_spotlight", "1") == "1",
-        "barra_siri" => siri::pronta() && shell::setting("barra_siri", "1") != "0",
-        _ => false,
-    };
-    let vis: Vec<&'static str> = ordem().into_iter().filter(|k| Some(*k) != vao.arrastado && visivel(k)).collect();
-    let mut centros: Vec<(&'static str, f32)> = Vec::new();
-    let mut desloc = 0.0f32;
-    for j in (0..vis.len()).rev() {
-        let v = vao.larg.get(j + 1).copied().unwrap_or(0.0);
-        r -= v;
-        desloc += v;
-        let r0 = r;
-        match vis[j] {
-            "barra_wifi" => {
-                let bx = slot(18.0, Kind::Net, 0, &mut r);
-                if st.wired && !st.wifi_on {
-                    glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
-                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, 14.0) {
-                    glyph(0xE701, bx);
-                }
-            }
-            "barra_bateria" => {
-                let estilo = EstiloBateria::ler(&shell::setting(BARRA_BATERIA_ESTILO, ""), liquid::golden());
-                let pct = st.pct.clamp(0, 100);
-                let inside = estilo == EstiloBateria::Interno;
-                let body_width = if inside { 25.0 } else { 22.0 };
-                let label = (estilo == EstiloBateria::Separado).then(|| format!("{pct}%"));
-                let icon_width = body_width + 3.5;
-                let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
-                let body = rf(bx.left, hh / 2.0 - 6.0, bx.left + body_width, hh / 2.0 + 6.0);
-                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, inside);
-                if let Some(label) = label {
-                    txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
-                }
-            }
-            "barra_som" => {
-                let bx = slot(if st.phones { 16.0 } else { 21.0 }, Kind::Sound, 0, &mut r);
-                if st.muted || st.phones {
-                    sym(if st.muted { "speaker.slash.fill" } else { "headphones" }, bx, if st.phones { 16.0 } else { 14.0 });
-                } else {
-                    // como no Mac: as três ondas ficam sempre no lugar e as que passam do volume de agora ficam apagadas (cinza),
-                    // em vez de sumirem uma a uma. Figuras do símbolo: 0 o alto-falante, 1 a 3 as ondas de dentro para fora
-                    let apagadas: &[usize] = match ondas(st.vol) {
-                        0 => &[1, 2, 3],
-                        1 => &[2, 3],
-                        2 => &[3],
-                        _ => &[],
-                    };
-                    simbolo::draw_camadas(rt, "speaker.wave.3.fill", rf(bx.left, hh / 2.0 - 7.0, bx.right, hh / 2.0 + 7.0), &bb, apagadas, 0.35);
-                }
-            }
-            "barra_teclado" => {
-            // fonte de entrada: a sigla num quadradinho (como o "A" do ABC)
-            let t = input_badge(st.hkl);
-            let tfb = s().tf_badge.clone().unwrap();
-            let tw = 15f32.max(ui::text_width(&tfb, &t) + 7.0);
-            let bx = slot(tw, Kind::Input, 0, &mut r);
-            let kk = rf(bx.left, hh / 2.0 - 7.5, bx.right, hh / 2.0 + 7.5);
-            rt.FillRoundedRectangle(&comum::rr(kk, 3.5, 3.5), &br);
-            br.SetColor(&if dark { col(0.13, 0.13, 0.14, 1.0) } else { col(0.96, 0.96, 0.96, 1.0) });
-            txt(rt, &t, &tfb, rf(kk.left, kk.top - 0.5, kk.right, kk.bottom - 0.5), &br);
-            }
-            "barra_spotlight" => {
-                let bx = slot(15.0, Kind::Spot, 0, &mut r);
-                if !sym("magnifyingglass", bx, 15.0) {
-                    glyph(0xE721, bx);
-                }
-            }
-            "barra_siri" => {
-                let bx = slot(16.0, Kind::Siri, 0, &mut r);
-                if !sym("apple.intelligence", bx, 16.0) {
-                    rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
-                }
-            }
-            _ => draw_bluetooth(&mut r),
-        }
-        // o centro sem os vãos: é por ele que o arrasto acha entre quais dois itens o vão abre
-        centros.push((vis[j], (r + r0) / 2.0 + desloc));
-    }
-    r -= vao.larg[0];
-    if principal {
-        centros.reverse();
-        *CENTROS.get() = centros;
-    }
-    // issue #44: uso do sistema, como os apps de monitor do Mac (o nome pequeno em cima e a porcentagem embaixo)
-    {
-        let usos = [("barra_cpu", "CPU", st.cpu), ("barra_gpu", "GPU", st.gpu), ("barra_memoria", "MEM", st.ram), ("barra_disco", "SSD", st.disk)];
-        let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-        let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-        // rede: as duas linhas (↓ e ↑) em 9 pt, para caber na altura da barra; a largura vem do maior texto possível
-        let tf_rede = ui::format(9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
-        let mut ligados: Vec<(f32, Option<(&str, i32)>)> = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").map(|u| (30.0f32, Some((u.1, u.2)))).collect();
-        // rede: uma célula com a entrada (↓) em cima e a saída (↑) embaixo
-        if shell::setting("barra_rede", "0") == "1" {
-            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None));
-        }
-        if !ligados.is_empty() {
-            let gap = 4.0f32;
-            let total: f32 = ligados.iter().map(|l| l.0).sum::<f32>() + gap * (ligados.len() - 1) as f32;
-            let bx = slot(total, Kind::Stats, 0, &mut r);
-            let (mut ux, cy) = (bx.left, hh / 2.0);
-            for (cw, uso) in &ligados {
-                match uso {
-                    Some((nome, pct)) => {
-                        let val = if *pct < 0 { "–".to_string() } else { format!("{}%", pct) };
-                        txt(rt, &tr(nome), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
-                        txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
-                    }
-                    None => {
-                        txt(rt, &format!("↓ {}", taxa(st.net_down)), &tf_rede, rf(ux - 4.0, cy - 12.0, ux + cw + 4.0, cy), &br);
-                        txt(rt, &format!("↑ {}", taxa(st.net_up)), &tf_rede, rf(ux - 4.0, cy, ux + cw + 4.0, cy + 12.0), &br);
-                    }
-                }
-                ux += cw + gap;
-            }
-        }
-    }
-    // Clima na barra (pedido do Discord; barra_clima, desligado por padrão): o símbolo do tempo e a temperatura de agora,
-    // como o item do Tempo no macOS. Os dados são os do widget Tempo (Open-Meteo, já buscados a cada 15 min); sem
-    // dados ainda, o item não aparece
-    if shell::setting("barra_clima", "0") == "1" {
-        if let Some((temp, code, day, _, _, _)) = crate::widgets::clima_agora() {
-            let t = format!("{temp:.0}°");
-            let tw = ui::text_width(&tf_n, &t);
-            let bx = slot(17.0 + 3.0 + tw, Kind::Clima, 0, &mut r);
-            if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
-                crate::widgets::icone_clima(&dc, &br, code, day, bx.left + 8.5, hh / 2.0, 17.0, fg_or_lit());
-            }
-            br.SetColor(&fg_or_lit());
-            txt(rt, &t, &tf_n, rf(bx.left + 20.0, 0.0, bx.right + 2.0, hh), &br);
-        }
-    }
     // uso de IA (barra_ia, desligado por padrão): o anel cheio até o limite mais perto de acabar e o rótulo escolhido
     // nos Ajustes, ou os estilos compactos (anel de progresso, barra de progresso, só texto); só aparece com logs
-    if crate::ia_uso::ligado() {
+    let draw_ia = |r: &mut f32| {
+        if !crate::ia_uso::ligado() {
+            return;
+        }
+        let r_ini = *r;
         let ia_est = shell::setting("barra_ia_estilo", "nomes");
         if matches!(ia_est.as_str(), "anel" | "barra" | "texto") {
             if let Some((itens, vivo)) = ia_itens() {
@@ -2064,7 +2052,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                     })
                     .collect();
                 let total_w: f32 = widths.iter().sum::<f32>() + (itens.len().saturating_sub(1)) as f32 * gap;
-                let bx = slot(total_w, Kind::Ia, 0, &mut r);
+                let bx = slot(total_w, Kind::Ia, 0, r);
                 let fg = fg_or_lit();
                 let cy = hh / 2.0;
                 let mut ux = bx.left;
@@ -2127,7 +2115,7 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
             }
         } else if let Some((t, pior, vivo)) = ia_rotulo() {
             let tw = if t.is_empty() { 0.0 } else { ui::text_width(&tf_n, &t) + 5.0 };
-            let bx = slot(14.0 + tw, Kind::Ia, 0, &mut r);
+            let bx = slot(14.0 + tw, Kind::Ia, 0, r);
             let fg = fg_or_lit();
             anel_ia(rt, &br, bx.left + 7.0, hh / 2.0, 6.0, pior, vivo, fg);
             br.SetColor(&fg);
@@ -2135,6 +2123,179 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
                 txt(rt, &t, &tf_n, rf(bx.left + 19.0, 0.0, bx.right + 2.0, hh), &br);
             }
         }
+        *IA_W.get() = r_ini - *r;
+    };
+    // PR #458 (Enesuygurs, issue #409): o ícone de rede aparece sempre com "Mostrar na Barra de Menus" ligado. Antes sumia
+    // no cabo com o Wi-Fi desconectado e em quem não tem placa Wi-Fi, e não havia ícone de Ethernet.
+    // Wi-Fi conectado > cabo (Ethernet) > Wi-Fi riscado
+    // Wi-Fi, bateria, som, Bluetooth, fonte de entrada, Spotlight, Siri e IA na ordem guardada (Command/Ctrl + arrastar muda); arrastando um deles (da barra ou da
+    // Central de Controle), o que é arrastado sai do lugar e os vizinhos se afastam para abrir o vão onde ele vai cair
+    let principal = bar == s().bar;
+    let vao = if principal { VAO.get().clone() } else { Vao::default() };
+    let visivel = |k: &str| match k {
+        "barra_wifi" => shell::setting("barra_wifi", "1") == "1",
+        "barra_bateria" => st.batt && shell::setting("barra_bateria", "1") == "1",
+        "barra_som" => st.sound && shell::setting("barra_som", "0") == "1",
+        "barra_bluetooth" => show_bt || !baterias.is_empty(),
+        "barra_teclado" => shell::setting("barra_teclado", "1") == "1",
+        "barra_teclado_toque" => shell::setting("barra_teclado_toque", "0") == "1",
+        "barra_spotlight" => !leo && shell::setting("barra_spotlight", "1") == "1",
+        "barra_siri" => siri::pronta() && shell::setting("barra_siri", "1") != "0",
+        "barra_ia" => ia_visivel(),
+        // como no Mac: sempre, só com o Foco ligado ("ativo") ou nunca
+        "barra_foco" => match shell::setting("barra_foco", "1").as_str() {
+            "1" => true,
+            "ativo" => st.foco,
+            _ => false,
+        },
+        _ => false,
+    };
+    let vis: Vec<&'static str> = ordem().into_iter().filter(|k| Some(*k) != vao.arrastado && visivel(k)).collect();
+    let mut centros: Vec<(&'static str, f32)> = Vec::new();
+    let mut desloc = 0.0f32;
+    for j in (0..vis.len()).rev() {
+        let v = vao.larg.get(j + 1).copied().unwrap_or(0.0);
+        r -= v;
+        desloc += v;
+        let r0 = r;
+        match vis[j] {
+            "barra_wifi" => {
+                let bx = slot(18.0, Kind::Net, 0, &mut r);
+                if st.wired && !st.wifi_on {
+                    glyph(0xE839, bx); // Ethernet (Segoe Fluent Icons e MDL2 Assets)
+                } else if !sym(if st.wifi_on { "wifi" } else { "wifi.slash" }, bx, if tema_seq() { 13.0 } else { 14.0 }) {
+                    glyph(0xE701, bx);
+                }
+            }
+            "barra_bateria" => {
+                let estilo = EstiloBateria::ler(&shell::setting(BARRA_BATERIA_ESTILO, ""), liquid::golden());
+                let pct = st.pct.clamp(0, 100);
+                let inside = estilo == EstiloBateria::Interno;
+                let body_width = if inside { 25.0 } else if (!liquid::on() && !liquid::leopard()) { 21.0 } else { 22.0 }; // Sequoia: 22 com o contorno
+                let label = (estilo == EstiloBateria::Separado).then(|| format!("{pct}%"));
+                let icon_width = body_width + 3.5;
+                let bx = slot(largura_bateria(&tf_n), Kind::Batt, 0, &mut r);
+                // Sequoia: 12 de altura com o contorno (print do Mac)
+                let meia = if tema_seq() { 5.5 } else { 6.0 };
+                let body = rf(bx.left, hh / 2.0 - meia, bx.left + body_width, hh / 2.0 + meia);
+                draw_battery(rt, &br, body, fg_or_lit(), pct, st.charging, st.ac_power, inside);
+                if let Some(label) = label {
+                    txt(rt, &label, &tf_n, rf(bx.left + icon_width + 4.0, bx.top, bx.right, bx.bottom), &br);
+                }
+            }
+            "barra_som" => {
+                let bx = slot(if st.phones { 16.0 } else { 21.0 }, Kind::Sound, 0, &mut r);
+                if st.muted || st.phones {
+                    sym(if st.muted { "speaker.slash.fill" } else { "headphones" }, bx, if st.phones { 16.0 } else { 14.0 });
+                } else {
+                    // como no Mac: as três ondas ficam sempre no lugar e as que passam do volume de agora ficam apagadas (cinza),
+                    // em vez de sumirem uma a uma. Figuras do símbolo: 0 o alto-falante, 1 a 3 as ondas de dentro para fora
+                    let apagadas: &[usize] = match ondas(st.vol) {
+                        0 => &[1, 2, 3],
+                        1 => &[2, 3],
+                        2 => &[3],
+                        _ => &[],
+                    };
+                    simbolo::draw_camadas(rt, "speaker.wave.3.fill", rf(bx.left, hh / 2.0 - 7.0, bx.right, hh / 2.0 + 7.0), &bb, apagadas, 0.35);
+                }
+            }
+            "barra_teclado" => {
+            // fonte de entrada: a sigla num quadradinho (como o "A" do ABC)
+            let t = input_badge(st.hkl);
+            let tfb = s().tf_badge.clone().unwrap();
+            let tw = 15f32.max(ui::text_width(&tfb, &t) + 7.0);
+            let bx = slot(tw, Kind::Input, 0, &mut r);
+            let kk = rf(bx.left, hh / 2.0 - 7.5, bx.right, hh / 2.0 + 7.5);
+            rt.FillRoundedRectangle(&comum::rr(kk, 3.5, 3.5), &br);
+            br.SetColor(&if dark { col(0.13, 0.13, 0.14, 1.0) } else { col(0.96, 0.96, 0.96, 1.0) });
+            txt(rt, &t, &tfb, rf(kk.left, kk.top - 0.5, kk.right, kk.bottom - 0.5), &br);
+            }
+            "barra_teclado_toque" => {
+                let bx = slot(18.0, Kind::TouchKeyboard, 0, &mut r);
+                if !sym("keyboard", bx, 15.0) {
+                    glyph(0xE765, bx);
+                }
+            }
+            "barra_spotlight" => {
+                let bx = slot(15.0, Kind::Spot, 0, &mut r);
+                if !sym("magnifyingglass", bx, if tema_seq() { 13.0 } else { 15.0 }) {
+                    glyph(0xE721, bx);
+                }
+            }
+            "barra_foco" => {
+                let bx = slot(15.0, Kind::Foco, 0, &mut r);
+                if !sym("moon.fill", bx, 14.0) {
+                    glyph(0xE708, bx);
+                }
+            }
+            "barra_siri" => {
+                let bx = slot(16.0, Kind::Siri, 0, &mut r);
+                if !sym("apple.intelligence", bx, if tema_seq() { 14.5 } else { 16.0 }) {
+                    rt.DrawEllipse(&ell(pt((bx.left + bx.right) / 2.0, hh / 2.0), 6.5, 6.5), &br, 1.6, None);
+                }
+            }
+            "barra_ia" => draw_ia(&mut r),
+            _ => draw_bluetooth(&mut r),
+        }
+        // o centro sem os vãos: é por ele que o arrasto acha entre quais dois itens o vão abre
+        centros.push((vis[j], (r + r0) / 2.0 + desloc));
+    }
+    r -= vao.larg[0];
+    if principal {
+        centros.reverse();
+        *CENTROS.get() = centros;
+    }
+    // issue #44: uso do sistema, como os apps de monitor do Mac (o nome pequeno em cima e a porcentagem embaixo)
+    {
+        let usos = [("barra_cpu", "CPU", st.cpu), ("barra_gpu", "GPU", st.gpu), ("barra_memoria", "MEM", st.ram), ("barra_disco", "SSD", st.disk)];
+        let tf_nome = ui::format(7.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let tf_valor = ui::format(10.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        // rede: as duas linhas (↓ e ↑) em 9 pt, para caber na altura da barra; a largura vem do maior texto possível
+        let tf_rede = ui::format(9.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        let mut ligados: Vec<(f32, Option<(&str, i32)>)> = usos.iter().filter(|u| shell::setting(u.0, "0") == "1").map(|u| (30.0f32, Some((u.1, u.2)))).collect();
+        // rede: uma célula com a entrada (↓) em cima e a saída (↑) embaixo
+        if shell::setting("barra_rede", "0") == "1" {
+            ligados.push((ui::text_width(&tf_rede, "↓ 999.9M") + 2.0, None));
+        }
+        if !ligados.is_empty() {
+            let gap = 4.0f32;
+            let total: f32 = ligados.iter().map(|l| l.0).sum::<f32>() + gap * (ligados.len() - 1) as f32;
+            let bx = slot(total, Kind::Stats, 0, &mut r);
+            let (mut ux, cy) = (bx.left, hh / 2.0);
+            for (cw, uso) in &ligados {
+                match uso {
+                    Some((nome, pct)) => {
+                        let val = if *pct < 0 { "–".to_string() } else { format!("{}%", pct) };
+                        txt(rt, &tr(nome), &tf_nome, rf(ux - 4.0, cy - 10.5, ux + cw + 4.0, cy), &br);
+                        txt(rt, &val, &tf_valor, rf(ux - 4.0, cy - 2.5, ux + cw + 4.0, cy + 11.0), &br);
+                    }
+                    None => {
+                        txt(rt, &format!("↓ {}", taxa(st.net_down)), &tf_rede, rf(ux - 4.0, cy - 12.0, ux + cw + 4.0, cy), &br);
+                        txt(rt, &format!("↑ {}", taxa(st.net_up)), &tf_rede, rf(ux - 4.0, cy, ux + cw + 4.0, cy + 12.0), &br);
+                    }
+                }
+                ux += cw + gap;
+            }
+        }
+    }
+    // Clima na barra (pedido do Discord; barra_clima, desligado por padrão): o símbolo do tempo e a temperatura de agora,
+    // como o item do Tempo no macOS. Os dados são os do widget Tempo (Open-Meteo, já buscados a cada 15 min); sem
+    // dados ainda, o item não aparece
+    if shell::setting("barra_clima", "0") == "1" {
+        if let Some((temp, code, day, _, _, _)) = crate::widgets::clima_agora() {
+            let t = format!("{temp:.0}°");
+            let tw = ui::text_width(&tf_n, &t);
+            let bx = slot(17.0 + 3.0 + tw, Kind::Clima, 0, &mut r);
+            if let Ok(dc) = rt.cast::<ID2D1DeviceContext>() {
+                crate::widgets::icone_clima(&dc, &br, code, day, bx.left + 8.5, hh / 2.0, 17.0, fg_or_lit());
+            }
+            br.SetColor(&fg_or_lit());
+            txt(rt, &t, &tf_n, rf(bx.left + 20.0, 0.0, bx.right + 2.0, hh), &br);
+        }
+    }
+    // uso de IA no lugar padrão (à esquerda do Tempo); movido com Ctrl + arrastar, vai para a fila dos que mudam de lugar
+    if !ordem().contains(&"barra_ia") && vao.arrastado != Some("barra_ia") {
+        draw_ia(&mut r);
     }
     let px = (17.0 * sc).round() as u32;
     let icons = tray::icons();
@@ -2185,13 +2346,13 @@ unsafe fn render_on(rt: &ID2D1RenderTarget, bar: HWND, wd: f32, hd: f32, sc: f32
     }
     // menus do app (entre o nome e os ícones)
     for (i, t) in s().titles.clone().iter().enumerate() {
-        let w_ = ui::text_width(&tf_n, t) + 20.0;
+        let w_ = ui::text_width(&tf_n, t) + 2.0 * menu_pad;
         if x + w_ > (r - 8.0).min(lim_e) {
             break;
         }
         add(rf(x, 0.0, x + w_, hh), Kind::Menu, i as i32);
         br.SetColor(&fg_or_lit());
-        txt(rt, t, &tf_n, rf(x + 10.0, 0.0, x + w_, hh), &br);
+        txt(rt, t, &tf_n, rf(x + menu_pad, 0.0, x + w_, hh), &br);
         x += w_;
     }
 }
@@ -2389,13 +2550,13 @@ fn logo_menu() -> Vec<Item> {
         sep(),
         it(&tr("Itens Recentes"), 0).sub(recent),
         sep(),
-        it(&tr("Forçar Encerrar…"), 103),
+        it(&tr("Forçar Encerrar…"), 103).shortcut("Ctrl+Alt+Esc"), // o atalho do Shell (principal.rs), como o ⌥⌘⎋ do Mac
         sep(),
         it(&tr("Repousar"), 104),
         it(&tr("Reiniciar…"), 105),
         it(&tr("Desligar…"), 106),
         sep(),
-        it(&tr("Bloquear Tela"), 107),
+        it(&tr("Bloquear Tela"), 107).shortcut("Win+L"),
         it(&format!("{}{}…", tr("Encerrar Sessão de "), from_w(&user)), 108),
         sep(),
         // reinicia só o WacOS (barra, Dock, mesa, vidro), não o PC: o mesmo "ShellReiniciar" do Ajustes e da atualização
@@ -2492,19 +2653,24 @@ fn run(id: i32, app: Option<&mut App>) {
                 let _ = PostMessageW(shell::msg_wnd(), reg_msg("ShellReiniciar"), WPARAM(0), LPARAM(0));
             }
             200 => {
-                // issue #548: o Sobre do Finder (e dos apps do WacOS) abria as Propriedades do Windows do .exe, uma
-                // folha que ficava presa na tela. Agora é um aviso próprio com o ícone, o nome e a versão do WacOS
-                let dir = shell::dir().to_lowercase();
-                let proprio = app.as_ref().is_none_or(|a| a.finder || a.exe.is_empty() || a.exe.to_lowercase().starts_with(&dir));
-                if proprio {
-                    let nome = app.as_ref().map(|a| if a.finder { "Finder".to_string() } else { a.name.clone() }).unwrap_or_else(|| "Finder".into());
-                    let exe = app.as_ref().filter(|a| !a.finder && !a.exe.is_empty()).map(|a| a.exe.clone()).unwrap_or_else(|| format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER));
+                // Sobre: o verbo "properties" pode dar erro de associação para um .exe. Lê a versão sem abri-lo.
+                let finder = app.as_ref().is_none_or(|a| a.finder);
+                let (nome, exe) = match app.as_ref().filter(|a| !a.finder) {
+                    Some(a) => {
+                        // Apps identificados pelo AUMID (inclusive o Chrome) podem vir sem caminho no Dock.
+                        let exe = if a.exe.is_empty() && !fg.0.is_null() { apps::exe_of_window(fg) } else { a.exe.clone() };
+                        (a.name.clone(), exe)
+                    }
+                    None => ("Finder".to_string(), format!("{}\\{}", shell::dir(), comum::nomes::EXE_FINDER)),
+                };
+                let texto = if finder || exe.to_lowercase().starts_with(&format!("{}\\", shell::dir().to_lowercase())) {
                     let v = crate::novidades::versao();
-                    let texto = format!("{} {}\nWacOS", tr("Versão"), if v.is_empty() { "dev".to_string() } else { v });
-                    crate::alertas::informar(&nome, &texto, &exe);
-                } else if let Some(a) = &app {
-                    shell::abrir(Some("properties"), &a.exe, "", "", SW_SHOWNORMAL);
-                }
+                    format!("{} {}\nWacOS", tr("Versão"), if v.is_empty() { "dev" } else { &v })
+                } else {
+                    let v = apps::exe_version(&exe).unwrap_or_else(|| "—".into());
+                    format!("{} {v}", tr("Versão"))
+                };
+                crate::alertas::informar(&nome, &texto, &exe);
             }
             201 => {
                 if let Some(a) = app {
@@ -2545,6 +2711,8 @@ fn run(id: i32, app: Option<&mut App>) {
             1106 => open_finder("shell:Common Programs"),
             1200 => {
                 if !fg.0.is_null() {
+                    let mut r = RECT::default();
+                    crate::genio::on_min_rect(fg, &mut r);
                     let _ = ShowWindow(fg, SW_MINIMIZE);
                 }
             }
@@ -2565,9 +2733,13 @@ fn run(id: i32, app: Option<&mut App>) {
             if let Some(a) = app {
                 if let Some(w_) = a.wins.get((id - 3000) as usize) {
                     if IsIconic(w_.hwnd).as_bool() {
-                        shell::restaurar(w_.hwnd);
+                        if !crate::genio::restore_auto(w_.hwnd) {
+                            shell::restaurar(w_.hwnd);
+                            let _ = SetForegroundWindow(w_.hwnd);
+                        }
+                    } else {
+                        let _ = SetForegroundWindow(w_.hwnd);
                     }
-                    let _ = SetForegroundWindow(w_.hwnd);
                 }
             }
         }
@@ -2580,8 +2752,14 @@ pub fn cor_texto() -> Cor {
 }
 /// os itens do sistema que mudam de lugar, da esquerda para a direita (o padrão é a ordem do Mac)
 /// (a Siri não entra no padrão: fica entre a Central e o relógio até ser movida)
-const ORDEM_PADRAO: [&str; 6] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight"];
-const MOVEIS: [&str; 7] = ["barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_spotlight", "barra_siri"];
+const ORDEM_PADRAO: [&str; 8] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight"];
+const MOVEIS: [&str; 10] = ["barra_foco", "barra_bluetooth", "barra_som", "barra_bateria", "barra_wifi", "barra_teclado", "barra_teclado_toque", "barra_spotlight", "barra_siri", "barra_ia"];
+/// a largura (com as folgas) que o item de IA ocupou no último desenho: ela muda com o estilo e os números
+static IA_W: Global<f32> = Global::new(0.0);
+/// o item de IA aparece: ligado nos Ajustes e com o log de algum provedor
+fn ia_visivel() -> bool {
+    crate::ia_uso::resumo().is_some_and(|r| r.provedores().next().is_some())
+}
 fn ordem() -> Vec<&'static str> {
     let guardada = shell::setting("barra_ordem", "");
     let mut o: Vec<&'static str> = guardada.split(',').filter_map(|k| MOVEIS.iter().find(|p| **p == k.trim()).copied()).collect();
@@ -2617,7 +2795,7 @@ fn render_principal() {
 /// a largura do ícone da bateria no estilo escolhido (o mesmo no desenho e no vão do arrasto)
 fn largura_bateria(tf: &IDWriteTextFormat) -> f32 {
     let estilo = EstiloBateria::ler(&shell::setting(BARRA_BATERIA_ESTILO, ""), liquid::golden());
-    let icon_width = (if estilo == EstiloBateria::Interno { 25.0 } else { 22.0 }) + 3.5;
+    let icon_width = (if estilo == EstiloBateria::Interno { 25.0 } else if (!liquid::on() && !liquid::leopard()) { 21.0 } else { 22.0 }) + 3.5;
     if estilo == EstiloBateria::Separado {
         icon_width + 4.0 + ui::text_width(tf, &format!("{}%", s().st.pct.clamp(0, 100))).ceil()
     } else {
@@ -2633,7 +2811,10 @@ fn largura_item(chave: &str) -> f32 {
         "barra_bateria" => s().tf.clone().map(|tf| largura_bateria(&tf)).unwrap_or(27.0),
         "barra_spotlight" => 15.0,
         "barra_siri" => 16.0,
+        "barra_ia" => return IA_W.get().max(9.0 + 2.0 * pad()),
+        "barra_foco" => 15.0,
         "barra_teclado" => s().tf_badge.clone().map(|tfb| 15f32.max(ui::text_width(&tfb, &input_badge(st.hkl)) + 7.0)).unwrap_or(15.0),
+        "barra_teclado_toque" => 18.0,
         _ => 9.0,
     };
     w + 2.0 * pad()
@@ -2724,7 +2905,7 @@ pub fn vao_fim(soltar: bool) {
         render_all();
     }
 }
-/// Wi-Fi, Bluetooth, Som, bateria, fonte de entrada, Spotlight e Siri na barra: Command (Ctrl) + arrastar para fora da barra tira o item dela, como no Mac;
+/// Wi-Fi, Bluetooth, Som, bateria, fonte de entrada, Spotlight, Siri e o uso de IA na barra: Command (Ctrl) + arrastar para fora da barra tira o item dela, como no Mac;
 /// soltando em cima da barra, muda de lugar
 static TIRAR: Global<Option<(&'static str, &'static str, u16, POINT, bool)>> = Global::new(None);
 fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
@@ -2734,8 +2915,11 @@ fn item_tiravel(k: Kind) -> Option<(&'static str, &'static str, u16)> {
         Kind::Sound => Some(("barra_som", "speaker.wave.3.fill", 0xE767)),
         Kind::Batt => Some(("barra_bateria", "battery.100percent", 0xE850)),
         Kind::Input => Some(("barra_teclado", "keyboard", 0xE765)),
+        Kind::TouchKeyboard => Some(("barra_teclado_toque", "keyboard", 0xE765)),
         Kind::Spot if !liquid::leopard() => Some(("barra_spotlight", "magnifyingglass", 0xE721)),
         Kind::Siri => Some(("barra_siri", "apple.intelligence", 0xE720)),
+        Kind::Ia => Some(("barra_ia", "sparkles", 0xE7F8)),
+        Kind::Foco => Some(("barra_foco", "moon.fill", 0xE708)),
         _ => None,
     }
 }
@@ -2749,7 +2933,8 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = GetWindowRect(cur(), &mut wr);
     }
     let h = bs().hits[hit as usize];
-    let mut p = POINT { x: wr.left + (h.r.left * sc).round() as i32, y: wr.bottom };
+    let extra = if !liquid::on() && !liquid::leopard() && matches!(h.kind, Kind::App | Kind::Menu) { MENU_FUNDO_EXTRA } else { 0.0 };
+    let mut p = POINT { x: wr.left + ((h.r.left - extra) * sc).round() as i32, y: wr.bottom };
     // Tahoe: o menu abre 1 pt abaixo da barra e 4 pt à esquerda do título
     if liquid::on() {
         p = POINT { x: wr.left + ((h.r.left + 6.0) * sc).round() as i32, y: wr.bottom + sc.round() as i32 };
@@ -2763,22 +2948,34 @@ fn show_at(hit: i32, items: &[Item]) -> i32 {
         let _ = ShowWindow(s().owner, SW_SHOWNA); // escondida fora do menu: visível, recebia o foco ao minimizar a janela da frente (#199)
         let _ = SetForegroundWindow(s().owner); // o menu fecha se a janela dona não estiver na frente
     }
+    s().trocando = false; // a troca que abriu este menu terminou
     let id = ctxmenu::show_items(s().owner, p, items);
-    unsafe {
-        let _ = ShowWindow(s().owner, SW_HIDE);
-    }
     s().closed_hit = hit;
     s().closed_hit_at = unsafe { GetTickCount() };
     s().open = -1;
     render();
-    if s().trocando {
-        s().trocando = false;
-    } else if !s().fg.0.is_null() && unsafe { IsWindow(s().fg).as_bool() } {
-        unsafe {
+    // issue #170: trocando de título, a dona fica visível e na frente até o próximo menu. Escondê-la aqui ativava a
+    // janela do app e o próximo menu a desativava: os botões da janela piscavam a cada título
+    if !s().trocando {
+        devolve_frente();
+    }
+    id
+}
+/// esconde a dona dos menus e devolve o foco à janela da frente
+fn devolve_frente() {
+    unsafe {
+        let _ = ShowWindow(s().owner, SW_HIDE);
+        if !s().fg.0.is_null() && IsWindow(s().fg).as_bool() {
             let _ = SetForegroundWindow(s().fg);
         }
     }
-    id
+}
+/// a troca de título não abriu menu nenhum (menu vazio, barra mudou): a dona não pode ficar na frente
+fn fim_da_troca() {
+    if s().trocando {
+        s().trocando = false;
+        devolve_frente();
+    }
 }
 fn click(p: Ponto, right: bool) {
     let achado = bs().hits.iter().position(|h| p.x >= h.r.left && p.x < h.r.right);
@@ -2788,7 +2985,7 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Sound) && som::is_open() {
         som::toggle(RECT::default());
     }
-    if !(tipo == Some(Kind::Cc) && !right) && central::is_open() {
+    if tipo != Some(Kind::Cc) && central::is_open() {
         central::toggle();
     }
     if !(tipo == Some(Kind::Clock) && !right) && notificacoes::is_open() {
@@ -2797,8 +2994,14 @@ fn click(p: Ponto, right: bool) {
     if tipo != Some(Kind::Ia) && crate::ia_painel::is_open() {
         crate::ia_painel::toggle(RECT::default());
     }
+    if tipo != Some(Kind::Batt) && crate::bateria_barra::is_open() {
+        crate::bateria_barra::toggle(RECT::default());
+    }
     if tipo != Some(Kind::Clima) && crate::clima_barra::is_open() {
         crate::clima_barra::toggle(RECT::default());
+    }
+    if tipo != Some(Kind::Foco) && crate::foco_barra::is_open() {
+        crate::foco_barra::toggle(RECT::default());
     }
     if tipo != Some(Kind::Net) && crate::wifi_barra::is_open() {
         crate::wifi_barra::toggle(RECT::default());
@@ -2870,8 +3073,9 @@ fn click(p: Ponto, right: bool) {
             }
         },
         Kind::Tray => tray::click(h.index as usize, if right { WM_RBUTTONUP } else { WM_LBUTTONUP }, spt),
-        Kind::Cc | Kind::More if h.kind == Kind::More || right => {
-            // lista dos ícones guardados: abrir, menu do app, mostrar na barra (botão direito da Central também)
+        Kind::More => {
+            // lista dos ícones guardados: abrir, menu do app, mostrar na barra. O botão direito da Central de Controle
+            // abria esta lista; no macOS ele abre a própria Central, como o esquerdo
             let icons = tray::icons();
             let mut items = Vec::new();
             // PR #517 (Enesuygurs): os ícones já desenhados na barra vão para um submenu "Barra de Menus", para não
@@ -2958,6 +3162,11 @@ fn click(p: Ponto, right: bool) {
         Kind::Spot => spotlight::toggle(),
         Kind::Siri => siri::abrir(false),
         Kind::Stats => shell::open_monitor(), // issue #44
+        Kind::Foco => {
+            // o menu do Foco do Mac (foco_barra.rs), embaixo do item
+            let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+            crate::foco_barra::toggle(ir);
+        }
         Kind::Ia => {
             // o painel do uso do Claude Code e do Codex (ia_painel), embaixo do item
             let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
@@ -3020,11 +3229,13 @@ fn click(p: Ponto, right: bool) {
             }
         }
         Kind::Batt => {
-            let st = s().st.clone();
-            let b = comum::cf!(tr("Bateria: %d%%"), st.pct as i32); // a tradução pode mudar a ordem (turco: "Pil: %%%d")
-            let fonte = tr(if st.ac_power { "Fonte de Energia: Carregador" } else { "Fonte de Energia: Bateria" });
-            if show_at(hit, &[it(&b, 0).disabled(true), it(&fonte, 0).disabled(true), sep(), it(&tr("Ajustes de Bateria…"), 1)]) != 0 {
+            // o painel da Bateria (bateria_barra.rs), com a mesma animação e o mesmo vidro dos painéis do Wi-Fi e do Som;
+            // botão direito: direto os ajustes
+            if right {
                 shell::open_settings("energia");
+            } else {
+                let ir = RECT { left: wr.left + (h.r.left * sc).round() as i32, top: wr.top, right: wr.left + (h.r.right * sc).round() as i32, bottom: wr.bottom };
+                crate::bateria_barra::toggle(ir);
             }
         }
         Kind::Input => unsafe {
@@ -3033,9 +3244,14 @@ fn click(p: Ponto, right: bool) {
             let n = GetKeyboardLayoutList(Some(&mut list)) as usize;
             let mut items: Vec<Item> = (0..n).map(|i| it(&format!("{}   {}", input_badge(list[i].0 as isize), layout_name(list[i].0 as isize)), 100 + i as i32).checked(list[i].0 as isize == s().st.hkl)).collect();
             items.push(sep());
+            items.push(it(&tr("Abrir Teclado de Toque do Windows"), 2));
             items.push(it(&tr("Abrir Ajustes de Teclado…"), 1));
             let target = s().fg;
             let id = show_at(hit, &items);
+            if id == 2 {
+                comum::touch_keyboard::toggle();
+                return;
+            }
             if id == 1 {
                 shell::open_settings("teclado");
                 return;
@@ -3046,6 +3262,18 @@ fn click(p: Ponto, right: bool) {
             refresh_status();
             render();
         },
+        Kind::TouchKeyboard => {
+            if right {
+                let id = show_at(hit, &[it(&tr("Abrir Teclado de Toque do Windows"), 1), sep(), it(&tr("Abrir Ajustes de Teclado…"), 2)]);
+                if id == 1 {
+                    comum::touch_keyboard::toggle();
+                } else if id == 2 {
+                    shell::open_settings("teclado");
+                }
+            } else {
+                comum::touch_keyboard::toggle();
+            }
+        }
         Kind::Letra => ilha::letra_toggle(), // #342: liga/desliga a letra (na ilha e aqui em cima)
         Kind::Clock => {
             if !right {
@@ -3087,7 +3315,12 @@ pub fn render_all() {
 fn render_if_changed() {
     let st = &s().st;
     let mut sig = format!("{}|{}|{}|{}|{:?}", s().app_name, clock_text(), ui::dark() as i32, s().titles.join(""), barra_cor_fixa());
+    // A linha possui timer leve próprio; atualiza o cache aqui só quando o texto mudou.
+    let letra = if shell::setting("barra_letra", "1") != "0" { ilha::letra_texto() } else { String::new() };
+    sig += &format!("|{letra}");
+    *ULTIMA_LETRA.get() = letra;
     sig.push_str(&shell::setting("barra_sigla_teclado", "pais"));
+    sig.push_str(&shell::setting("barra_teclado_toque", "0"));
     sig += &format!("|{}{}{}{}{}{}{}{}{}|{}|{}|{}|{}", st.wlan as i32, st.wifi_on as i32, st.wired as i32, st.batt as i32, st.charging as i32, st.ac_power as i32, st.bt as i32, st.sound as i32, st.muted as i32, st.pct, (st.vol * 3.0).round(), st.hkl, st.phones as i32);
     for t in tray::icons() {
         sig += &format!("|{}{}{}", t.icon.0 as isize, t.hidden as i32, is_shown(&t) as i32);
@@ -3110,6 +3343,25 @@ fn render_if_changed() {
     }
     s().last_sig = sig;
     render_all();
+}
+fn sync_timer_letra() {
+    let bar = s().bar;
+    if bar.0.is_null() {
+        return;
+    }
+    let ligado = shell::setting("barra_letra", "1") != "0" && ilha::letra_ativa();
+    if TM_LETRA_ARMADO.swap(ligado, Ordering::Relaxed) != ligado {
+        unsafe {
+            if ligado {
+                SetTimer(bar, TM_LETRA, 150, None);
+            } else {
+                let _ = KillTimer(bar, TM_LETRA);
+            }
+        }
+        if !ligado {
+            *ULTIMA_LETRA.get() = String::new();
+        }
+    }
 }
 const WM_BARDISPLAYS: u32 = WM_APP + 41;
 /// estado da leitura assíncrona do menu do app (issue #115): um clique por vez; o resultado volta pela WM_BARMENU.
@@ -3248,6 +3500,15 @@ fn sync_vidro(bar: HWND) {
             s().vidro_ult.remove(&key);
             return;
         }
+        // com a barra embaixo, o vidro atrás dela tem o mesmo buraco do Dock: retangular, ele cobria o Dock
+        let mut rgn = HRGN::default();
+        if bar == s().bar && embaixo() && s().vao_d > s().vao_e {
+            rgn = CreateRectRgn(0, 0, w_, h);
+            let furo = CreateRectRgn(s().vao_e, 0, s().vao_d, h);
+            let _ = CombineRgn(rgn, rgn, furo, RGN_DIFF);
+            let _ = DeleteObject(furo);
+        }
+        SetWindowRgn(v, rgn, false);
         // tinta pela cor do texto: letras pretas -> vidro claro; brancas -> vidro escuro
         let white = wallpaper_top_dark(ui::dark());
         let same = s().vidro_ult.get(&key).is_some_and(|u| u.0 == r && u.1 == white) && IsWindowVisible(v).as_bool();
@@ -3342,6 +3603,9 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                 }
             }
             click(p, m == WM_RBUTTONUP);
+            if !LENDO_MENU.load(Ordering::SeqCst) {
+                fim_da_troca(); // lendo o menu do app, quem decide é a WM_BARMENU
+            }
             s().cur = keep;
             return LRESULT(0);
         }
@@ -3499,9 +3763,11 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
             LENDO_MENU.store(false, Ordering::SeqCst);
             let target = HWND(r.target as *mut _);
             if r.items.is_empty() || !IsWindow(target).as_bool() {
+                fim_da_troca();
                 return LRESULT(0);
             }
             if r.hit < 0 || r.hit as usize >= bs().hits.len() || bs().hits[r.hit as usize].kind != Kind::Menu {
+                fim_da_troca();
                 return LRESULT(0); // a barra mudou durante a leitura
             }
             let id = show_at(r.hit, &r.items);
@@ -3512,6 +3778,17 @@ unsafe extern "system" fn bar_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_TIMER => {
+            if w_.0 == TM_LETRA {
+                if TM_LETRA_ARMADO.load(Ordering::Relaxed) && IsWindowVisible(h).as_bool() {
+                    let letra = ilha::letra_texto();
+                    if letra != *ULTIMA_LETRA.get() {
+                        render_if_changed();
+                    }
+                } else {
+                    sync_timer_letra();
+                }
+                return LRESULT(0);
+            }
             if w_.0 == 2 {
                 tique_ocultar();
                 return LRESULT(0);
@@ -3839,7 +4116,11 @@ fn tique_ocultar() {
         let agora = GetTickCount();
         let botao = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
         if !s().revelada {
-            let topo = tem_barra && p.y <= mi.rcMonitor.top + 1 && !botao && !(s().fs_on && !s().fs_revela && (s().fs_mon.0.is_null() || s().fs_mon == hm));
+            let topo = tem_barra
+                && p.y <= mi.rcMonitor.top + 1
+                && !botao
+                && !crate::ilha::ponto_no_topo(p)
+                && !(s().fs_on && !s().fs_revela && (s().fs_mon.0.is_null() || s().fs_mon == hm));
             if !topo {
                 *no_topo = 0;
                 return;
@@ -4200,6 +4481,7 @@ pub fn update() {
     if s().open < 0 && s().foto.is_none() {
         render_if_changed();
     }
+    sync_timer_letra();
 }
 /// modo foto: a barra do monitor principal desenhada no topo da tela da foto (w × h DIP)
 pub fn foto(w_: f32) {

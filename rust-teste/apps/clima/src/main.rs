@@ -3,6 +3,7 @@
 #![windows_subsystem = "windows"]
 
 use std::f64::consts::PI;
+use std::time::Instant;
 
 use comum::app2d::{self, *};
 use comum::windows::Win32::Foundation::*;
@@ -14,11 +15,14 @@ use comum::windows::Win32::System::Time::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
+use comum::weather_sky::{self, Sky, SkyPhotos};
 
 const SB_W: f32 = 230.0;
 const WM_DATA: u32 = WM_APP + 5;
 const WM_LISTA: u32 = WM_APP + 6; // várias cidades com o mesmo nome (Vec<(String, Place)>)
 const WM_FIELDLOST: u32 = WM_APP + 77;
+const TIMER_FORECAST: usize = 1;
+const TIMER_SKY: usize = 2;
 
 #[derive(Clone, Default)]
 struct HourW {
@@ -78,6 +82,9 @@ struct App {
     hits: Vec<Hit>,
     g_scroll: f32,
     g_total: f32,
+    reduce_motion: bool,
+    sky_started: Option<Instant>,
+    sky_photos: SkyPhotos,
     tf: std::collections::HashMap<&'static str, IDWriteTextFormat>,
 }
 static A: Global<Option<App>> = Global::new(None);
@@ -139,7 +146,8 @@ fn parse(j: &str) -> Wx {
     w.feels = number(&cur, "apparent_temperature") as f32;
     w.hum = number(&cur, "relative_humidity_2m") as f32;
     w.wind = number(&cur, "wind_speed_10m") as f32;
-    w.code = number(&cur, "weather_code") as i32;
+    let code = number(&cur, "weather_code");
+    w.code = if code.is_finite() { code as i32 } else { -1 };
     w.day = number(&cur, "is_day") > 0.5;
     let (t, tp, c, d) = (array(&hr, "time"), array(&hr, "temperature_2m"), array(&hr, "weather_code"), array(&hr, "is_day"));
     for i in 0..t.len().min(tp.len()).min(c.len()).min(d.len()) {
@@ -487,16 +495,27 @@ fn cond_emoji(c: i32, day: bool) -> &'static str {
         _ => "☁️",
     }
 }
-fn sky(w: &Wx) -> (Cor, Cor) {
-    let (cloudy, rain) = (w.code >= 3, w.code >= 51);
-    if !w.day {
-        (rgb(16, 24, 48, 1.0), rgb(38, 48, 80, 1.0))
-    } else if rain {
-        (rgb(70, 84, 104, 1.0), rgb(110, 124, 140, 1.0))
-    } else if cloudy {
-        (rgb(92, 120, 150, 1.0), rgb(140, 160, 182, 1.0))
-    } else {
-        (rgb(40, 110, 200, 1.0), rgb(110, 170, 230, 1.0))
+fn reduced_motion() -> bool {
+    let wacos = ajustes::ler_padrao().get("reduzir_movimento").is_some_and(|value| value == "1");
+    wacos || weather_sky::windows_reduces_motion()
+}
+
+fn sync_sky_timer() {
+    let app = a();
+    let h = wnd();
+    let visible = unsafe { IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+    let moving = app.places.get(app.sel as usize).is_some_and(|p| p.wx.ok && Sky::from_code(p.wx.code).moves(p.wx.day));
+    match (visible && moving && !app.reduce_motion, app.sky_started.is_some()) {
+        (true, false) => {
+            if unsafe { SetTimer(h, TIMER_SKY, 33, None) } != 0 {
+                app.sky_started = Some(Instant::now());
+            }
+        }
+        (false, true) => {
+            let _ = unsafe { KillTimer(h, TIMER_SKY) };
+            app.sky_started = None;
+        }
+        _ => {}
     }
 }
 fn gm(unix: f64, off: i64) -> (i64, i64, i64) {
@@ -537,9 +556,10 @@ fn grad_fill(r: RectF, a_: Cor, b: Cor, p0: Ponto, p1: Ponto, rad: f32) {
         }
     }
 }
-fn sky_fill(r: RectF, w: &Wx, h: f32) {
-    let (c0, c1) = sky(w);
-    grad_fill(r, c0, c1, pt(0.0, 0.0), pt(0.0, h), 0.0);
+fn sky_fill(r: RectF, w: &Wx) {
+    let scene = if w.ok { Sky::from_code(w.code) } else { Sky::Unknown };
+    let seconds = a().sky_started.map_or(0.0, |started| started.elapsed().as_secs_f32());
+    a().sky_photos.draw(rt(), r, scene, w.day, seconds, w.wind);
 }
 fn glass_card(r: RectF) {
     fill(r, rgb(255, 255, 255, 0.15), 18.0);
@@ -567,7 +587,7 @@ fn city_card(i: usize, r: RectF, golden: bool, dark: bool, text_c: Cor, gray: Co
     let dim = rgb(255, 255, 255, if golden { 0.72 } else { 0.7 });
     let rad = if golden { 14.0 } else { 12.0 };
     if p.wx.ok {
-        let (c0, c1) = sky(&p.wx);
+        let (c0, c1) = Sky::from_code(p.wx.code).colors(p.wx.day);
         grad_fill(r, c0, c1, pt(r.left, r.top), pt(r.right, r.bottom), rad);
     } else if golden {
         fill(r, if dark { rgb(255, 255, 255, 0.08) } else { rgb(0, 0, 0, 0.05) }, rad);
@@ -606,16 +626,13 @@ fn paint_golden() {
     let sel = a().sel;
     let have = sel >= 0 && (sel as usize) < a().places.len();
     let pl = if have { a().places[sel as usize].clone() } else { Place::default() };
-    let mut sk = if have && pl.wx.ok { pl.wx.clone() } else { Wx::default() };
-    if !have || !pl.wx.ok {
-        sk.day = true;
-        sk.code = 1;
-    }
-    sky_fill(rf(0.0, 0.0, sz.width, sz.height), &sk, sz.height);
+    sky_fill(rf(sbg, 0.0, sz.width, sz.height), &pl.wx);
     if !side {
-        let tb = rf(84.0, 8.0, 120.0, 44.0);
+        // a faixa dos três botões (79 pt) só existe com eles à esquerda: com semaforos_direita=1 o botão volta à margem
+        let lx = comum::semaforo::faixa_esq() + 5.0;
+        let tb = rf(lx, 8.0, lx + 36.0, 44.0);
         fill(tb, rgb(255, 255, 255, 0.16), 18.0);
-        icon_sidebar(pt(102.0, 26.0), white);
+        icon_sidebar(pt(lx + 18.0, 26.0), white);
         bar_button(tb);
         hit(3, 0, tb);
     } else {
@@ -651,7 +668,7 @@ fn paint_golden() {
             text(&a().status.clone(), tf("small"), rf(12.0, sz.height - 30.0, sbg - 10.0, sz.height - 8.0), gray);
         }
     }
-    let add_x = if side { 297.0 } else { 146.0 };
+    let add_x = if side { 297.0 } else { comum::semaforo::faixa_esq() + 67.0 };
     let add = rf(add_x - 18.0, 8.0, add_x + 18.0, 44.0);
     fill(add, rgb(255, 255, 255, 0.16), 18.0);
     icon_plus(pt(add_x, 26.0), white, 7.0);
@@ -812,6 +829,7 @@ fn paint() {
     if !begin_paint() {
         return;
     }
+    sync_sky_timer();
     if bar() > 0.0 {
         paint_golden();
         end_paint();
@@ -870,10 +888,7 @@ fn paint() {
         return;
     }
     let w = &pl.wx;
-    {
-        let (c0, c1) = sky(w);
-        grad_fill(main_r, c0, c1, pt(0.0, 0.0), pt(0.0, sz.height), 0.0);
-    }
+    sky_fill(main_r, w);
     if !side {
         toggle(white);
     }
@@ -995,8 +1010,13 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_SETTINGCHANGE => {
+                a().reduce_motion = reduced_motion();
                 invalidate();
                 return LRESULT(0);
+            }
+            WM_ACTIVATE => {
+                a().reduce_motion = reduced_motion();
+                invalidate();
             }
             WM_CTLCOLOREDIT => {
                 let dc = HDC(w_.0 as *mut _);
@@ -1065,9 +1085,17 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 invalidate();
                 return LRESULT(0);
             }
-            WM_TIMER => {
+            WM_TIMER if w_.0 == TIMER_FORECAST => {
                 for i in 0..a().places.len() {
                     fetch(i);
+                }
+                return LRESULT(0);
+            }
+            WM_TIMER if w_.0 == TIMER_SKY => {
+                if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() {
+                    invalidate();
+                } else {
+                    sync_sky_timer();
                 }
                 return LRESULT(0);
             }
@@ -1183,6 +1211,8 @@ extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 return LRESULT(0);
             }
             WM_DESTROY => {
+                let _ = KillTimer(h, TIMER_SKY);
+                let _ = KillTimer(h, TIMER_FORECAST);
                 PostQuitMessage(0);
                 return LRESULT(0);
             }
@@ -1196,7 +1226,13 @@ fn main() {
     if !app2d::init() {
         std::process::exit(1);
     }
-    *A.get() = Some(App { side: true, file: data_path("clima.txt"), meu_local: tem_arg("--meu-local"), ..Default::default() });
+    *A.get() = Some(App {
+        side: true,
+        file: data_path("clima.txt"),
+        meu_local: tem_arg("--meu-local"),
+        reduce_motion: reduced_motion(),
+        ..Default::default()
+    });
     load();
     let disp = if has_font("SF Pro Display") { "SF Pro Display".to_string() } else { family() };
     let ic = icon_family();
@@ -1253,7 +1289,7 @@ fn main() {
         fetch(i);
     }
     unsafe {
-        SetTimer(h, 1, 15 * 60 * 1000, None);
+        SetTimer(h, TIMER_FORECAST, 15 * 60 * 1000, None);
     }
     show(h, SW_SHOWNORMAL);
     if a().meu_local {

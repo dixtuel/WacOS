@@ -105,3 +105,6 @@
 { L"O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.|The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region.", L"Yükleyici ve WacOS bu dili kullanacak. Daha sonra Sistem Ayarları > Genel > Dil ve Bölge’den değiştirebilirsiniz." },
 { L"Idioma|Language", L"Dil" },
 { L"Procura a versão mais nova e instala, com os seus ajustes mantidos.|Looks for the latest version and installs it; your settings stay.", L"En son sürümü arar ve yükler; ayarlarınız korunur." },
+{ L"Escolher quais apps instalar|Choose which apps to install", L"Hangi uygulamaların kurulacağını seç" },
+{ L"obrigatório|required", L"zorunlu" },
+{ L"Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.|Previously removed apps can be reinstalled by running WacOSSetup from a release package.", L"Daha önce kaldırılan uygulamalar, bir sürüm paketinden WacOSSetup çalıştırılarak yeniden kurulabilir." },

@@ -441,11 +441,11 @@ fn draw_pill(
 ) {
     let bg = if accent {
         if pressed {
-            col(0.0, 0.42, 0.88, 1.0)
+            crate::ui::destaque_ou(col(0.0, 0.42, 0.88, 1.0))
         } else if hovered {
-            col(0.08, 0.52, 0.98, 1.0)
+            crate::ui::destaque_ou(col(0.08, 0.52, 0.98, 1.0))
         } else {
-            col(0.04, 0.48, 0.96, 0.95)
+            crate::ui::destaque_ou(col(0.04, 0.48, 0.96, 0.95))
         }
     } else if dark {
         col(1.0, 1.0, 1.0, if pressed { 0.28 } else if hovered { 0.20 } else { 0.13 })

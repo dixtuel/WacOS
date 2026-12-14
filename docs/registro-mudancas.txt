@@ -2919,7 +2919,7 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - Conferido: fotos --foto em en, pt e ja e --textos-faltando sem textos sem tradução; --teste-ajustes=mac= mudou e
     devolveu igual o som de alerta, o CONSOLELOCK (sem administrador o Windows recusa: a página pede e usa o powercfg
     elevado) e o AirDrop. Desvio ao vivo: ms-settings:display virou o Ajustes em Telas; ajuste devolvido (ausente).
-  - Instalado no PC do HEAD 7e54718 (cópia limpa numa pasta temporária, build-rust -Unica, WacOSSetup --teste
+  - Instalado no PC do HEAD 7e54718 (cópia limpa em C:\Users\<user>\wtaj, build-rust -Unica, WacOSSetup --teste
     instalar; o Setup reabriu o Shell: "pronto: 15 apps no Dock", sem panico.log).
   DESFAZER: git revert 7e54718 4fd5e91 c678ddc (ramo do Rust) e reinstalar a build anterior.
 
@@ -3568,3 +3568,347 @@ Compilado (tudo), instalado, Shell e reserva do Finder reiniciados às 23:07 sem
   - Ajustes > Barra de Menus > Tempo na Barra de Menus: "Icones coloridos no painel" (clima_painel_cor, ligado por padrao).
     Texto novo nos 13 idiomas. Instalada rust-9e38f8e1.
   DESFAZER: git revert 9e38f8e1 (claude/rust-port-teste-23da8b).
+
+[2026-12-07 PUBLICADO] BUILD-68, Rust 3718e8e1 (main GitHub/GitLab 2f75fd1a, tag build-68 em 4843bc0d)
+  - Publicada no GitHub (release com zip e AuthUX 35f6109) e no GitLab (downloads, atualizacao.json, aba Releases).
+  - Republicada na mesma build a pedido do usuario: Utilitario de Arquivamento opcional, desligado de fabrica
+    (Ajustes > Geral > Apps Padrao, arquivador_padrao). Zip trocado nos dois (sha256 b73af2a5...). Instalada no PC.
+  - Publicada como commit unico em cima dos mains remotos (o main local tem fotos com o nome do usuario no historico).
+  DESFAZER (opcional): git revert 3718e8e1 (claude/rust-port-teste-23da8b).
+
+[2026-12-07] EMPACOTAR: Mapas, App Store e Utilitario de Arquivamento no zip
+  - O zip da build-68 saiu sem WacOSMaps/WacOSAppStore/WacOSArchiveUtility (lista fixa do tools\empacotar.ps1).
+    Usuario preferiu nao trocar o zip: entram na build-69. Respostas do GitLab da build-68 postadas (issues e MRs).
+  DESFAZER: tirar os tres nomes da lista $progs em tools\empacotar.ps1.
+
+[2026-12-07] ALT+TAB DO WACOS TAMBEM EM JOGOS (Rust 252e5211)
+  - rust-teste/shell/src/principal.rs: SELETOR_JOGO + alt_tab_do_windows_no_jogo(); com um jogo na frente o Alt+Tab
+    so vai ao seletor do Windows (issue #360) se seletor_jogo=0. rust-teste/apps/ajustes/src/paginas3.rs: chave
+    "Alt+Tab: seletor do Mac tambem em jogos" em Teclado (padrao ligado).
+  - Lag do Fortnite investigado: continua com o WacOS fechado (usuario); Shell medido com o jogo aberto a ~0,13% de
+    CPU e 0% de GPU, modo jogo ligado e vidro real fosco. Nao e do WacOS.
+  DESFAZER: git revert 252e5211 no branch Rust (ou seletor_jogo=0 no ajustes.txt).
+
+[2026-12-07] MODO JOGO SOLTA A PLACA DE VIDEO; SELETOR SAI DO JOGO EM TELA CHEIA (Rust 9ca274a4)
+  - Causa do lag do Fortnite: VRAM cheia (7,24 de 8 GB; +1,1 GB transbordando para a RAM). Log do jogo: 49 HITCHHUNTER
+    "Hitch in GPU" de ~300 ms. Uso: NVIDIA Overlay 2,9 GB, Discord (transmitindo, NVENC 52%) 2,5 GB, WacOSShell 1,09 GB,
+    whisper-server (escuta do Jarvis, CUDA) 1,0 GB, Fortnite so 0,96 GB. Fortnite em Epico 3440x1440 tela cheia exclusiva.
+  - shell/src/jogo.rs apply(true): ui::gpu_soltar_escondidas_agora() (ui.rs, solta ja os paineis de tela cheia
+    escondidos + soltar_gpu) e voz::whisper_fecha_jogo() (voz_ouvir.rs). escuta_palavra_whisper pausa no modo jogo
+    (devolve 5000 ms e tenta de novo; volta quando o jogo fecha).
+  - shell/src/seletor.rs commit(): com o jogo na frente e outro app escolhido, ShowWindowAsync(jogo, SW_MINIMIZE) antes
+    de ativar (a tela cheia exclusiva nao largava a tela).
+  DESFAZER: git revert 9ca274a4 no branch Rust.
+
+[2026-12-07] AVISO DO MODO JOGO; WHISPER FECHA COM 10 MIN SEM USO (Rust 040ae047)
+  - shell/src/aviso_jogo.rs (novo): balao "Modo Jogo ligado" no alto do monitor do jogo por 3,5 s, sem foco e sem
+    mouse (WacOSAvisoJogo); chamado no jogo.rs apply(true). Chave aviso_modo_jogo em Ajustes > Energia.
+  - shell/src/voz_ouvir.rs: a escuta do nome nao conta mais como uso (NA_ESCUTA/marca_uso). Antes ela renovava o uso
+    a cada minuto e o Whisper (CUDA, ~1 GB de video) nunca fechava. 10 min sem uso de verdade: a escuta sai, o vigia
+    fecha o servidor e palavra_pelo_whisper() passa para o reconhecimento do Windows; o proximo uso abre de novo.
+  DESFAZER: git revert 040ae047 no branch Rust (ou aviso_modo_jogo=0 so para o aviso).
+
+[2026-12-07] MODO JOGO: MINIMIZA O JOGO EM TELA CHEIA ANTES DE TROCAR DE APP (Rust 4b66c4ad)
+  - Log 22:04:56: logo depois de o Fortnite voltar, a janela da frente ainda era outra; o seletor nao minimizava o
+    jogo e o app escolhido abria atras dele. shell/src/jogo.rs minimizar_para(alvo): procura a janela do jogo que
+    cobre o monitor (nao a da frente) e minimiza se o app vai para o mesmo monitor. Chamado no apps::activate (seletor,
+    Dock, Launchpad, barra, notificacao); o bloco do seletor.rs saiu.
+  DESFAZER: git revert 4b66c4ad no branch Rust.
+
+[2026-12-09] LOTE 1 DE PRs/MRs DE CONTRIBUIDORES, Rust 4b66c4ad..abdeacab (25 commits, autor de cada PR creditado)
+  - GitHub: #125 (tira o destrave sem senha de teste do bloqueio), #224, #122+#183 (tecla Win; conflito resolvido mantendo os dois),
+    #181, #178, #175, #221, #194, #107, #133, #134, #172.
+  - GitLab: !125, !117, !118, !74, !126, !116, !68, !63, !123, !121, !120 (!120 encaixado no laco reordenavel do !121).
+  - abdeacab: janela_de_jogo (#172) movida de jogos.rs para menubar.rs (jogos.rs tambem compila na DLL e no TitleBars).
+  - Triagem completa em dist/triagem-prs-09-12.md. Nada comentado/mergeado nas plataformas.
+  DESFAZER: git revert 4b66c4ad..abdeacab (claude/rust-port-teste-23da8b), ou reverter so o commit do PR desejado.
+
+[2026-12-09] LOTE 2 DE PRs/MRs DE CONTRIBUIDORES, Rust abdeacab..3e9ec730 (22 commits dos autores + 20 de ajuste)
+  - GitHub: #182, #106, #105, #110 (desligado), #116, #171 (inclui #222), #226, #227, #225, #215, #143 (veus desligados),
+    #145 (sem YouTube Music, so LRCLIB/NetEase), #124, #146 (texto cinza so no Ajustes), #192, #188, #190.
+  - GitLab: !124 (espera max 400 ms), !100 (trava max 250 ms, sem MessageBox), !109 (leitura do Explorer com limite), !92, !6
+    (troca por renomear, sem copia dupla), !61 (scan code 0x29 + WM_APP_CICLA), !22 (raio do tema).
+  - Fora: #120/!112 (monitor de IA, usuario escolhe um).
+  - Ff no worktree compartilhado: o shell.rs nao commitado da outra sessao foi guardado e reaplicado (copia no scratchpad).
+  DESFAZER: git revert abdeacab..3e9ec730 (claude/rust-port-teste-23da8b), ou so o commit do PR desejado.
+
+[2026-12-09 PUBLICADO] SYNC DO CODIGO RUST NO MAIN (GitHub e GitLab = e915b822, como renzyxreal)
+  - rust-teste/ do main = Rust 3e9ec730 (lotes 1 e 2 de contribuidores), sem teste-pc. Commit unico sobre 2f75fd1a.
+  - Fechados com nota "Merged into main in e915b82": GitHub #105-#227 dos lotes (31, incluindo #222 via #171) e GitLab
+    !6 !22 !61 !63 !68 !74 !92 !100 !109 !116 !117 !118 !120 !121 !123 !124 !125 !126.
+  - Git do shell-proprio agora commita como renzyxreal (119097664+renzyxreal@users.noreply.github.com).
+  DESFAZER: git revert e915b822 no main dos dois remotos; reabrir os PRs/MRs.
+
+[2026-12-09] GitLab !112 (monitor de uso de IA na barra, Enes Uygur) sem a parte de limites, Rust 3e9ec730..78ead4a7
+  - 3b699970: o MR como veio. 78ead4a7: tirado o acesso ao .credentials.json e o pedido a api.anthropic.com
+    (barra_ia_limites_claude); so le logs locais do Claude Code e do Codex. Desligado por padrao (barra_ia=0).
+  - GitHub #120 (mesma ideia, gilguo95) fechado com resposta propria explicando a escolha.
+  DESFAZER: git revert 3b699970..78ead4a7 (claude/rust-port-teste-23da8b).
+
+[2026-12-09] DLL DAS JANELAS: DIALOGO COM A COR DE TRAS (Ableton, Export Audio/Video teal), Rust ac8b5053 (branch claude/ableton-cor)
+  - Causa: a cor da barra e lida da tela na 1a linha da area do app. Logo que o dialogo aparece, antes de o app pintar, ali ainda
+    aparece a janela de tras (os clipes teal do Ableton). Nos dialogos a faixa dos botoes do Mac (em camadas, por cima) cobre o
+    topo da area do app, entao as leituras seguintes pegavam a propria cor errada e ela nao saia mais (barra, quadro e os botoes
+    apagados amarelo/verde em teal).
+  - Agora: le so 300 ms depois do 1o WM_PAINT (ou de pegar uma janela ja a mostra) e logo abaixo da faixa.
+  - Instalado no PC (rust-ac8b5053, backup em WacOS-backupsbleton-cor-*). NAO conferido no Ableton (estava fechado).
+  DESFAZER: git revert ac8b5053 (claude/rust-port-teste-23da8b).
+
+[2026-12-09 PUBLICADO] PR #69 (Badalemo, seletor de icones online) MERGEADO; main GitHub/GitLab = 77a2572d
+  - Rust: ac8b5053 (Ableton: dialogo de Export sem a cor de tras, sessao da barra), ae0e547d (opcao captura_mac:
+    Ajustes > Teclado > Capturas de Tela, desligada devolve Win+Shift+S/3/4/5 ao Windows e fecha a Captura residente),
+    ad91f94c..6c8cb198 (#69 com conflitos resolvidos; hosts permitidos, redirecionamentos conferidos, chave no slot 110,
+    limite de 80 MP no PNG; traducoes). Instalada rust-6c8cb198.
+  - main: 90c658f9 (merge do #69 com -s ours + rust-teste do Rust 6c8cb198) e 77a2572d (merge da cabeca nova do PR,
+    sem mudanca de conteudo). GitHub marcou o #69 como merged. GitLab !112 respondido e fechado.
+  DESFAZER: git revert ae0e547d / ad91f94c..6c8cb198 no branch Rust; no main, revert de 90c658f9 (-m 1).
+
+[2026-12-09] CANTOS DO MAC PELO DWM (cantos_dwm), Rust 4fff99e6..98a82b60 (branch claude/dwm-raio, base 6c8cb198)
+  - WacOSCantos.exe (rust-teste/apps/cantos): copiado para C:\Program Files\WacOS e rodado pela tarefa "WacOS Cantos"
+    (login, elevada). No dwm.exe acha o movss do raio 8.0 de CTopLevelWindow::GetRadiusFromCornerStyle (par 8.0/4.0 unico
+    no .text, sem simbolos), poe o float num enchimento int3 e troca so o deslocamento: 16 (liquid_glass) ou 12. Volta a 8
+    com o ajuste desligado ou o Shell fechado 20 s; reaplica se o DWM reiniciar; se o padrao nao bater nao mexe.
+  - Ajustes > Experimental: "Cantos do Mac em todos os apps" (13 idiomas). Shell pede o UAC 8 s depois de subir se ligado.
+  - No PC: instalado (rust-98a82b60), cantos_dwm=1, raio 16 aplicado; desligar/ligar testado (8/16). Backup em
+    WacOS-backups\cantos-dwm-*. Nao testada a troca de tema para Sequoia (12).
+  DESFAZER: desligar o ajuste; "C:\Program Files\WacOS\WacOSCantos.exe --remover" (elevado) apaga tarefa e pasta;
+    git revert 4fff99e6..98a82b60 (claude/rust-port-teste-23da8b).
+
+[2026-12-09] BARRA PROPRIA WinUI/UWP (WhatsApp): icone e titulo no meio da barra, Rust 85daf01c + 33f863f3
+  - 85daf01c: o grupo movido (icone + titulo) vai para o meio da barra quando ali esta vazio (so WinUI/ApplicationFrameWindow).
+  - 33f863f3: a altura da barra as vezes era medida 30 px (e nao 48); o icone passava do pe e o grupo nao andava
+    ("App" ao lado dos semaforos). Para WinUI/UWP o pe considerado e no minimo 40 pt.
+  - Instalado (rust-33f863f3); 3 medidas seguidas no WhatsApp: as 3 no meio, sem "nao anda" no log.
+  DESFAZER: git revert 85daf01c 33f863f3 (claude/rust-port-teste-23da8b).
+
+[2026-12-09 PUBLICADO] Lote 3 de contribuidores; main GitHub/GitLab = 1f54dd72
+  - Rust 33f863f3..e571ec95: #99 (atualizador pega o zip do WacOS), #101 (atalhos aplicam na hora; mantido SELETOR_JOGO
+    e sincronizar_zen), #103 (lat/lon no Clima), #48 (busca do Launchpad), #22 (raio dos cantos 1-100), #42 (+ uma
+    thread so para as janelas invisiveis do Explorer), correcoes pequenas #44 #45 #46 #47 #51 #52 #53 #55 #56 #229 #230.
+  - Antes, no mesmo branch: cantos do Mac pelo DWM (4fff99e6..98a82b60) e barra WinUI (85daf01c, 33f863f3), da sessao titlebar.
+  - Fora: #65 (muda o comportamento dos navegadores e reescreve fixados), GitLab !106 (inverte o padrao do Finder no Alt+Tab, issue #4).
+  - Instalada rust-e571ec95, log limpo. Main 1f54dd72 (merge -s ours dos 6 PRs + rust-teste do e571ec95); os 6 PRs
+    marcados merged, com comentario proprio em cada. PRs triviais portados ficaram abertos (regra dos PRs minimos).
+  DESFAZER: no Rust, git revert 6944efc0..e571ec95; no main, revert de 1f54dd72 (-m 1).
+
+[2026-12-09] VIDRO PELA GPU (Liquid Glass, shader do Direct3D 11), Rust 1c8b5848 (branch claude/vidro-gpu, base e571ec95)
+  - rust-teste/shell/src/backdrop_gpu.rs (novo, incluido no rg do backdrop_rg.rs): o vidro real passa por um shader HLSL
+    (reducao 1x/2x/4x, gaussiano separavel, passada do vidro: lente por pixel com Snell, lupa leve no miolo, dispersao
+    das cores, saturacao 1,8, fio de luz + reflexo interno + Fresnel) no lugar da cadeia de efeitos do D2D no draw_piece.
+  - Ajuste vidro_gpu (padrao 0): Ajustes > Transparencia e Efeitos > "Vidro pela GPU (DirectX)" (13 idiomas); so vale com
+    o vidro real. Falha (d3dcompiler, shader, textura, dispositivo perdido) anota "vidro GPU: ... falhou" no shell.log uma
+    vez e volta a cadeia do D2D sem fechar o Shell; religar o ajuste ou "Reiniciar o Liquid Glass" tenta de novo.
+  - No PC: instalado (rust-1c8b5848), backup em WacOS-backupsidro-gpu-20261209-2226 (bin + ajustes.txt). vidro_gpu=1
+    ligado para o usuario ver; log: shaders em 72 ms, ~0,06-0,27 ms de CPU por peca, Dock e Spotlight pelo shader.
+    Nao testado: o caminho de falha (fallback) de verdade e o segundo monitor.
+  DESFAZER: desligar o ajuste (vidro_gpu=0); git revert 1c8b5848 (claude/rust-port-teste-23da8b); bin anterior em
+    %LOCALAPPDATA%\WacOS-backups\vidro-gpu-20261209-2226\bin (rust-e571ec95).
+
+[2026-12-09] VIDRO PELA GPU mais perto do Dock do macOS 26, Rust 1b66eb6d (branch claude/vidro-gpu)
+  - Comparado com o print real do Dock (macOS26-Theme-Reference\gallery\system\17_dock.png): o contorno da Composicao
+    fica escondido enquanto o shader desenha (virava moldura cinza de 2-3 px com linha escura); fio de luz de 1 px com
+    luz principal no alto a esquerda e de preenchimento embaixo a direita; lente com metade do desvio e faixa 30 %
+    menor; cor do material dockLight/dockDark (saturacao 1,8/1,6, +0,08, faixa de luma 0,30-0,77 / 0,08-0,65).
+  - Instalado (rust-1b66eb6d); backup do ajustes.txt em WacOS-backups\vidro-gpu-20261209-22xx. Log sem falhas.
+  DESFAZER: git revert 1b66eb6d (claude/rust-port-teste-23da8b) ou desligar vidro_gpu.
+
+[2026-12-09] ICONES DE VIDRO PELA GPU no Dock, Rust d192f477 (branch claude/vidro-gpu)
+  - Com o estilo de icones Transparente ou Tingido e o vidro pela GPU ligado, cada icone do Dock (apps e Launchpad)
+    ganha uma lente do shader atras dele, na janela de fundo do Dock (backdrop::set_lentes; corpo = 80 % do quadro,
+    cantos de 22,5 %): o fundo dobra e desfoca dentro do icone e a borda ganha o fio de luz. Sem o shader nada muda.
+  - Instalado (rust-d192f477); backup em WacOS-backups\vidro-gpu-icones-20261209-2258. Testado com o papel de parede
+    do print da Apple; estilo_icones e o papel de parede devolvidos (padrao, Los Angeles a Noite).
+  DESFAZER: git revert d192f477 (claude/rust-port-teste-23da8b) ou desligar vidro_gpu / voltar o estilo de icones.
+
+[2026-12-09] ICONES DE VIDRO: lente mais forte, Rust 76bd58d5 (branch claude/vidro-gpu)
+  - A lente atras de cada icone do Dock ficou mais funda: faixa da borda 50 % do lado (era 30 %) e desvio 2,4 vezes
+    maior (backdrop_rg.rs, lentes). O fundo agora se curva de forma visivel dentro do icone.
+  - Instalado (rust-76bd58d5). Na instalacao o Shell antigo travou ~18 s e o vigia da mesa o reabriu; o minidump
+    (travou-231230.dmp) mostra a interface parada em CreateDirectoryW/NtCreateFile (disco), nao no vidro. Estavel depois.
+    estilo_icones e o papel de parede devolvidos (padrao, Los Angeles a Noite).
+  DESFAZER: git revert 76bd58d5 (claude/rust-port-teste-23da8b).
+
+[2026-12-09] ICONES DE VIDRO: Mapas, quadrado fino e papel claro, Rust ab68867d + 52bd4d7b (branch claude/vidro-gpu)
+  - ab68867d (ui.rs, glass_icon): icone com a borda de muitas cores (Mapas) usa como desenho so o branco/cinza-claro
+    quando isso pinta menos que a regra da cor de fundo (antes o mapa quase inteiro virava branco).
+  - 52bd4d7b: a lente do icone fica 1,5 px por dentro e com canto 25 % mais redondo, sem fio de luz (aparecia um
+    quadrado fino em volta); material proprio da lente de icone (gpu::ICONE): escuro 0,04..0,34, claro 0,40..0,72,
+    para o desenho claro nao sumir em papel de parede claro.
+  - Instalado (rust-52bd4d7b), instalacao limpa em 23 s. Testado no papel da Apple e num papel claro gerado; papel de
+    parede devolvido (Los Angeles a Noite). estilo_icones=transparente ligado a pedido do usuario.
+  DESFAZER: git revert 52bd4d7b ab68867d (claude/rust-port-teste-23da8b).
+
+[2026-12-09] ICONES DE VIDRO mais perto do Clear do macOS 26, Rust fb99f933 (branch claude/vidro-gpu)
+  - Referencia: foto oficial da Apple (Newsroom, "desktop with a clear look"): corpo quase tao transparente quanto o
+    Dock, borda clara fina, desenho branco translucido.
+  - Com o vidro pela GPU: glass_icon (ui.rs) faz o corpo so um veu (0,05 escuro / 0,07 claro), desenho branco 86 %,
+    serrilhado da borda no tom do fio (era a "rebarba" cinza); chave do cache com "/g". Lente do icone com o material
+    do Dock um tom acima (nao escurece mais), 3 px por dentro e canto 35 % mais redondo. Calendario: o Dock nao
+    desenha o icone do pacote (data fixa gravada) e o corpo vira veu translucido.
+  - Instalado (rust-fb99f933) em 13 s, sem travar. Papel de parede devolvido (Los Angeles a Noite).
+  DESFAZER: git revert fb99f933 (claude/rust-port-teste-23da8b).
+
+[2026-12-09] ICONES DE VIDRO: lente no formato do icone, Rust f6dc85b1 (branch claude/vidro-gpu)
+  - A lente do shader atras do icone tinha canto de retangulo arredondado e ficava 3 px por dentro: aparecia como
+    um segundo contorno dentro do icone. Agora ps_vidro usa a superelipse do icone do macOS (n = 5, g.z/g.w) quando
+    gpu::ICONE e a lente tem o tamanho do icone (0,5 px por dentro), escondida embaixo do fio dele.
+  - Instalado (rust-f6dc85b1); shaders compilaram (30 ms), sem falha no log.
+  DESFAZER: git revert f6dc85b1 (claude/rust-port-teste-23da8b).
+
+[2026-12-10] VIDRO REAL SUMIA DEPOIS DE LIGAR O PC, Rust 3be42f97 (branch claude/vidro-gpu)
+  - Causa: no boot o Shell abriu com a tela em 1024x768 (antes do driver da NVIDIA); o vidro real montou a tela
+    nesse tamanho e nunca refez quando virou 3440x1440 (log: "pronto (montado pelas janelas, 1024x768)", depois
+    "0 quadros"). Reiniciar o vidro nos Ajustes nao refazia (init() saia cedo com r.ok).
+  - Conserto: conferir_tela() (backdrop_rg.rs) no WM_DISPLAYCHANGE e antes de cada montagem; monitor principal
+    mudou -> refaz a textura no tamanho novo e redesenha as pecas.
+  - Instalado rust-3f34d17a (HEAD do Rust addf1ccf + o conserto); log "pronto (3440x1440)", 506 quadros em 10 s.
+  DESFAZER: git revert 3be42f97 (claude/rust-port-teste-23da8b).
+
+[2026-12-10] VIDRO GPU NO TEMA CLARO: veu leitoso com a transparencia no maximo, Rust 981e36bb (branch claude/vidro-gpu)
+  - Causa: o material do Dock no shader (backdrop_gpu.rs) puxava a luz do fundo para 0,30..0,77 (+0,08) no claro sem
+    olhar o slider vidro_tinta; num papel de parede escuro o Dock ficava cinza-leitoso mesmo com tinta=0.
+  - Conserto: mk = (2 x tinta) entre 0,25 e 1 escala clarear, lmin e lmax (50 % = material inteiro, 0 = um quarto).
+  - Instalado rust-d7c31021 (HEAD do Rust b410503d + o conserto). Obs.: a 1a instalacao bateu com outra instalacao
+    (b410503d) no mesmo minuto; reinstalado e conferido pelo versao.txt.
+  DESFAZER: git revert 981e36bb.
+
+[2026-12-10] CANTOS NAS JANELAS MAXIMIZADAS + AVISO DO WINDOWS NO MODO JOGO, Rust da8f4966 / addf1ccf
+  - WacOSCantos (versao 2 do ajudante): alem do raio, zera o byte 0x20 do teste "maximizada" em
+    CTopLevelWindow::GetFloatCornerRadiusForCurrentStyle (uDWM), entao a janela maximizada fica com o raio do tema
+    como no Mac. Achado por padrao de bytes conferindo que a chamada cai na funcao do raio; se nao bater, nao mexe.
+    Ajuste novo cantos_maximizada (padrao 1), em Ajustes > Experimental, so aparece com os cantos do Mac ligados.
+  - notificacoes.rs: gancho de posicao so no processo do aviso do Windows, que fica ligado no modo jogo (o global e
+    desligado nele), e o aviso nao volta para a tela por cima do jogo.
+  - Instalado no PC (rust-d7c31021, que contem estes e o conserto do vidro no boot). cantos.log: "maximizada
+    arredondada ok".
+  DESFAZER: git revert da8f4966 addf1ccf (claude/rust-port-teste-23da8b); no PC, cantos_maximizada=0 devolve o canto
+  reto sem reinstalar.
+
+[2026-12-10] ANIMACAO DO BOTAO VERDE COM O CANTO DA MAXIMIZADA, Rust 59a068a9
+  - ampliar.rs: com cantos_dwm=1 e cantos_maximizada ligado (ajudante instalado), a foto da animacao e o recorte dela
+    usam o raio do DWM (16 Liquid Glass / 12) tambem quando a janela vai para ou volta de maximizada. Antes a foto
+    saia reta e a janela de verdade trocava para redonda no fim (o usuario via a troca).
+  - Instalado (rust-59a068a9), mesmo arquivo da build, sem erro no shell.log. Animacao nao testada por clique (sem
+    SendInput no PC).
+  DESFAZER: git revert 59a068a9 (claude/rust-port-teste-23da8b).
+
+
+[2026-12-10] VIDRO GPU NO CLARO MEDIDO CONTRA O macOS 26, Rust 2d48b3c2 + ae2199f2 + a0771c0a + f7414a43 (branch claude/vidro-gpu)
+  - Referencia: print da MacStories (macOS 26, tema claro); o papel foi montado do proprio print (Dock apagado) e
+    posto no PC. Sobre o azul-marinho o corpo do Dock da Apple fica (52,64,165); o nosso no padrao era (101,98,188).
+  - Causas: a tinta cinza da janela (0,98 a 38 %) por cima do material do shader, e saturacao 1,8 + 0,08.
+  - Conserto: no claro com vidro GPU (Nitido) a tinta cinza sai (backdrop.rs e draw_piece); material claro
+    saturacao 1,3, +0,01, luma 0,23..0,78; o slider tambem escala a saturacao. Agora: padrao (57,55,163); maximo
+    (27,31,124). diag_vidro_claro=sat,clarear,lmin,lmax,curva,tinta troca na hora (so diagnostico).
+  - Instalado rust-233e70ee (HEAD do Rust + vidro-gpu). Papel e vidro_tinta=0.00 devolvidos.
+  DESFAZER: git revert f7414a43 a0771c0a ae2199f2 2d48b3c2 (claude/rust-port-teste-23da8b).
+
+[2026-12-10] Lote 4 de contribuidores; Rust 5c905b66 (merge do lote4 d86b80c2); main GitHub/GitLab = 7adb2a84
+  - Aplicados como vieram (sem mexer no codigo; so traducoes do #240/#243 juntadas por uniao): #232 #233 #236 #237
+    #238 #239 #240 #243 #244 #248 #249 #253 #259 #260 #261 #262 #292 #293 #294 #295 #296 #297, GitLab !122 !128 !129.
+  - Marcados merged (merge -s ours no main): #238 #239 #240 #243 #244 #249 #253 #259 #261 #262 #292 #293 #295 #296,
+    !122 !128 (e !127, mesmo commit da #249). Triviais portados ficaram abertos: #232 #233 #236 #237 #248 #260 #294
+    #297 !129. Sem comentarios nos PRs.
+  - Fora: #234 #263 #264 #288 (mudam o visual padrao do Dock), #265 (conflita com o vidro pela GPU), #241 (conflita
+    com o #240), #242 (igual ao #233), #266 #286 (rascunho), #269 (vazio), #270 #276 (ja no branch), #271 #289 #290
+    #291 (integracoes grandes da Ilha), #274 (esconde o aviso do Windows sem volta), #284 (Finder fecharia sem a chave
+    NoDrives: unwrap), #287 (instalador/atualizacao).
+  - Instalada rust-5c905b66 (mesmo arquivo da build), Shell reabriu, log sem erro.
+  DESFAZER: no Rust, git revert -m 1 5c905b66; no main, git revert -m 1 7adb2a84.
+
+[2026-12-10] Bugs graves e teclas: Rust 14a5f128 (merges fix-ilha 23ada8f1, fix-teclas 2f90d475, fix-dialogos 7149d2bf, fix-lixeira 222077a9, fix-genio)
+  - Ilha: TM_STATS era rearmado a cada tique e nunca disparava (CPU 0% no Meu PC, GL#27, f7b41391); midia em
+    rajada enchia a fila da UI ao pausar -> um WM_IL_MEDIA por vez, limite de leituras e prazo nas chamadas WinRT (#197, c5cb623c).
+  - Teclado: Raw Input do teclado saiu do Shell para o auxiliar --teclado-vigia (PR #102 do qivarnq3g, autor dele,
+    0d85cec0); o gancho LL volta a receber teclas com mesa/Spotlight/Launchpad/Centrais na frente (#85 #158 #167 #162
+    #118 #161 #163 #160 #245 #148). WacOSTroca ignora o auxiliar.
+  - Dialogo Abrir/Salvar: filtros com espaco/virgula (#212), varios arquivos no duplo clique/Ctrl+O (#173), seletor
+    nao minimiza (#169). Commits 9bc8029a a7784c44 661fc6a4.
+  - Lixeira: operacoes da mesa/Dock fora da thread da UI, progresso estilo Mac no proprio processo (#199); arrastar/
+    copiar da Lixeira do Finder com os nomes originais. Vidro real: impasse Recreate x Close na captura (dump do PC)
+    corrigido com trava de uso (#9 #140). Commits ae8386fa 6a9e81e7 95d22ac2.
+  - Genio: canto redondo apos Restaurar tamanho e com cantos_dwm (#153), contorno na foto e esmaecer de 140 ms (#155),
+    menos visuais no Escala e faixas maiores em GPU integrada, ajuste oculto genio_leve (#150). 09d936bb 7b43975e 3189a6b1.
+  - Instalada rust-14a5f128 (hash igual ao da build); Shell, --mesa-vigia e --teclado-vigia rodando; log sem erro.
+  DESFAZER: no Rust, git revert -m 1 <merge> de cada fix-* (14a5f128 222077a9 7149d2bf 2f90d475 23ada8f1).
+
+[2026-12-10] Genio gravado quadro a quadro (janela de teste propria): borda preta nas laterais/pe e lasca preta nos cantos
+  - Causa (medida no log): a miniatura do DWM vem 4 px maior que a parte visivel em cada lado e no pe, transparente; o
+    alfa forcado opaco virava preto. snap() agora corta essas margens (apara_borda_preta, ate 12 px) e preenche o canto.
+  - Commits 9dbc9ec1, 7f96713e no Rust. Instalada rust-7f96713e; regravado sem borda preta. Restaurar pelo Dock nao
+    gravado (precisa de clique no Dock).
+  DESFAZER: git revert 7f96713e 9dbc9ec1 (claude/rust-port-teste-23da8b).
+
+[2026-12-10] Genio: canto quadrado nos primeiros quadros
+  - O genio comeca so depois de a janela ja ter minimizado (EVENT_SYSTEM_MINIMIZESTART; o GETMINRECT vai para o Explorador).
+    A cobertura era a miniatura crua do DWM (margem transparente, sem o canto do tema). Agora a janela de captura fica
+    camuflada e uma janela em camadas mostra a foto tratada ate o compositor entrar (mostra_foto). Gravado: canto
+    redondo do primeiro ao ultimo quadro. Rust 658e971b, instalada.
+  DESFAZER: git revert 658e971b (claude/rust-port-teste-23da8b).
+
+[2026-12-10] Lote 5 de contribuidores + Finder reserva; Rust 9f945324 (merges lote5-gh 3de3c3ca, lote5-gl 33bc2a45)
+  - Ableton abria duas janelas de Salvar: o repasse para a reserva do Finder esgotava 3 s enquanto ela se preparava;
+    agora pergunta antes (WM_NULL) e manda o pedido com prazo longo (694015a6).
+  - GitHub portados: #300 #298 #185 #180 #179 #177 #144 #138 #137 #132 #129 #126 #123 #104 #100 #76 #75 #71 #70 #65.
+    GitLab: !18. Ja estavam: #230 #229 #102 #98 #62 #43-#56, !129 !94 !80(parte) !77 !71 !49 !28 !27 !26 !23 !15 !12 !9.
+  - Fora: #204 #203 #202 #187 #136 #131 #108 #94 #92 #88 #87 #72 #61 #58 #57 #49 #41 #28 #27 #20 #19; !119 !115 !113
+    !108 !107 !106 !105 !98 !97 !96 !95 !62 !57 !51 !50 !45 !42 !31 !29 !21 !20 !19 !7 !5 !4 !2 (visual padrao,
+    conflito ou integracao grande). Sem comentarios/fechamentos.
+  - espaco_slide::create (#76) saiu da cadeia ok das janelas: falhar nao impede o Shell de subir (9f945324).
+  - Instalada rust-9f945324 (hash igual), Shell + 2 vigias de pe, log sem erro.
+  DESFAZER: no Rust, git revert 9f945324; git revert -m 1 33bc2a45 3de3c3ca; git revert 694015a6.
+
+[2026-12-10] Genio: cantos quadrados no meio da animacao; Rust bf4b5f9b
+  - As copias em media (por baixo de cada faixa) tiravam a media do alfa tambem e enchiam a curva do canto: a janela
+    ficava quadrada ~70 ms depois do comeco (gravado quadro a quadro numa janela maximizada). Agora a cor e a media e
+    o alfa e o de cada ponto (row_avg).
+  - Instalada rust-bf4b5f9b; gravacao nova sem quadro quadrado.
+  DESFAZER: no Rust, git revert bf4b5f9b.
+
+[2026-12-10] Genio no Proton VPN + barra do Mac no Ableton; Rust 51e33add
+  - Ja minimizada, a borda invisivel era um palpite (7 px); WinUI 3 sem ela perdia 7 px por lado e os cantos, e voltava
+    no lugar errado: agora a borda transparente e medida na foto (8e8f0404).
+  - Sombra do Mac e faixa da barra (janelas da DLL) somem ja ao minimizar (cb33c86d).
+  - Niveis menores ficavam inteiros por baixo do nivel 0 desde o comeco e saiam pelos cantos: so aparecem quando o de
+    cima comeca a sumir (51e33add). Gravado quadro a quadro: cantos redondos do comeco ao fim.
+  - Ableton volta a ter a barra do Mac: revert do 44a6cf46 (#248) (4babad84).
+  - Diagnostico opcional: bin\genio-diag, genio-sem-medias, genio-sem-niveis (7e84df3c, 618dc02b).
+  DESFAZER: no Rust, git revert 51e33add 618dc02b 7e84df3c cb33c86d 4babad84 8e8f0404.
+
+[2026-12-10] Menu da Apple: "Reiniciar o WacOS"; Rust 8accc542 (merge de dbbd084f)
+  - Item acima de "Sair do Shell" manda o ShellReiniciar para a janela de mensagens: reinicia so o WacOS, nao o PC.
+  - Instalada rust-8accc542, Shell e vigias de pe, log sem erro.
+  DESFAZER: no Rust, git revert -m 1 8accc542.
+
+
+[2026-12-10 PUBLICADO] BUILD-69, Rust 8accc542 (main GitHub/GitLab e tag build-69 em a3f6361e)
+  - GitHub: release build-69 com o zip (sha256 48bdadbd...) e o codigo do AuthUX 35f6109. GitLab: zip no branch
+    downloads, atualizacao.json, push do main com a tag. Aba Releases do GitLab: falta (navegador sem login).
+  - Apps novos no zip: Mapas, App Store, Utilitario de Arquivo; Safari fora (em testes). WacOSCantos.exe entrou no
+    pacote (faltava na build-68).
+  - Lote 5 marcado como mesclado no GitHub (20 PRs) e GitLab !18 pelo commit da build. Instalada no PC.
+  DESFAZER: nao se apaga release (contador); corrigir na build seguinte.
+
+[2026-12-10] Videos do YouTube travando: escuta do "Jarvis" recomecava a cada 3 s; Rust e1c592f7
+  - SpeechRuntime.exe fora da DLL (quebrava 0xc0000374) e espera dobrando ate 5 min quando a escuta para logo.
+  - Instalada. A sessao de fala do Windows ainda para sozinha (status 6), agora sem martelar o microfone.
+  DESFAZER: no Rust, git revert e1c592f7.
+
+[2026-12-13] Lote 6 de PRs de contribuidores: 105 PRs/MRs juntados no Rust (lote6 -> fcf9d4ce)
+  - 81 aplicaram limpo, 9 com traducoes juntadas, o resto com conflito resolvido a mao; cargo check e build ok.
+  - Fora: #468 #441 !105 (enormes), #187 #202 !133 (conflitam com o atual), MRs velhas do GitLab.
+  - Instalada no PC (rust-fcf9d4ce), Shell estavel. Backup: wacos-backup\antes-fcf9d4ce-20261213-163018.
+  DESFAZER: no Rust, git revert e1c592f7..fcf9d4ce (ou voltar o branch para e1c592f7) e reinstalar.
+
+2026-12-13 Discord bug round + PR #481 (Rust fcf9d4ce..41ac27f3, installed on the PC)
+- PR #481 (@Enesuygurs): new desktop folder no longer swaps icons; deleting no longer blanks the desktop (6cfbe14e)
+- Desktop Alt+F4 no longer destroys the desktop window and icons (f2d41286)
+- Dynamic Island gear crash: SECAO_COR had 18 colors for 19 sections (297b495c)
+- Glass re-applied when a window changes monitor: extra blur behind Spotlight on monitor 2 (e4b3a64d)
+- Borderless fullscreen games no longer pushed below the menu bar by limites::clamp (e8654d5d)
+- Finder: Enter rename after reload, list drag-select, right-click in other column (41ac27f3)
+- Closed 15 GitHub issues fixed by batch 6: #90 #170 #252 #283 #326 #330 #337 #343 #352 #362 #377 #414 #420 #247 #334
+DESFAZER: git revert fcf9d4ce..41ac27f3 on claude/rust-port-teste-23da8b, rebuild and reinstall; reopen issues with gh issue reopen N
+- Alt+F4 na mesa abre sempre o alerta do Mac (fcd09985, pedido do usuario); instalado rust-fcd09985
+- Traducoes: todo texto da interface agora tem entrada nos 14 idiomas (~3.500 entradas, 9faaae22); instalado rust-9faaae22
+  DESFAZER: git revert 9faaae22 no Rust e reinstalar

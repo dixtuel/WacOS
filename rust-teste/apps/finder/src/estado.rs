@@ -78,6 +78,7 @@ pub struct Picker {
 #[derive(Clone)]
 pub struct Fonts {
     pub glyph: IDWriteTextFormat,
+    pub side_glyph: IDWriteTextFormat,
     pub side: IDWriteTextFormat,
     pub side_hdr: IDWriteTextFormat,
     pub title: IDWriteTextFormat,

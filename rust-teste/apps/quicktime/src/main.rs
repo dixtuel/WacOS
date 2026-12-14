@@ -293,12 +293,15 @@ fn paint_top() {
             b.SetColor(&col(0.0, 0.0, 0.0, 0.18));
             rt2.FillRectangle(&rf(0.0, GG_TOP - 0.5, ww, GG_TOP), b);
             let cy = GG_TOP / 2.0;
+            // o ícone e o nome começam depois da faixa dos três botões (79 pt) e dos 5 de margem; com
+            // semaforos_direita=1 os botões estão à direita e o espaço à esquerda deixa de existir
+            let x0 = comum::semaforo::faixa_esq() + 5.0;
             b.SetColor(&col(0.93, 0.93, 0.94, 1.0));
-            rt2.FillRoundedRectangle(&rr(rf(84.0, cy - 6.5, 94.0, cy + 6.5), 1.2, 1.2), b);
+            rt2.FillRoundedRectangle(&rr(rf(x0, cy - 6.5, x0 + 10.0, cy + 6.5), 1.2, 1.2), b);
             b.SetColor(&col(0.6, 0.6, 0.62, 1.0));
-            rt2.FillRectangle(&rf(90.5, cy - 6.5, 94.0, cy - 3.0), b);
+            rt2.FillRectangle(&rf(x0 + 6.5, cy - 6.5, x0 + 10.0, cy - 3.0), b);
             b.SetColor(&col(1.0, 1.0, 1.0, 0.92));
-            rt2.DrawText(&w(&name), tf("top"), &rf(101.5, 0.0, ww - 12.0, GG_TOP), b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
+            rt2.DrawText(&w(&name), tf("top"), &rf(x0 + 17.5, 0.0, ww - 12.0, GG_TOP), b, D2D1_DRAW_TEXT_OPTIONS_CLIP, DWRITE_MEASURING_MODE_NATURAL);
         });
         let mut above = GetWindow(wnd(), GW_HWNDPREV).unwrap_or_default();
         if above == top {

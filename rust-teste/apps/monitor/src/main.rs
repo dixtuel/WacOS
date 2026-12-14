@@ -96,7 +96,7 @@ struct Coluna {
 const fn c(key: K, title: &'static str, w: f32) -> Coluna {
     Coluna { key, title, w }
 }
-const TAB_NAMES: [&str; N_TABS] = ["CPU", "Memória", "Energia", "Disco", "Rede", "GPU"];
+const TAB_NAMES: [&str; N_TABS] = ["CPU", "Memória", "Energia (Monitor)", "Disco", "Rede", "GPU"];
 static COLS: [&[Coluna]; N_TABS] = [
     &[c(K::Name, "Nome do Processo", 0.0), c(K::Cpu, "% CPU", 80.0), c(K::CpuTime, "Tempo de CPU", 114.0), c(K::Threads, "Threads", 76.0), c(K::Ctx, "Trocas de Contexto", 146.0), c(K::Kind, "Tipo", 70.0), c(K::Gpu, "% GPU", 66.0), c(K::GpuTime, "Tempo de GPU", 114.0), c(K::Pid, "PID", 66.0), c(K::User, "Usuário", 90.0)],
     &[c(K::Name, "Nome do Processo", 0.0), c(K::Mem, "Memória", 100.0), c(K::Commit, "Mem. Comprometida", 162.0), c(K::GpuMem, "Memória da GPU", 142.0), c(K::Threads, "Threads", 77.0), c(K::Handles, "Identificadores", 128.0), c(K::Pid, "PID", 70.0), c(K::User, "Usuário", 110.0)],
@@ -1102,8 +1102,20 @@ fn col_spans() -> Vec<(f32, f32)> {
         })
         .collect()
 }
-const PILL_A: RectF = RectF { left: 282.0, top: PILL_TOP, right: 350.0, bottom: PILL_TOP + PILL_H };
-const PILL_B: RectF = RectF { left: 362.0, top: PILL_TOP, right: 406.0, bottom: PILL_TOP + PILL_H };
+/// semaforos_direita=1: com os três botões no canto direito, a faixa deles (79 pt) à esquerda fica livre e o topo
+/// volta para a margem de sempre, sem deixar o espaço aberto. 0 no padrão (botões à esquerda), −79 com o ajuste.
+fn recuo_esq() -> f32 {
+    comum::semaforo::faixa_esq() - 79.0
+}
+/// as pílulas do topo, já com o recuo de semaforos_direita=1
+fn pill_a() -> RectF {
+    let d = recuo_esq();
+    rf(282.0 + d, PILL_TOP, 350.0 + d, PILL_TOP + PILL_H)
+}
+fn pill_b() -> RectF {
+    let d = recuo_esq();
+    rf(362.0 + d, PILL_TOP, 406.0 + d, PILL_TOP + PILL_H)
+}
 fn btn_rect(k: i32) -> RectF {
     if leo() {
         return match k {
@@ -1112,10 +1124,11 @@ fn btn_rect(k: i32) -> RectF {
             _ => rf(88.0, 26.0, 128.0, 48.0),
         };
     }
+    let d = recuo_esq();
     match k {
-        0 => rf(PILL_A.left, PILL_A.top, 317.0, PILL_A.bottom),
-        1 => rf(317.0, PILL_A.top, PILL_A.right, PILL_A.bottom),
-        _ => PILL_B,
+        0 => rf(282.0 + d, PILL_TOP, 317.0 + d, PILL_TOP + PILL_H),
+        1 => rf(317.0 + d, PILL_TOP, 350.0 + d, PILL_TOP + PILL_H),
+        _ => pill_b(),
     }
 }
 fn seg_rect(i: usize) -> RectF {
@@ -1124,21 +1137,30 @@ fn seg_rect(i: usize) -> RectF {
         let x0 = (client().0 / 2.0 - wd * N_TABS as f32 / 2.0).round();
         return rf(x0 + i as f32 * wd, 27.0, x0 + (i + 1) as f32 * wd, 47.0);
     }
-    rf(SEG_X + i as f32 * SEG_W, PILL_TOP, SEG_X + (i + 1) as f32 * SEG_W, PILL_TOP + PILL_H)
+    rf(SEG_X + recuo_esq() + i as f32 * SEG_W, PILL_TOP, SEG_X + recuo_esq() + (i + 1) as f32 * SEG_W, PILL_TOP + PILL_H)
 }
 fn search_rect() -> RectF {
     let cw = client().0;
-    if leo() {
-        return rf(cw - 142.0, 27.0, cw - 12.0, 47.0);
-    }
-    let r = cw - 8.0;
-    rf((SEG_X + SEG_W * N_TABS as f32 + 10.0).max(r - SEARCH_W), PILL_TOP, r, PILL_TOP + PILL_H)
-}
-fn light_center(k: i32) -> Ponto {
-    if leo() {
-        pt(14.5 + k as f32 * 21.0, 11.0)
+    // semaforos_direita=1: os botões da janela ficam no canto direito e a busca recua para não ficar por baixo deles
+    let recuo = if semaforo::direita() {
+        if leo() { semaforo::faixa_botoes(14.5, 21.0, 7.0) } else { semaforo::faixa_botoes(26.0, 23.0, 7.0) }
     } else {
-        pt(26.0 + k as f32 * 23.0, 25.0)
+        0.0
+    };
+    if leo() {
+        return rf(cw - 142.0 - recuo, 27.0, cw - 12.0 - recuo, 47.0);
+    }
+    let r = cw - 8.0 - recuo;
+    rf((seg_rect(N_TABS - 1).right + 10.0).max(r - SEARCH_W), PILL_TOP, r, PILL_TOP + PILL_H)
+}
+/// os três botões da janela: à esquerda ou, com semaforos_direita=1, no canto direito na ordem do Windows (minimizar,
+/// ampliar, fechar, o fechar na ponta). O desenho, o realce e o clique usam este ponto
+fn light_center(k: i32) -> Ponto {
+    let wd = client().0;
+    if leo() {
+        pt(semaforo::luz_x(k, wd, 14.5, 21.0), 11.0)
+    } else {
+        pt(semaforo::luz_x(k, wd, 26.0, 23.0), 25.0)
     }
 }
 fn seg_pos() -> f32 {
@@ -1317,12 +1339,13 @@ unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &
         ln(rt, br, 0.0, TOOLBAR_H - 0.5, cw, TOOLBAR_H - 0.5, 1.0);
     }
     draw_lights(rt, br);
-    text(rt, br, &tr("Monitor de Atividade"), &tf("14b"), rf(108.0, 8.0, PILL_A.left - 6.0, 28.0), pal.text);
-    text(rt, br, &tr("Todos os Processos"), &tf("12"), rf(108.0, 26.0, PILL_A.left - 6.0, 42.0), pal.text2);
-    pill(rt, br, pal, PILL_A);
-    pill(rt, br, pal, PILL_B);
+    let d = recuo_esq();
+    text(rt, br, &tr("Monitor de Atividade"), &tf("14b"), rf(108.0 + d, 8.0, pill_a().left - 6.0, 28.0), pal.text);
+    text(rt, br, &tr("Todos os Processos"), &tf("12"), rf(108.0 + d, 26.0, pill_a().left - 6.0, 42.0), pal.text2);
+    pill(rt, br, pal, pill_a());
+    pill(rt, br, pal, pill_b());
     let sel = selected().is_some();
-    let bx = [300.0f32, 334.0, 377.0];
+    let bx = [300.0 + d, 334.0 + d, 377.0 + d];
     for k in 0..3 {
         let r = btn_rect(k);
         let en = k == 2 || sel;
@@ -1353,7 +1376,7 @@ unsafe fn draw_toolbar(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, pal: &
                 for i in -1..=1 {
                     rt.FillEllipse(&ell(pt(cx + i as f32 * 4.2, cy), 1.3, 1.3), br);
                 }
-                let ax = 394.0;
+                let ax = 394.0 + recuo_esq();
                 ln(rt, br, ax - 3.2, cy - 1.6, ax, cy + 1.6, 1.4);
                 ln(rt, br, ax, cy + 1.6, ax + 3.2, cy - 1.6, 1.4);
             }
@@ -2121,8 +2144,8 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
         }
         let q = pt(p.x as f32 / s, p.y as f32 / s);
         if q.y < TOOLBAR_H && a().sheet == Sheet::None {
-            let segs = if leo() { q.x >= seg_rect(0).left && q.x < seg_rect(N_TABS - 1).right && q.y >= 22.0 } else { q.x >= SEG_X && q.x < SEG_X + N_TABS as f32 * SEG_W };
-            let control = (q.x < 82.0 && (!leo() || q.y < 22.0)) || inr(&search_rect(), q) || (0..3).any(|k| inr(&btn_rect(k), q)) || segs;
+            let segs = q.x >= seg_rect(0).left && q.x < seg_rect(N_TABS - 1).right && (!leo() || q.y >= 22.0);
+            let control = ((!leo() || q.y < 22.0) && (0..3).any(|k| (q.x - light_center(k).x).abs() <= 10.0)) || inr(&search_rect(), q) || (0..3).any(|k| inr(&btn_rect(k), q)) || segs;
             if !control {
                 return LRESULT(HTCAPTION as isize);
             }
@@ -2249,8 +2272,9 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
                 let hb = (0..3).rev().find(|&k| inr(&btn_rect(k), p)).unwrap_or(-1);
-                let hl = p.x < 82.0 && p.y < TOOLBAR_H;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                let hl = p.y < TOOLBAR_H && (0..3).any(|k| (p.x - light_center(k).x).abs() <= 10.0);
+                let verde = light_center(2);
+                ampliacao::verde(h, hl && (p.x - verde.x).abs() <= 12.0);
                 if hb != a().hover_btn || hl != a().hover_lights {
                     a().hover_btn = hb;
                     a().hover_lights = hl;

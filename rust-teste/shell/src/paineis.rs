@@ -605,7 +605,7 @@ unsafe fn botao(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, i: usize, ro
     let texto = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.86) };
     let rad = if tahoe() || golden() { r.bottom - r.top } else { 14.0 } / 2.0;
     if padrao {
-        let a = if tahoe() { col(0.0, 0.525, 1.0, 1.0) } else { ui::accent() };
+        let a = if tahoe() { crate::ui::destaque_ou(col(0.0, 0.525, 1.0, 1.0)) } else { ui::accent() };
         br.SetColor(&if down { col(a.r * 0.85, a.g * 0.85, a.b * 0.85, 1.0) } else { a });
     } else if tahoe() || golden() {
         let a = if dark { 0.13 + if down { 0.09 } else if hv { 0.04 } else { 0.0 } } else { 0.08 + if down { 0.08 } else if hv { 0.03 } else { 0.0 } };

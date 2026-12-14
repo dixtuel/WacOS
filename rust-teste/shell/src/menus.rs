@@ -434,7 +434,7 @@ unsafe fn paint_on(l: &Level, rt: &ID2D1DeviceContext) {
         }
         let hot = i as i32 == l.hover && !it.disabled;
         if hot {
-            br.SetColor(&if golden { col(0.0, 122.0 / 255.0, 1.0, 1.0) } else { col(0.04, 0.40, 0.95, 1.0) }); // azul de destaque do Mac
+            br.SetColor(&ui::destaque_ou(if golden { col(0.0, 122.0 / 255.0, 1.0, 1.0) } else { col(0.04, 0.40, 0.95, 1.0) })); // cor de destaque do Mac
             let (inn, rad) = if golden { (5.5, 7.0) } else { (INSET, 4.0) };
             rt.FillRoundedRectangle(&rr(rf(inn, it.r.top, l.w - inn, it.r.bottom), rad, rad), &br);
         }
@@ -993,9 +993,9 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
             if menu_glass_on() {
                 // a tinta pelo que esta atras: vidro claro sobre fundo escuro sai estourado (Discord: "bloom" no menu de contexto)
                 let lum = lum_atras(&RECT { left: x, top: y, right: x + wpx, bottom: y + hpx });
-                backdrop::set_pieces(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(if lum < 0.0 { dark } else { lum < 0.5 }), 4.0);
+                backdrop::set_menu(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(if lum < 0.0 { dark } else { lum < 0.5 }), 4.0);
             } else {
-                backdrop::set_pieces(l.back, wpx as f32, hpx as f32, &pcs, if dark { col(0.13, 0.13, 0.14, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) }, 18.0);
+                backdrop::set_menu(l.back, wpx as f32, hpx as f32, &pcs, if dark { col(0.13, 0.13, 0.14, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) }, 18.0);
             }
         }
         l.wnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP, w!("ShellMenuMac"), w!(""), WS_POPUP, x, y, wpx, hpx, None, None, hi, None).unwrap_or_default();
@@ -1403,7 +1403,7 @@ pub fn vidro_msg(m: u32, w_: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let nc: u32 = 1;
         let _ = DwmSetWindowAttribute(v.back, DWMWINDOWATTRIBUTE(33), &nc as *const _ as *const _, 4); // sem o canto do DWM
         let lum = lum_atras(&r);
-        backdrop::set_pieces(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(if lum < 0.0 { v.dark } else { lum < 0.5 }), 4.0);
+        backdrop::set_menu(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(if lum < 0.0 { v.dark } else { lum < 0.5 }), 4.0);
         let _ = SetWindowPos(v.back, menu, r.left, r.top, v.w, v.h, SWP_NOACTIVATE | SWP_SHOWWINDOW); // logo atrás do menu
         st.mv.insert(k, v);
         if st.mv_timer == 0 {

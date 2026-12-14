@@ -57,7 +57,12 @@ fn lang_inicial() -> usize {
     if let Some(v) = comum::ajustes::ler_padrao().get("idioma") {
         return from_code(v);
     }
-    let lang = unsafe { comum::windows::Win32::Globalization::GetUserDefaultUILanguage() } & 0x3FF;
+    let langid = unsafe { comum::windows::Win32::Globalization::GetUserDefaultUILanguage() };
+    // chinês: a sublíngua decide a escrita (zh-TW 0x0404, zh-HK 0x0C04, zh-MO 0x1404 = tradicional)
+    if matches!(langid, 0x0404 | 0x0C04 | 0x1404) {
+        return ZHTW;
+    }
+    let lang = langid & 0x3FF;
     match lang {
         0x16 => PT,
         0x0A => ES,
@@ -442,6 +447,11 @@ fn task_delete(name: &str) {
 }
 /// ao entrar no Windows, só este usuário, sem administrador, sem limite de tempo (como o Register-ScheduledTask do ps1)
 fn task_logon(name: &str, exe: &str, desc: &str) -> bool {
+    // o Shell pede os privilégios mais altos (o gancho do teclado só vê os programas elevados se também for elevado: UIPI);
+    // sem administrador o Windows nega e cai para o nível normal
+    task_logon_nivel(name, exe, desc, name == comum::edicao::TAREFA) || task_logon_nivel(name, exe, desc, false)
+}
+fn task_logon_nivel(name: &str, exe: &str, desc: &str, alto: bool) -> bool {
     let Some((svc, root)) = task_root() else { return false };
     (|| -> Result<()> {
         unsafe {
@@ -452,7 +462,7 @@ fn task_logon(name: &str, exe: &str, desc: &str) -> bool {
             def.RegistrationInfo()?.SetDescription(&BSTR::from(desc))?;
             let pr = def.Principal()?;
             pr.SetLogonType(TASK_LOGON_INTERACTIVE_TOKEN)?;
-            pr.SetRunLevel(TASK_RUNLEVEL_LUA)?;
+            pr.SetRunLevel(if alto { TASK_RUNLEVEL_HIGHEST } else { TASK_RUNLEVEL_LUA })?;
             let st = def.Settings()?;
             st.SetDisallowStartIfOnBatteries(VARIANT_BOOL(0))?;
             st.SetStopIfGoingOnBatteries(VARIANT_BOOL(0))?;
@@ -478,6 +488,78 @@ struct AppInfo {
     name: &'static str,
     on: bool,
 }
+const APP_LIST: [(&str, &str); 23] = [
+    ("WacOSFinder", "Finder"),
+    ("WacOSSettings", "System Settings"),
+    ("WacOSActivityMonitor", "Activity Monitor"),
+    ("WacOSTerminal", "Terminal"),
+    ("WacOSCalculator", "Calculator"),
+    ("WacOSNotes", "Notes"),
+    ("WacOSScreenshot", "Screenshot"),
+    ("WacOSPreview", "Preview"),
+    ("WacOSArchiveUtility", "Archive Utility"),
+    ("WacOSReminders", "Reminders"),
+    ("WacOSCalendar", "Calendar"),
+    ("WacOSTextEdit", "TextEdit"),
+    ("WacOSClock", "Clock"),
+    ("WacOSWeather", "Weather"),
+    ("WacOSMaps", "Maps"),
+    ("WacOSAppStore", "App Store"),
+    ("WacOSSafari", "Safari"),
+    ("WacOSContacts", "Contacts"),
+    ("WacOSPhotos", "Photos"),
+    ("WacOSTimeMachine", "Time Machine"),
+    ("WacOSMusic", "Music"),
+    ("WacOSQuickTime", "QuickTime Player"),
+    ("WacOSForceQuit", "Force Quit Applications"),
+];
+fn app_required(mode: Mode, exe: &str) -> bool {
+    mode == Mode::Full && exe.eq_ignore_ascii_case("WacOSSettings")
+}
+fn format_modo_txt(mode: Mode, choose_apps: bool, apps: &[AppInfo]) -> String {
+    let mut tx = format!("{}\r\n", MODE_ID[mode_idx(mode)]);
+    if matches!(mode, Mode::Apps | Mode::AppsBars) {
+        for ap in apps.iter().filter(|x| x.on) {
+            tx += &format!("{}\r\n", ap.exe);
+        }
+    } else if mode == Mode::Full && choose_apps && apps.iter().any(|x| !x.on && !app_required(mode, x.exe)) {
+        for ap in apps.iter().filter(|x| x.on || app_required(mode, x.exe)) {
+            tx += &format!("{}\r\n", ap.exe);
+        }
+    }
+    tx
+}
+fn parse_modo_excluded_exes(modo_text: &str) -> Vec<String> {
+    let ls: Vec<&str> = modo_text.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    if ls.first().copied() != Some("completo") || ls.len() <= 1 {
+        return Vec::new();
+    }
+    APP_LIST
+        .iter()
+        .filter(|(exe, _)| !app_required(Mode::Full, exe) && !ls[1..].iter().any(|x| x.eq_ignore_ascii_case(exe)))
+        .map(|(exe, _)| format!("{exe}.exe").to_lowercase())
+        .collect()
+}
+fn selected_excluded_exes(mode: Mode, choose_apps: bool, apps: &[AppInfo]) -> Vec<String> {
+    if mode != Mode::Full || !choose_apps {
+        return Vec::new();
+    }
+    apps.iter()
+        .filter(|ap| !ap.on && !app_required(mode, ap.exe))
+        .map(|ap| format!("{}.exe", ap.exe).to_lowercase())
+        .collect()
+}
+fn is_excluded_bin_path(path: &str, excluded: &[String]) -> bool {
+    if excluded.is_empty() {
+        return false;
+    }
+    let dir = parent(path);
+    if !leaf(&dir).eq_ignore_ascii_case("bin") {
+        return false;
+    }
+    let name = leaf(path).to_lowercase();
+    excluded.iter().any(|e| e == &name)
+}
 const OUR_PROCS: [&str; 24] = [
     "WacOSFinder.exe", "WacOSSettings.exe", "WacOSActivityMonitor.exe", "WacOSTerminal.exe", "WacOSCalculator.exe", "WacOSNotes.exe", "WacOSScreenshot.exe", "WacOSWindow32Host.exe", "WacOSPreview.exe", "WacOSArchiveUtility.exe", "WacOSReminders.exe", "WacOSCalendar.exe", "WacOSTextEdit.exe", "WacOSClock.exe",
     "WacOSWeather.exe", "WacOSMaps.exe", "WacOSAppStore.exe", "WacOSSafari.exe", "WacOSContacts.exe", "WacOSPhotos.exe", "WacOSTimeMachine.exe", "WacOSMusic.exe", "WacOSQuickTime.exe", "WacOSForceQuit.exe",
@@ -496,6 +578,7 @@ fn mode_idx(m: Mode) -> usize {
 }
 struct Choices {
     mode: Mode,
+    choose_apps: bool,
     autostart: bool,
     cursor: bool,
     fonts: bool,
@@ -599,12 +682,17 @@ fn copy_one(from: &str, to: &str) -> bool {
     del_file(&tmp);
     false
 }
-fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
+fn copy_trees_filtered(trees: &[(String, String)], excluded: &[String], p0: f32, p1: f32) -> i32 {
     let mut files = Vec::new();
     for (s, d) in trees {
         let mut f = Vec::new();
         list_files(s, "", &mut f);
-        files.extend(f.iter().map(|r| (format!("{s}\\{r}"), format!("{d}\\{r}"))));
+        for r in f {
+            let dst = format!("{d}\\{r}");
+            if !is_excluded_bin_path(&dst, excluded) {
+                files.push((format!("{s}\\{r}"), dst));
+            }
+        }
     }
     let mut fails = 0;
     for (i, (a_, b)) in files.iter().enumerate() {
@@ -619,7 +707,10 @@ fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
     set_prog(p1);
     fails
 }
-fn update_file_pairs(src: &str, dest: &str) -> Vec<(String, String)> {
+fn copy_trees(trees: &[(String, String)], p0: f32, p1: f32) -> i32 {
+    copy_trees_filtered(trees, &[], p0, p1)
+}
+fn update_file_pairs(src: &str, dest: &str, excluded: &[String]) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     for d in ["bin", "icones", "sons", "tools"] {
         let from = format!("{src}\\{d}");
@@ -628,7 +719,12 @@ fn update_file_pairs(src: &str, dest: &str) -> Vec<(String, String)> {
         }
         let mut files = Vec::new();
         list_files(&from, "", &mut files);
-        pairs.extend(files.into_iter().map(|r| (format!("{from}\\{r}"), format!("{dest}\\{d}\\{r}"))));
+        for r in files {
+            let to = format!("{dest}\\{d}\\{r}");
+            if !is_excluded_bin_path(&to, excluded) {
+                pairs.push((format!("{from}\\{r}"), to));
+            }
+        }
     }
     let cursor = format!("{src}\\cursor-leopard\\Leopard");
     if is_dir(&cursor) {
@@ -930,13 +1026,18 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
     mk_dirs(&dest);
     anota(&format!("{}{src} (WacOSSetup)", if update { "atualizando de " } else { "instalando de " }));
     let hk = HKEY_CURRENT_USER;
+    let excluded = if update {
+        parse_modo_excluded_exes(&read_text(&format!("{dest}\\modo.txt")))
+    } else {
+        selected_excluded_exes(a().ch.mode, a().ch.choose_apps, &a().apps)
+    };
     // 1. arquivos (quando a fonte não é a própria instalação)
     if !src.eq_ignore_ascii_case(&dest) {
         let mut trees: Vec<(String, String)> = ["bin", "icones", "sons", "tools"].iter().filter(|d| is_dir(&format!("{src}\\{d}"))).map(|d| (format!("{src}\\{d}"), format!("{dest}\\{d}"))).collect();
         if is_dir(&format!("{src}\\cursor-leopard\\Leopard")) {
             trees.push((format!("{src}\\cursor-leopard\\Leopard"), format!("{dest}\\cursor\\Leopard")));
         }
-        let mut fails = copy_trees(&trees, 0.05, 0.7);
+        let mut fails = copy_trees_filtered(&trees, &excluded, 0.05, 0.7);
         // o próprio instalador vai junto (Aplicativos instalados chama ele para desinstalar)
         if exists(&format!("{src}\\WacOSSetup.exe")) {
             if !copy_one(&format!("{src}\\WacOSSetup.exe"), &format!("{dest}\\WacOSSetup.exe")) {
@@ -969,14 +1070,30 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
     }
     set_prog(0.72);
     // 2. o que instalar (modo.txt; a atualização mantém o que estava)
-    let ch = &a().ch;
-    if !update {
-        let mut tx = format!("{}\r\n", MODE_ID[mode_idx(ch.mode)]);
-        if matches!(ch.mode, Mode::Apps | Mode::AppsBars) {
-            for ap in a().apps.iter().filter(|x| x.on) {
-                tx += &format!("{}\r\n", ap.exe);
+    if !update && !excluded.is_empty() {
+        let finder = format!("{dest}\\bin\\WacOSFinder.exe");
+        if excluded.iter().any(|e| e == "wacosfinder.exe") && exists(&finder) {
+            run_wait(&finder, "--quieto --padrao off", 30000, true);
+        }
+        for a_ in &ASSOC {
+            if excluded.iter().any(|e| e.eq_ignore_ascii_case(a_.exe_name)) {
+                assoc_undo(a_);
             }
         }
+        let mut removed = Vec::new();
+        for exe in &excluded {
+            let path = format!("{dest}\\bin\\{exe}");
+            if exists(&path) && del_file(&path) {
+                removed.push(exe.as_str());
+            }
+        }
+        if !removed.is_empty() {
+            anota(&format!("apps excluídos (WacOS completo): {}", removed.join(", ")));
+        }
+    }
+    let ch = &a().ch;
+    if !update {
+        let tx = format_modo_txt(ch.mode, ch.choose_apps, &a().apps);
         write_text(&format!("{dest}\\modo.txt"), &tx);
         anota(&format!("modo: {}", MODE_ID[mode_idx(ch.mode)]));
     }
@@ -1063,14 +1180,16 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
     set_prog(0.86);
     status(&t("Criando os atalhos…", "Creating shortcuts…"));
     let progs = programs();
+    let finder_on = !excluded.iter().any(|e| e == "wacosfinder.exe");
     if full {
         // 5. ajustes de um PC novo: área de trabalho e pastas do Mac
         let cfg = format!("{}\\Shell", env("APPDATA"));
         let aj = format!("{cfg}\\ajustes.txt");
         if !exists(&aj) {
             mk_dirs(&cfg);
-            write_text(&aj, "explorer=fundo\r\nfinder_padrao=1\r\n");
-            anota(&format!("ajuste: {aj} (padrões: explorer=fundo, finder_padrao=1)"));
+            let fp = if finder_on { "1" } else { "0" };
+            write_text(&aj, &format!("explorer=fundo\r\nfinder_padrao={fp}\r\n"));
+            anota(&format!("ajuste: {aj} (padrões: explorer=fundo, finder_padrao={fp})"));
         }
     }
     if LANG_ESCOLHIDO.load(Ordering::SeqCst) && !update {
@@ -1105,7 +1224,7 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
         let cfg = format!("{}\\Shell", env("APPDATA"));
         let aj = format!("{cfg}\\ajustes.txt");
         let finder = format!("{dest}\\bin\\WacOSFinder.exe");
-        if !read_text(&aj).contains("finder_padrao=0") && exists(&finder) {
+        if finder_on && !read_text(&aj).contains("finder_padrao=0") && exists(&finder) {
             run_wait(&finder, "--quieto --padrao on", 30000, true);
             anota("pastas no Finder: WacOSFinder.exe --padrao on");
         }
@@ -1161,7 +1280,7 @@ fn do_install_impl(update: bool, defer_done: bool) -> bool {
     // 7. Música e QuickTime em "Abrir com"
     if ch.assoc {
         for a_ in &ASSOC {
-            let want = full || (apps && a().apps.iter().any(|x| x.on && format!("{}.exe", x.exe).eq_ignore_ascii_case(a_.exe_name)));
+            let want = (full && !excluded.iter().any(|e| e.eq_ignore_ascii_case(a_.exe_name))) || (apps && a().apps.iter().any(|x| x.on && format!("{}.exe", x.exe).eq_ignore_ascii_case(a_.exe_name)));
             if want && exists(&format!("{dest}\\bin\\{}", a_.exe_name)) {
                 assoc_register(a_);
             }
@@ -1745,7 +1864,7 @@ fn package_matches(published: &str, actual: &str) -> bool {
 }
 #[cfg(test)]
 mod tests {
-    use super::{package_matches, select_release_zip};
+    use super::{app_required, format_modo_txt, is_excluded_bin_path, package_matches, parse_modo_excluded_exes, select_release_zip, AppInfo, Mode, APP_LIST};
     const GOOD: &str = "debe85f48db809eaf93ae180e251699262a856ecc9ac49dda41976708137bd3b";
     const ORIG: &str = "https://github.com/renzyxreal/WacOS/releases/download/";
     #[test]
@@ -1805,6 +1924,35 @@ mod tests {
         assert_eq!(sha, "");
         assert_eq!(size, 203658407);
     }
+    #[test]
+    fn selective_full_mode_modo_txt_roundtrip_and_filtering() {
+        let mut apps: Vec<AppInfo> = APP_LIST.iter().map(|(exe, name)| AppInfo { exe, name, on: true }).collect();
+        assert_eq!(format_modo_txt(Mode::Full, false, &apps), "completo\r\n");
+        assert_eq!(format_modo_txt(Mode::Full, true, &apps), "completo\r\n");
+        assert!(parse_modo_excluded_exes("completo\r\n").is_empty());
+
+        for ap in &mut apps {
+            if matches!(ap.exe, "WacOSFinder" | "WacOSNotes" | "WacOSSettings") {
+                ap.on = false;
+            }
+        }
+        let txt = format_modo_txt(Mode::Full, true, &apps);
+        assert!(txt.starts_with("completo\r\n"));
+        assert!(txt.contains("WacOSSettings\r\n"));
+        assert!(!txt.contains("WacOSFinder\r\n"));
+        assert!(!txt.contains("WacOSNotes\r\n"));
+
+        let excluded = parse_modo_excluded_exes(&txt);
+        assert_eq!(excluded, vec!["wacosfinder.exe".to_string(), "wacosnotes.exe".to_string()]);
+        assert!(is_excluded_bin_path(r"C:\Users\u\AppData\Local\Programs\WacOS\bin\WacOSNotes.exe", &excluded));
+        assert!(!is_excluded_bin_path(r"C:\Users\u\AppData\Local\Programs\WacOS\icones\WacOSNotes.png", &excluded));
+        assert!(!is_excluded_bin_path(r"C:\Users\u\AppData\Local\Programs\WacOS\bin\WacOSShell.exe", &excluded));
+
+        assert!(app_required(Mode::Full, "WacOSSettings"));
+        assert!(!app_required(Mode::Apps, "WacOSSettings"));
+        let apps_only = format_modo_txt(Mode::Apps, false, &apps);
+        assert!(parse_modo_excluded_exes(&apps_only).is_empty());
+    }
 }
 fn split_url(u: &str) -> (String, String) {
     let hs = u.find("://").map(|x| x + 3).unwrap_or(0);
@@ -1851,7 +1999,8 @@ fn apply_update(root: &str) -> bool {
         return false;
     }
     let dest = p().dest.clone();
-    let pairs = update_file_pairs(root, &dest);
+    let excluded = parse_modo_excluded_exes(&read_text(&format!("{dest}\\modo.txt")));
+    let pairs = update_file_pairs(root, &dest, &excluded);
     let mut targets: Vec<String> = pairs.iter().map(|(_, to)| to.clone()).collect();
     targets.push(format!("{dest}\\bin\\WacOSWindow32Host.exe"));
     let mut seen = Vec::new();
@@ -2259,7 +2408,7 @@ fn steps() -> (Vec<String>, usize) {
             }
             s.push(t("Introdução", "Introduction"));
             s.push(t("Tipo de Instalação", "Installation Type"));
-            let apps = matches!(a().ch.mode, Mode::Apps | Mode::AppsBars);
+            let apps = matches!(a().ch.mode, Mode::Apps | Mode::AppsBars) || (a().ch.mode == Mode::Full && a().ch.choose_apps);
             if apps {
                 s.push("Apps".into());
             }
@@ -2446,22 +2595,27 @@ fn paint() {
             let bars = matches!(mode, Mode::Bars | Mode::AppsBars);
             let src = p().src.clone();
             let ch = &a().ch;
-            let (au, cu, fo, as_) = (ch.autostart, ch.cursor, ch.fonts, ch.assoc);
+            let (au, cu, fo, as_, ca) = (ch.autostart, ch.cursor, ch.fonts, ch.assoc, ch.choose_apps);
+            let step = if full { 24.0 } else { 28.0 };
             if full || bars {
                 check_box(l, yy, &if full { t("Abrir o WacOS ao entrar no Windows", "Open WacOS when you sign in") } else { t("Ligar as barras de título ao entrar no Windows", "Turn on the title bars when you sign in") }, au, B_CHK0, 400.0);
-                yy += 28.0;
+                yy += step;
             }
             if full && is_dir(&format!("{src}\\cursor")) {
                 check_box(l, yy, &t("Usar o cursor do Mac", "Use the Mac cursor"), cu, B_CHK0 + 1, 400.0);
-                yy += 28.0;
+                yy += step;
             }
             if is_dir(&format!("{src}\\fontes")) {
                 check_box(l, yy, &t("Instalar as fontes SF Pro (o visual fica igual ao do Mac)", "Install the SF Pro fonts (for the exact Mac look)"), fo, B_CHK0 + 2, 400.0);
-                yy += 28.0;
+                yy += step;
             }
             if mode != Mode::Bars {
                 check_box(l, yy, &t("Pôr o Música e o QuickTime em \"Abrir com\"", "Add Music and QuickTime to \"Open with\""), as_, B_CHK0 + 3, 400.0);
-                yy += 28.0;
+                yy += step;
+            }
+            if full {
+                check_box(l, yy, &t("Escolher quais apps instalar", "Choose which apps to install"), ca, B_CHK0 + 7, 420.0);
+                yy += step;
             }
             if any_running() {
                 para(&t("O WacOS e os apps dele que estiverem abertos vão ser fechados durante a instalação.", "WacOS and its apps will be closed during installation."), 11.5, fg2(), &mut yy);
@@ -2470,21 +2624,25 @@ fn paint() {
         Page::Apps => {
             heading(&t("Escolha os apps", "Choose the apps"), &mut yy);
             let cw = (r_ - l) / 2.0;
-            let mut n = 0;
+            let mode = a().ch.mode;
             let src = p().src.clone();
-            for i in 0..a().apps.len() {
-                if !exists(&format!("{src}\\bin\\{}.exe", a().apps[i].exe)) {
-                    continue;
-                }
-                let (x, y2) = (l + (n % 2) as f32 * cw, yy + (n / 2) as f32 * 27.0);
-                let (nm, on) = (a().apps[i].name, a().apps[i].on);
-                check_box(x, y2, nm, on, B_APP0 + i as i32, cw - 10.0);
-                n += 1;
+            let vis: Vec<usize> = (0..a().apps.len()).filter(|&i| exists(&format!("{src}\\bin\\{}.exe", a().apps[i].exe))).collect();
+            let row_h = if vis.len() > 20 { 24.0 } else { 27.0 };
+            for (n, &i) in vis.iter().enumerate() {
+                let (x, y2) = (l + (n % 2) as f32 * cw, yy + (n / 2) as f32 * row_h);
+                let req = app_required(mode, a().apps[i].exe);
+                let on = a().apps[i].on || req;
+                let nm = if req { format!("{} ({})", a().apps[i].name, t("obrigatório", "required")) } else { a().apps[i].name.to_string() };
+                check_box(x, y2, &nm, on, B_APP0 + i as i32, cw - 10.0);
             }
-            yy += ((n + 1) / 2) as f32 * 27.0 + 8.0;
+            yy += ((vis.len() + 1) / 2) as f32 * row_h + 6.0;
             button(rf(l, yy, l + 140.0, yy + 26.0), &t("Marcar todos", "Select All"), B_ALL, false, true);
             button(rf(l + 150.0, yy, l + 290.0, yy + 26.0), &t("Desmarcar todos", "Select None"), B_NONE, false, true);
-            next_on = a().apps.iter().any(|x| x.on);
+            if mode == Mode::Full && src.eq_ignore_ascii_case(&p().dest) && a().apps.iter().any(|ap| !exists(&format!("{src}\\bin\\{}.exe", ap.exe))) {
+                yy += 34.0;
+                para(&t("Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.", "Previously removed apps can be reinstalled by running WacOSSetup from a release package."), 11.5, fg2(), &mut yy);
+            }
+            next_on = mode == Mode::Full || a().apps.iter().any(|x| x.on);
             next = t("Instalar", "Install");
         }
         Page::UpdCheck => {
@@ -2691,9 +2849,18 @@ fn next() {
                 if let Some(m) = l.first().and_then(|m| MODE_ID.iter().position(|x| *x == m.trim())) {
                     a().ch.mode = MODES[m];
                 }
-                if l.len() > 1 {
+                if a().ch.mode == Mode::Full {
+                    a().ch.choose_apps = l.len() > 1;
                     for ap in a().apps.iter_mut() {
-                        ap.on = l[1..].iter().any(|x| x.trim() == ap.exe);
+                        ap.on = if l.len() > 1 {
+                            app_required(Mode::Full, ap.exe) || l[1..].iter().any(|x| x.trim().eq_ignore_ascii_case(ap.exe))
+                        } else {
+                            true
+                        };
+                    }
+                } else if l.len() > 1 {
+                    for ap in a().apps.iter_mut() {
+                        ap.on = l[1..].iter().any(|x| x.trim().eq_ignore_ascii_case(ap.exe));
                     }
                 }
                 a().ch.autostart = task_exists(if a().ch.mode == Mode::Full { comum::edicao::TAREFA } else { comum::edicao::TAREFA_BARRAS });
@@ -2704,7 +2871,14 @@ fn next() {
             }
         },
         Page::Type => {
-            if matches!(a().ch.mode, Mode::Apps | Mode::AppsBars) {
+            if matches!(a().ch.mode, Mode::Apps | Mode::AppsBars) || (a().ch.mode == Mode::Full && a().ch.choose_apps) {
+                if a().ch.mode == Mode::Full {
+                    for ap in a().apps.iter_mut() {
+                        if app_required(Mode::Full, ap.exe) {
+                            ap.on = true;
+                        }
+                    }
+                }
                 a().page = Page::Apps;
             } else {
                 start_work(|| do_install(false));
@@ -2790,8 +2964,9 @@ fn click(id: i32) {
         B_NEXT => return next(),
         B_BACK => return back(),
         B_ALL | B_NONE => {
+            let mode = a().ch.mode;
             for ap in a().apps.iter_mut() {
-                ap.on = id == B_ALL;
+                ap.on = id == B_ALL || app_required(mode, ap.exe);
             }
         }
         _ if (B_MODE0..B_MODE0 + 4).contains(&id) => {
@@ -2804,8 +2979,11 @@ fn click(id: i32) {
         _ if (B_HOME0..B_HOME0 + 3).contains(&id) => a().home_sel = id - B_HOME0,
         _ if (B_LANG0..B_LANG0 + comum::idioma::COUNT as i32).contains(&id) => set_lang((id - B_LANG0) as usize),
         _ if (B_APP0..B_APP0 + 100).contains(&id) => {
+            let mode = a().ch.mode;
             let ap = &mut a().apps[(id - B_APP0) as usize];
-            ap.on = !ap.on;
+            if !app_required(mode, ap.exe) {
+                ap.on = !ap.on;
+            }
         }
         B_CHK0 => ch.autostart = !ch.autostart,
         _ if id == B_CHK0 + 1 => ch.cursor = !ch.cursor,
@@ -2814,6 +2992,7 @@ fn click(id: i32) {
         _ if id == B_CHK0 + 4 => ch.del_settings = !ch.del_settings,
         _ if id == B_CHK0 + 5 => ch.clean_cache = !ch.clean_cache,
         _ if id == B_CHK0 + 6 => ch.launch = !ch.launch,
+        _ if id == B_CHK0 + 7 => ch.choose_apps = !ch.choose_apps,
         _ => {}
     }
     invalidate();
@@ -3076,35 +3255,8 @@ fn main() {
         hits: Vec::new(),
         hover: -1,
         press: -1,
-        ch: Choices { mode: Mode::Full, autostart: true, cursor: true, fonts: true, assoc: false, launch: true, del_settings: false, clean_cache: false },
-        apps: [
-            ("WacOSFinder", "Finder"),
-            ("WacOSSettings", "System Settings"),
-            ("WacOSActivityMonitor", "Activity Monitor"),
-            ("WacOSTerminal", "Terminal"),
-            ("WacOSCalculator", "Calculator"),
-            ("WacOSNotes", "Notes"),
-            ("WacOSScreenshot", "Screenshot"),
-            ("WacOSPreview", "Preview"),
-            ("WacOSArchiveUtility", "Archive Utility"),
-            ("WacOSReminders", "Reminders"),
-            ("WacOSCalendar", "Calendar"),
-            ("WacOSTextEdit", "TextEdit"),
-            ("WacOSClock", "Clock"),
-            ("WacOSWeather", "Weather"),
-            ("WacOSMaps", "Maps"),
-            ("WacOSAppStore", "App Store"),
-            ("WacOSSafari", "Safari"),
-            ("WacOSContacts", "Contacts"),
-            ("WacOSPhotos", "Photos"),
-            ("WacOSTimeMachine", "Time Machine"),
-            ("WacOSMusic", "Music"),
-            ("WacOSQuickTime", "QuickTime Player"),
-            ("WacOSForceQuit", "Force Quit Applications"),
-        ]
-        .into_iter()
-        .map(|(exe, name)| AppInfo { exe, name, on: true })
-        .collect(),
+        ch: Choices { mode: Mode::Full, choose_apps: false, autostart: true, cursor: true, fonts: true, assoc: false, launch: true, del_settings: false, clean_cache: false },
+        apps: APP_LIST.into_iter().map(|(exe, name)| AppInfo { exe, name, on: true }).collect(),
     });
     if want_uninst {
         a().flow = Flow::Uninstall;

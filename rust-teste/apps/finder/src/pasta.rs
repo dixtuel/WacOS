@@ -46,8 +46,24 @@ pub fn wide_toolbar() -> bool {
     }
 }
 const Z: RectF = RectF { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 };
+/// semaforos_direita=1: largura (pt) que a barra deixa livre na ponta direita para os três botões da janela
+pub fn reserva_luzes() -> f32 {
+    if !semaforo::direita() {
+        return 0.0;
+    }
+    semaforo::faixa_botoes(x0_luzes(), 23.0, 7.0) + 4.0
+}
+/// centro do primeiro botão (pt, da borda esquerda): o mesmo do projeto, 26 no macOS 27
+fn x0_luzes() -> f32 {
+    if s().tahoe_lay {
+        26.0
+    } else {
+        23.0
+    }
+}
 pub fn tool_rect(k: usize) -> RectF {
     let (sw, _) = client_dip();
+    let sw = sw - reserva_luzes();
     let cy = s().lay.tool_cy;
     let h = lay::BTN / 2.0;
     let sbw = s().lay.sidebar_w;
@@ -204,12 +220,14 @@ pub fn slider_rect() -> RectF {
     let cy = sh - s().lay.status_h / 2.0;
     rf(sw - 14.0 - lay::SLIDER_W, cy - 8.0, sw - 14.0, cy + 8.0)
 }
-/// botões da janela: padrão do projeto 14 pt, 23 entre centros; Tahoe: centros 26, 49, 72
+/// botões da janela: padrão do projeto 14 pt, 23 entre centros; Tahoe: centros 26, 49, 72. Com
+/// semaforos_direita=1 ficam no canto direito, na ordem do Windows (minimizar, ampliar, fechar: o fechar na ponta)
 pub fn light_center(k: i32) -> Ponto {
+    let w = client_dip().0;
     if !s().tahoe_lay && crate::leopard_theme() {
-        return pt(14.5 + k as f32 * 21.0, 12.0); // Leopard: na linha do título (22 px), 21 entre centros
+        return pt(semaforo::luz_x(k, w, 14.5, 21.0), 12.0); // Leopard: na linha do título (22 px), 21 entre centros
     }
-    pt(if s().tahoe_lay { 26.0 } else { 23.0 } + k as f32 * 23.0, s().lay.tool_cy)
+    pt(semaforo::luz_x(k, w, x0_luzes(), 23.0), s().lay.tool_cy)
 }
 pub fn hit_light(p: Ponto) -> i32 {
     (0..3).find(|&k| {
@@ -218,7 +236,16 @@ pub fn hit_light(p: Ponto) -> i32 {
     }).unwrap_or(-1)
 }
 pub fn over_lights_area(p: Ponto) -> bool {
-    p.x >= 5.0 && p.x < light_center(2).x + 15.0 && (p.y - light_center(0).y).abs() <= 10.0
+    // as três bolinhas: com semaforos_direita=1 o minimizar é o mais afastado da ponta, a dois passos dela, e
+    // ficava fora da faixa (só o fechar e o ampliar entravam): a faixa vai do centro mais à esquerda ao mais à direita
+    let (mut esq, mut dir) = (f32::INFINITY, f32::NEG_INFINITY);
+    for k in 0..3 {
+        let x = light_center(k).x;
+        esq = esq.min(x);
+        dir = dir.max(x);
+    }
+    let esq = if semaforo::direita() { esq - 13.0 } else { 5.0 };
+    p.x >= esq && p.x < dir + 15.0 && (p.y - light_center(0).y).abs() <= 10.0
 }
 /// borda da barra lateral (abaixo da barra de cima): arrastar muda a largura
 pub fn over_side_edge(p: Ponto) -> bool {
@@ -527,6 +554,8 @@ pub fn reload() {
         return;
     }
     let sel: HashSet<String> = s().items.iter().filter(|e| e.sel).map(|e| e.path.clone()).collect();
+    let item_path = |i: i32| if i >= 0 && (i as usize) < s().items.len() { Some(s().items[i as usize].path.clone()) } else { None };
+    let (foco, ancora) = (item_path(s().focus), item_path(s().anchor));
     read_folder();
     let keys: HashSet<String> = s().all.iter().map(|e| e.key()).collect();
     let gone: Vec<String> = s().images.keys().filter(|k| !keys.contains(*k)).cloned().collect();
@@ -539,6 +568,15 @@ pub fn reload() {
     for e in s().items.iter_mut() {
         e.sel = sel.contains(&e.path);
     }
+    // o apply_filter acima calcula o foco com a lista vazia (sempre -1): devolve o foco e a âncora ao mesmo item de
+    // antes (ou ao 1º selecionado). Sem isso, o T_RELOAD que chega ~150 ms depois de um renomear deixava o foco em -1
+    // com o arquivo ainda selecionado, e o Enter seguinte (start_rename(-1)) não fazia nada (Discord, build 69:
+    // "Enter, nome, Enter, ↓, Enter..." parava de renomear)
+    let achar = |p: &Option<String>| p.as_ref().and_then(|p| s().items.iter().position(|e| &e.path == p)).map(|k| k as i32);
+    let primeiro = s().items.iter().position(|e| e.sel).map(|k| k as i32).unwrap_or(-1);
+    let f = achar(&foco).unwrap_or(primeiro);
+    s().focus = f;
+    s().anchor = achar(&ancora).unwrap_or(f);
     if !s().select_after_reload.is_empty() {
         let n = s().select_after_reload.clone();
         if let Some(i) = s().items.iter().position(|e| same_path(&e.name, &n)) {
@@ -695,11 +733,20 @@ pub fn navigate(path: &str, push: bool, select_name: &str, keep_columns: bool) {
 }
 /// item de um caminho (etiquetas, buscas, Lixeira)
 pub fn entry_from_path(p: &str) -> Option<Entry> {
+    let drive_type = if is_drive_root(p) {
+        unsafe { comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&wz(p))) }
+    } else {
+        0
+    };
+    entry_with_drive_type(p, drive_type)
+}
+
+pub fn entry_with_drive_type(p: &str, drive_type: u32) -> Option<Entry> {
     let md = std::fs::metadata(p).ok()?;
     use std::os::windows::fs::MetadataExt;
     let name = file_name(p);
-    let hidden = is_hidden_entry(md.file_attributes(), &name);
-    let mut e = Entry { path: p.into(), name, dir: md.is_dir(), hidden, mtime: md.last_write_time(), size: md.file_size(), ctime: md.creation_time(), ..Default::default() };
+    let hidden = drive_type == 0 && is_hidden_entry(md.file_attributes(), &name);
+    let mut e = Entry { path: p.into(), name, dir: md.is_dir(), hidden, drive_type, mtime: md.last_write_time(), size: md.file_size(), ctime: md.creation_time(), ..Default::default() };
     e.label = e.name.clone();
     strip_lnk(&mut e);
     if e.dir {

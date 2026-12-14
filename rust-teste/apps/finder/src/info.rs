@@ -253,11 +253,11 @@ unsafe fn sid_name(sid: PSID) -> String {
     if LookupAccountSidW(PCWSTR::null(), sid, PWSTR(name.as_mut_ptr()), &mut nn, PWSTR(dom.as_mut_ptr()), &mut dn, &mut use_).is_ok() {
         let n = from_w(&name);
         return match n.as_str() {
-            "Everyone" | "Todos" => "todos".into(),
-            "Users" | "Usuários" => "usuários".into(),
-            "Administrators" | "Administradores" => "administradores".into(),
-            "SYSTEM" | "SISTEMA" => "sistema".into(),
-            "Authenticated Users" | "Usuários autenticados" => "usuários autenticados".into(),
+            "Everyone" | "Todos" => tr("todos"),
+            "Users" | "Usuários" => tr("usuários"),
+            "Administrators" | "Administradores" => tr("administradores"),
+            "SYSTEM" | "SISTEMA" => tr("sistema"),
+            "Authenticated Users" | "Usuários autenticados" => tr("usuários autenticados"),
             _ => n,
         };
     }
@@ -593,7 +593,13 @@ unsafe fn checkbox(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush, x: f32, cy:
     }
 }
 unsafe fn light_cx(k: i32) -> f32 {
-    (if semaforo::aqua() { 15.75 } else { 19.0 }) + k as f32 * 23.0
+    // semaforos_direita=1: no canto direito, na ordem do Windows (o fechar na ponta)
+    semaforo::luz_x(k, wid(), if semaforo::aqua() { 15.75 } else { 19.0 }, 23.0)
+}
+/// o ponteiro está na faixa dos três botões (esquerda, ou direita com semaforos_direita=1)
+fn sobre_luzes(p: Ponto) -> bool {
+    let dentro = if semaforo::direita() { p.x > wid() - 80.0 } else { p.x < 80.0 };
+    dentro && p.y < title_h()
 }
 fn light_cy() -> f32 {
     if semaforo::aqua() {
@@ -668,7 +674,9 @@ unsafe fn paint(inf: &mut Info, rt: &ID2D1RenderTarget) {
         if let Some(ic) = &inf.icon {
             rt.DrawBitmap(ic, Some(&rf(x0 - 20.0, 7.0, x0 - 4.0, 23.0)), if inf.active { 1.0 } else { 0.6 }, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
         }
-        txt(rt, &b, &t, &t_title, rf(x0, 6.0, ww - 8.0, 24.0), if inf.active { text_c } else { text2 });
+        // com os botões à direita, o título para antes deles
+        let fim = ww - 8.0 - if semaforo::direita() { semaforo::faixa_botoes(19.0, 23.0, 7.0) + 4.0 } else { 0.0 };
+        txt(rt, &b, &t, &t_title, rf(x0, 6.0, fim, 24.0), if inf.active { text_c } else { text2 });
     }
     // cabeçalho: ícone 32, nome em negrito, tamanho à direita, data embaixo
     let mut y = title_h() + 8.0;
@@ -970,7 +978,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             let p = app2d::screen_to_client(h, l);
             let sc = scale(h);
             let p = pt(p.x as f32 / sc, p.y as f32 / sc);
-            if hit_light(p) >= 0 || (p.x < 80.0 && p.y < title_h()) || inf.sec_hit.iter().any(|r| inr(r, p)) || inr(&inf.lock_hit, p) || inr(&inf.locked_hit, p) || inr(&inf.hidden_hit, p) || inf.perm_hit.iter().any(|r| inr(r, p)) {
+            if hit_light(p) >= 0 || sobre_luzes(p) || inf.sec_hit.iter().any(|r| inr(r, p)) || inr(&inf.lock_hit, p) || inr(&inf.locked_hit, p) || inr(&inf.hidden_hit, p) || inf.perm_hit.iter().any(|r| inr(r, p)) {
                 return LRESULT(HTCLIENT as isize);
             }
             return LRESULT(HTCAPTION as isize); // o resto arrasta a janela, como no Mac
@@ -1032,7 +1040,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let mut t = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut t);
                 let p = dip(h, l);
-                let over = p.x < 80.0 && p.y < title_h();
+                let over = sobre_luzes(p);
                 if over != inf.hover_lights {
                     inf.hover_lights = over;
                     let _ = InvalidateRect(h, None, false);
@@ -1139,6 +1147,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     if k == was && k == 0 {
                         let _ = DestroyWindow(h);
                     } else if k == was && k == 1 {
+                        comum::ampliacao::minimizar(h);
                         let _ = ShowWindow(h, SW_MINIMIZE);
                     }
                     return LRESULT(0);

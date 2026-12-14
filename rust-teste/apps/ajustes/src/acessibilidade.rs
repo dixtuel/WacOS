@@ -693,6 +693,14 @@ fn keyboard() -> Page {
                 crate::accessibility_keyboard::open,
                 "",
             ),
+            button(
+                "Teclado de toque do Windows",
+                "Abrir",
+                || {
+                    comum::touch_keyboard::toggle();
+                },
+                "",
+            ),
             link(
                 "Abrir teclado virtual clássico do Windows…",
                 || launch("osk.exe", URI),
@@ -702,6 +710,170 @@ fn keyboard() -> Page {
         ],
         URI,
     )
+}
+
+fn rgb_to_colorref(rgb: u32) -> COLORREF {
+    let r = (rgb >> 16) & 0xFF;
+    let g = (rgb >> 8) & 0xFF;
+    let b = rgb & 0xFF;
+    COLORREF(r | (g << 8) | (b << 16))
+}
+
+fn colorref_to_rgb(cr: COLORREF) -> u32 {
+    let r = cr.0 & 0xFF;
+    let g = (cr.0 >> 8) & 0xFF;
+    let b = (cr.0 >> 16) & 0xFF;
+    (r << 16) | (g << 8) | b
+}
+
+fn pick_color(initial_rgb: u32) -> Option<u32> {
+    use comum::windows::Win32::UI::Controls::Dialogs::{
+        ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW,
+    };
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CUSTOM_COLORS: RefCell<[COLORREF; 16]> = RefCell::new([
+            0xFFFFFF, 0x000000, 0xFF3B30, 0xFF9500,
+            0xFFCC00, 0x34C759, 0x00C7BE, 0x30B0C7,
+            0x007AFF, 0x5856D6, 0xAF52DE, 0xFF2D55,
+            0xA2845E, 0x8E8E93, 0xAEAEB2, 0xD1D1D6,
+        ].map(rgb_to_colorref));
+    }
+
+    CUSTOM_COLORS.with(|palette| {
+        let mut cust = palette.borrow_mut();
+        let mut cc = CHOOSECOLORW {
+            lStructSize: size_of::<CHOOSECOLORW>() as u32,
+            hwndOwner: crate::window(),
+            rgbResult: rgb_to_colorref(initial_rgb),
+            lpCustColors: cust.as_mut_ptr(),
+            Flags: CC_FULLOPEN | CC_RGBINIT,
+            ..Default::default()
+        };
+        if unsafe { ChooseColorW(&mut cc).as_bool() } {
+            Some(colorref_to_rgb(cc.rgbResult))
+        } else {
+            None
+        }
+    })
+}
+
+fn current_pointer_colors() -> (u32, u32) {
+    if crate::setting(comum::cursor::KEY_CUSTOM, "0") != "1" {
+        return (comum::cursor::DEFAULT_FILL, comum::cursor::DEFAULT_OUTLINE);
+    }
+    let fill = comum::cursor::parse_hex_rgb(&crate::setting(comum::cursor::KEY_FILL, "#000000"))
+        .unwrap_or(comum::cursor::DEFAULT_FILL);
+    let outline = comum::cursor::parse_hex_rgb(&crate::setting(comum::cursor::KEY_OUTLINE, "#FFFFFF"))
+        .unwrap_or(comum::cursor::DEFAULT_OUTLINE);
+    (fill, outline)
+}
+
+fn apply_pointer_colors(fill: u32, outline: u32) {
+    crate::set_setting(comum::cursor::KEY_FILL, &comum::cursor::format_hex_rgb(fill));
+    crate::set_setting(comum::cursor::KEY_OUTLINE, &comum::cursor::format_hex_rgb(outline));
+    crate::set_setting(comum::cursor::KEY_CUSTOM, "1");
+    if !modo_foto() {
+        let _ = comum::cursor::apply_colors(fill, outline);
+    }
+    rebuild();
+}
+
+fn reset_pointer_colors() {
+    crate::set_setting(comum::cursor::KEY_FILL, "#000000");
+    crate::set_setting(comum::cursor::KEY_OUTLINE, "#FFFFFF");
+    crate::set_setting(comum::cursor::KEY_CUSTOM, "0");
+    if !modo_foto() {
+        let _ = comum::cursor::restore_original();
+    }
+    rebuild();
+}
+
+fn pointer_preview_row() -> Row {
+    custom(52.0, |c, rr| unsafe {
+        text(
+            c,
+            "Pré-visualização do ponteiro",
+            rf(rr.left + 12.0, rr.top, rr.right - 80.0, rr.bottom),
+            &c.body,
+            c.text,
+        );
+        let box_r = rf(rr.right - 64.0, rr.top + 8.0, rr.right - 12.0, rr.bottom - 8.0);
+        fill_rr(
+            c,
+            box_r,
+            7.0,
+            col(0.5, 0.5, 0.5, if c.dark { 0.20 } else { 0.12 }),
+        );
+        stroke_rr(c, box_r, 7.0, c.line, 1.0);
+
+        let (fill, outline) = current_pointer_colors();
+        let ox = box_r.left + 19.0;
+        let oy = box_r.top + 6.5;
+        let pts = [
+            pt(ox + 0.0, oy + 0.0),
+            pt(ox + 0.0, oy + 19.0),
+            pt(ox + 4.4, oy + 14.8),
+            pt(ox + 7.6, oy + 21.8),
+            pt(ox + 10.4, oy + 20.5),
+            pt(ox + 7.2, oy + 13.6),
+            pt(ox + 13.4, oy + 13.6),
+        ];
+        if let Ok(pg) = app2d::d2d().CreatePathGeometry() {
+            if let Ok(sk) = pg.Open() {
+                sk.BeginFigure(pts[0], D2D1_FIGURE_BEGIN_FILLED);
+                for &p in &pts[1..] {
+                    sk.AddLine(p);
+                }
+                sk.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let _ = sk.Close();
+                c.br.SetColor(&gg_rgb(fill));
+                c.rt.FillGeometry(&pg, &c.br, None);
+                c.br.SetColor(&gg_rgb(outline));
+                c.rt.DrawGeometry(&pg, &c.br, 1.8, None);
+            }
+        }
+    })
+}
+
+fn pointer_color_row(label: &'static str, is_outline: bool) -> Row {
+    let row = custom(38.0, move |c, rr| unsafe {
+        text(
+            c,
+            label,
+            rf(rr.left + 12.0, rr.top, rr.right - 72.0, rr.bottom),
+            &c.body,
+            c.text,
+        );
+        let cy = (rr.top + rr.bottom) / 2.0;
+        let well = rf(rr.right - 56.0, cy - 11.0, rr.right - 12.0, cy + 11.0);
+        let (fill, outline) = current_pointer_colors();
+        let rgb = if is_outline { outline } else { fill };
+        fill_rr(c, well, 5.5, gg_rgb(rgb));
+        stroke_rr(
+            c,
+            well,
+            5.5,
+            if c.dark {
+                col(1.0, 1.0, 1.0, 0.28)
+            } else {
+                col(0.0, 0.0, 0.0, 0.22)
+            },
+            1.0,
+        );
+    });
+    on_click_at(row, move |_p, _rr| {
+        let (fill, outline) = current_pointer_colors();
+        let cur = if is_outline { outline } else { fill };
+        if let Some(chosen) = pick_color(cur) {
+            if is_outline {
+                apply_pointer_colors(fill, chosen);
+            } else {
+                apply_pointer_colors(chosen, outline);
+            }
+        }
+    })
 }
 
 fn pointer_size() -> u32 {
@@ -748,7 +920,15 @@ fn pointer() -> Page {
                 |on| crate::set_setting("sacudir_ponteiro", if on { "1" } else { "0" }),
                 "",
             ),
-            uri("Estilo e cor do ponteiro", URI, 0xE962, C_GRAY),
+            pointer_preview_row(),
+            pointer_color_row("Cor do contorno do ponteiro", true),
+            pointer_color_row("Cor de preenchimento do ponteiro", false),
+            button(
+                "Redefinir cores do ponteiro",
+                "Redefinir cores",
+                reset_pointer_colors,
+                "",
+            ),
             feature_toggle!(
                 "Teclas do mouse",
                 MOUSEKEYS,

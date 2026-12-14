@@ -7,6 +7,7 @@ use std::sync::{Condvar, Mutex};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Gdi::*;
+use comum::windows::Win32::Graphics::Imaging::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::PostMessageW;
@@ -72,6 +73,13 @@ fn link_to_folder(lnk: &str) -> bool {
 /// Sem miniatura, quem desenha é o app: folha branca no estilo do Mac.
 pub fn render(gen: u32, path: &str, key: &str, px: i32) -> Option<Resultado> {
     let e = ext(path);
+    // Quick Look ("|Q"): a foto lida do próprio arquivo pelo WIC. A miniatura do Windows, mesmo pedida grande, pode vir
+    // do cache em tamanho menor e ficava borrada ampliada no painel
+    if key.ends_with("|Q") {
+        if let Some((w_, h_, bgra)) = unsafe { foto_inteira(path, px as u32) } {
+            return Some(Resultado { gen, key: key.into(), w: w_, h: h_, bgra, kind: Kind::Image });
+        }
+    }
     if e == "lnk" && link_to_folder(path) {
         return Some(Resultado { gen, key: key.into(), w: 0, h: 0, bgra: Vec::new(), kind: Kind::Folder });
     }
@@ -99,6 +107,57 @@ pub fn render(gen: u32, path: &str, key: &str, px: i32) -> Option<Resultado> {
         }
         Some(Resultado { gen, key: key.into(), w: w_, h: h_, bgra: px_, kind: Kind::Image })
     }
+}
+/// a foto inteira, decodificada pelo WIC, girada conforme o EXIF e reduzida (Fant) para caber em `max` px
+unsafe fn foto_inteira(path: &str, max: u32) -> Option<(u32, u32, Vec<u8>)> {
+    let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let p = wz(path);
+    let dec = f.CreateDecoderFromFilename(pc(&p), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand).ok()?;
+    let fr = dec.GetFrame(0).ok()?;
+    let mut src: IWICBitmapSource = fr.cast().ok()?;
+    // orientação do EXIF (fotos de celular): 3 = 180, 6 = 90 horário, 8 = 270
+    let mut ori = 1u16;
+    if let Ok(q) = fr.GetMetadataQueryReader() {
+        for nome in ["/app1/ifd/{ushort=274}", "/ifd/{ushort=274}"] {
+            let n = wz(nome);
+            let mut v = PROPVARIANT::default();
+            if q.GetMetadataByName(pc(&n), &mut v).is_ok() {
+                if let Ok(x) = u16::try_from(&v) {
+                    ori = x;
+                    break;
+                }
+            }
+        }
+    }
+    let rot = match ori {
+        3 => Some(WICBitmapTransformRotate180),
+        6 => Some(WICBitmapTransformRotate90),
+        8 => Some(WICBitmapTransformRotate270),
+        _ => None,
+    };
+    let (mut w_, mut h_) = (0u32, 0u32);
+    src.GetSize(&mut w_, &mut h_).ok()?;
+    if w_ == 0 || h_ == 0 {
+        return None;
+    }
+    let k = (max as f32 / w_.max(h_) as f32).min(1.0);
+    if k < 1.0 {
+        let sc = f.CreateBitmapScaler().ok()?;
+        let (nw, nh) = (((w_ as f32 * k).round() as u32).max(1), ((h_ as f32 * k).round() as u32).max(1));
+        sc.Initialize(&src, nw, nh, WICBitmapInterpolationModeFant).ok()?;
+        src = sc.cast().ok()?;
+    }
+    if let Some(t) = rot {
+        let fl = f.CreateBitmapFlipRotator().ok()?;
+        fl.Initialize(&src, t).ok()?;
+        src = fl.cast().ok()?;
+    }
+    let cv = f.CreateFormatConverter().ok()?;
+    cv.Initialize(&src, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    cv.GetSize(&mut w_, &mut h_).ok()?;
+    let mut px = vec![0u8; (w_ * h_ * 4) as usize];
+    cv.CopyPixels(std::ptr::null(), w_ * 4, &mut px).ok()?;
+    Some((w_, h_, px))
 }
 fn work() {
     unsafe {

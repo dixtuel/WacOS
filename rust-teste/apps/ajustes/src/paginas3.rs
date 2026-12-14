@@ -118,8 +118,6 @@ pub fn personalizar_dock() -> Page {
         ind,
         // issue #444: o ponto do Mac é pequeno demais para alguns
         popup("Tamanho do indicador", &["Normal", "Grande"], || (setting("dock_indicador_tamanho", "normal") == "grande") as i32, |i| set_setting("dock_indicador_tamanho", if i == 1 { "grande" } else { "normal" })),
-        flag("Mostrar indicadores de aplicativos abertos", "indicadores", "1", ""),
-        flag("Animar aplicativos ao abrir", "animar_abertura", "1", ""),
         flag("Pular quando chega uma notificação", "pulo_notificacao", "1", ""),
         // opt-in: curva de ampliação suave (smoothstep com espaçamento pela integral exata) e saltos que terminam no chão
         flag("Física do Dock como no Mac", "dock_fisica", "0", "Ampliação mais suave e saltos que sempre terminam no chão."),
@@ -456,7 +454,7 @@ pub fn mesa_dock() -> Page {
         }, ""),
         flag1("Manter os cantos arredondados ao maximizar", comum::ampliacao::CANTOS_AO_MAXIMIZAR, "0"),
         // issue #4: como no Mac, o Finder fica no Alt+Tab mesmo sem janela
-        flag("Mostrar o Finder no Alt+Tab mesmo sem janelas", "seletor_finder", "1", ""),
+        flag("Mostrar o Finder no Alt+Tab mesmo sem janelas", "seletor_finder", "0", ""),
         uri("Navegador padrão", "ms-settings:defaultapps", 0, 0),
     ], "Janelas", ""));
     // Organizador Visual (Stage Manager)
@@ -1372,6 +1370,8 @@ pub fn teclado() -> Page {
     p.groups.push(g(vec![
         flag1("Atalhos do Mac para apps", "atalhos_mac", "1"),
         flag("Alt+Tab: seletor de apps do Mac", "seletor_mac", "1", ""),
+        // pedido do usuário (11/12/2026): com mais de uma tela, o seletor pode ficar preso na tela principal
+        flag("Alt+Tab: seletor só na tela principal", "seletor_tela_principal", "0", "Ligado, o seletor abre sempre no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela onde está o ponteiro, como sempre."),
         flag("Alt+Tab: seletor do Mac também em jogos", "seletor_jogo", "1", "Desligado, com um jogo na frente o Alt+Tab usa o seletor do Windows."),
         // GitLab #12: Alt+` passa pelas janelas do app da frente, como o Cmd+` do Mac
         flag("Alt+`: alternar entre as janelas do app", "alternar_janelas_app", "1", "Alt+Shift+` volta para a janela anterior. Janelas minimizadas ficam de fora."),
@@ -1836,16 +1836,16 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Rede", 0xE774, C_BLUE, rede, 0, "ethernet internet ip firewall vpn proxy", "rede"),
         it(if battery { "Bateria" } else { "Energia" }, if battery { 0xE83F } else { 0xE945 }, C_GREEN, energia, 0, "energia bateria repouso suspender modo desempenho", "energia"),
         it("Geral", 0xE713, C_GRAY, geral, 1, "sobre atualização armazenamento data hora idioma início aplicativos apps instalados desinstalar windows update fuso horário região formato", "geral"),
-        it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 1, "narrador lupa legendas", "acessibilidade"),
+        it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 1, "narrador lupa legendas teclado de toque touch keyboard", "acessibilidade"),
         it("Aparência", 1, 0x1C1C1E, aparencia, 1, "tema escuro claro destaque cor", "aparencia"),
-        it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 1, "copilot fala voz assistente", "inteligencia"),
-        it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera", "central"),
-        it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
         it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
         it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
-        it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
+        it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera teclado de toque touch keyboard", "central"),
+        it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
+        it("Apple Intelligence e Siri", 0xE720, C_PURPLE, inteligencia, 1, "copilot fala voz assistente", "inteligencia"),
         it("Spotlight", 0xE721, C_GRAY, spotlight, 1, "pesquisa busca índice atalhos palavra-chave keyword shortcuts", "spotlight"),
         it("Imagem de Fundo", 0xE771, C_TEAL, fundo, 1, "papel de parede wallpaper", "fundo"),
+        it("Protetor de Tela", 0xE8B9, C_CYAN, protetor, 1, "proteção de tela", "protetor"),
         it("Notificações", 0xEA8F, C_RED, notificacoes, 2, "avisos alertas notificações dos apps tela bloqueada dicas", "notificacoes"),
         it("Som", 0xE767, C_PINK, som, 2, "volume saída entrada alto-falante microfone mixer volume por app", "som"),
         it("Foco", 0xE708, C_INDIGO, foco, 2, "não incomodar", "foco"),
@@ -1854,10 +1854,10 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Privacidade e Segurança", 0xE8D7, C_BLUE, privacidade, 3, "localização câmera microfone permissões segurança contatos calendário fotos documentos anúncios publicidade diagnóstico", "privacidade"),
         it("Touch ID e Senha", 0xE928, C_PINK, senha, 3, "windows hello digital pin senha", "senha"),
         it("Usuários e Grupos", 0xE716, C_BLUE, usuarios, 3, "contas usuários", "usuarios"),
-        it("Contas de Internet", '@' as u16, C_BLUE, contas_internet, 4, "email e-mail contas", "contas"),
         it("Game Center", 0xE7FC, C_GREEN, jogos, 4, "jogos xbox", "jogos"),
         it("iCloud", 0xE753, C_CYAN, nuvem, 4, "onedrive nuvem backup", "nuvem"),
-        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões", "teclado"),
+        it("Contas de Internet", '@' as u16, C_BLUE, contas_internet, 4, "email e-mail contas", "contas"),
+        it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard", "teclado"),
         it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 5, "rastreamento clique rolagem", "mouse"),
         it("Trackpad", 0xEFA5, C_GRAY, trackpad, 5, "touchpad gestos", "trackpad"),
         it("Impressoras e Scanners", 0xE749, C_GRAY, impressoras, 5, "imprimir scanner", "impressoras"),
@@ -1902,7 +1902,7 @@ pub fn symbol_for(label: &str) -> String {
         ("Histórico de Atividades", "clock.arrow.trianglehead.counterclockwise.rotate.90"),
         ("Contas de Trabalho ou Escola", "briefcase.fill"), ("Barra de Jogo", "gamecontroller.fill"), ("Capturas", "record.circle.fill"),
         ("Modo de Jogo", "bolt.fill"), ("Fontes de Entrada", "keyboard.fill"), ("Ditado", "microphone.fill"), ("Digitação", "keyboard"),
-        ("Toque e Gestos", "rectangle.and.hand.point.up.left.fill"),
+        ("Toque e Gestos", "rectangle.and.hand.point.up.left.fill"), ("Teclado de Toque do Windows", "keyboard.fill"),
         // vindos do Configurações do Windows (w_*.rs)
         ("Aplicativos", "square.grid.2x2.fill"), ("Aplicativos Instalados", "square.grid.2x2.fill"), ("Windows Update", "gear.badge"),
         ("Histórico de Atualizações", "clock.arrow.trianglehead.counterclockwise.rotate.90"), ("Notificações", "bell.badge.fill"),

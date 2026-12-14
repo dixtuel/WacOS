@@ -154,6 +154,18 @@ pub fn sequencia(h: &Habito) -> i32 {
     n
 }
 
+/// "aaaa-mm-dd hh:mm" com dígitos ASCII e separadores nos lugares certos: as fatias por byte usadas
+/// na formatação ([..10], [8..10], [5..7], [11..]) só são seguras assim
+fn quando_valido(q: &str) -> bool {
+    let b = q.as_bytes();
+    b.len() == 16
+        && b[4] == b'-'
+        && b[7] == b'-'
+        && b[10] == b' '
+        && b[13] == b':'
+        && b.iter().enumerate().all(|(i, c)| matches!(i, 4 | 7 | 10 | 13) || c.is_ascii_digit())
+}
+
 fn carrega(d: &mut Dados) {
     let Ok(b) = std::fs::read(arquivo()) else { return };
     if b.is_empty() || b.len() >= 8 << 20 {
@@ -175,7 +187,13 @@ fn carrega(d: &mut Dados) {
         let c: Vec<&str> = l.split('\t').collect();
         match (c[0], c.len()) {
             ("T", n) if n >= 4 => d.tarefas.push(Tarefa { texto: c[3].into(), feita: c[1] == "1", criada: c[2].into(), prazo: c.get(4).map(|x| x.to_string()).unwrap_or_default() }),
-            ("L", n) if n >= 4 => d.lembretes.push(Lembrete { texto: c[3].into(), quando: c[1].into(), avisado: c[2] == "1" }),
+            ("L", n) if n >= 4 => {
+                if quando_valido(c[1]) {
+                    d.lembretes.push(Lembrete { texto: c[3].into(), quando: c[1].into(), avisado: c[2] == "1" });
+                } else {
+                    log!("assistente: lembrete com data inválida ignorado");
+                }
+            }
             ("H", n) if n >= 2 => d.habitos.push(Habito { nome: c[1].into(), dias: c.get(2).map(|x| x.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default() }),
             ("M", n) if n >= 2 => d.memoria.push(c[1].into()),
             ("R", n) if n >= 3 => d.rotinas.push(Rotina { gatilho: c[1].into(), acao: c[2].into() }),
@@ -356,9 +374,12 @@ pub fn executa(cmd: &str, arg_bruto: &str) -> String {
                         texto = depois.clone();
                     }
                 } else if b.len() >= 16 && b[4] == '-' && b[7] == '-' && b[13] == ':' {
-                    quando = b[..16].iter().collect();
-                    texto = limpo(&b[16..].iter().collect::<String>());
-                } else if b.len() >= 5 && b[2] == ':' {
+                    let cand: String = b[..16].iter().collect();
+                    if quando_valido(&cand) {
+                        quando = cand;
+                        texto = limpo(&b[16..].iter().collect::<String>());
+                    }
+                } else if b.len() >= 5 && b[2] == ':' && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[3].is_ascii_digit() && b[4].is_ascii_digit() {
                     // hh:mm: hoje, ou amanhã se já passou
                     let hm: String = b[..5].iter().collect();
                     quando = format!("{} {hm}", hoje());
@@ -595,7 +616,7 @@ pub fn resumo() -> ResumoDia {
     r.habitos = d.habitos.len();
     let h0 = hoje();
     r.habitos_hoje = d.habitos.iter().filter(|x| x.dias.contains(&h0)).count();
-    if let Some(l) = d.lembretes.iter().find(|l| !l.avisado) {
+    if let Some(l) = d.lembretes.iter().find(|l| !l.avisado && quando_valido(&l.quando)) {
         r.proximo_lembrete = format!("{} {}", if l.quando.get(..10) == Some(h0.as_str()) { l.quando[11..].to_string() } else { format!("{}/{}", &l.quando[8..10], &l.quando[5..7]) }, l.texto);
     }
     r

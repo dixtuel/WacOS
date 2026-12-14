@@ -105,3 +105,6 @@
 { L"O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.|The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region.", L"インストーラと WacOS はこの言語を使用します。あとで“システム設定”>“一般”>“言語と地域”で変更できます。" },
 { L"Idioma|Language", L"言語" },
 { L"Procura a versão mais nova e instala, com os seus ajustes mantidos.|Looks for the latest version and installs it; your settings stay.", L"最新バージョンを探してインストールします。設定はそのまま残ります。" },
+{ L"Escolher quais apps instalar|Choose which apps to install", L"インストールするアプリを選択" },
+{ L"obrigatório|required", L"必須" },
+{ L"Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.|Previously removed apps can be reinstalled by running WacOSSetup from a release package.", L"以前に削除したアプリは、リリースパッケージの WacOSSetup を実行して再インストールできます。" },

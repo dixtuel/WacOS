@@ -309,6 +309,21 @@ impl EstiloBateria {
 pub fn ler_padrao() -> BTreeMap<String, String> {
     caminho_padrao().and_then(|p| ler(&p).ok()).unwrap_or_default()
 }
+/// Ajustes > Aparência > Cor de destaque em RGB; None no azul e no multicor (cada lugar fica com o próprio azul).
+/// Lida do arquivo no máximo a cada 2 s: os menus pedem a cor a cada quadro
+pub fn destaque_rgb() -> Option<(f32, f32, f32)> {
+    const CORES: [(&str, u32); 8] = [("roxo", 0x953D96), ("rosa", 0xF74F9E), ("vermelho", 0xE0383E), ("laranja", 0xF7821B), ("amarelo", 0xFCB827), ("verde", 0x62BA46), ("grafite", 0x8C8C8C), ("lavanda", 0x98A8D9)];
+    static C: std::sync::Mutex<Option<(std::time::Instant, Option<(f32, f32, f32)>)>> = std::sync::Mutex::new(None);
+    if let Some((t, v)) = *C.lock().unwrap() {
+        if t.elapsed().as_secs() < 2 {
+            return v;
+        }
+    }
+    let d = setting("destaque", "azul");
+    let v = CORES.iter().find(|(n, _)| *n == d).map(|(_, c)| (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0));
+    *C.lock().unwrap() = Some((std::time::Instant::now(), v));
+    v
+}
 /// shell::Setting(chave, padrão) lendo o arquivo na hora
 pub fn setting(chave: &str, padrao: &str) -> String {
     ler_padrao().get(chave).cloned().unwrap_or_else(|| padrao.to_string())

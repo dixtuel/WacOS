@@ -115,6 +115,9 @@ const EXCLUDED_EXE: &[&str] = &[
     // fechar da barra paravam), VLC (issue #220: barra quebrada, duplo clique sem tela cheia), GeForce NOW (issues #195 e
     // #197: botões do Windows na barra e o jogo numa janela pequena)
     "adobe premiere pro.exe", "vlc.exe", "geforcenow.exe",
+    // reconhecimento de fala do Windows (a escuta do nome da Ilha): sem janela de app; com a DLL ele quebrava
+    // (0xc0000374) e a escuta recomeçava sem parar (10/12/2026)
+    "speechruntime.exe",
     // InDesign e Illustrator (GitLab #13, 05/12/2026): com a DLL, as ferramentas da barra da esquerda não respondiam ao
     // clique (o mesmo quadro do Premiere e do SolidWorks)
     "indesign.exe", "illustrator.exe",
@@ -122,6 +125,8 @@ const EXCLUDED_EXE: &[&str] = &[
     "peazip.exe", "pea.exe",
     // SolidWorks (issue #369): com a DLL, o painel de propriedades da esquerda não aparecia ao usar uma ferramenta
     "sldworks.exe",
+    // Blender: com a barra do Mac, ocultar/restaurar pelo Dock pode travar a janela mesmo sem animações.
+    "blender.exe",
     // Outlook clássico (issue #322): com a DLL, o cabeçalho da mensagem sumia do Painel de Leitura
     "outlook.exe",
     // Outlook novo (WebView2, Discord 06/12/2026): com a DLL a interface saía errada e aparecia "Access denied." no meio
@@ -967,6 +972,17 @@ const ZEN_USER_CHROME: &str = r#"/* WACOS-ZEN-TITLEBAR-START */
 #main-window:not([inDOMFullscreen="true"])[zen-right-side="true"] #zen-appcontent-navbar-wrapper {
   padding-inline-start: 66px !important;
   -moz-window-dragging: drag !important;
+}
+
+#main-window[zen-little-window]:not([zen-little-window-urlbar-only]):not([inDOMFullscreen="true"]) #nav-bar {
+  box-sizing: border-box !important;
+  padding-inline: 68px 8px !important;
+  -moz-window-dragging: drag !important;
+}
+
+#main-window[zen-little-window]:not([zen-little-window-urlbar-only]):not([inDOMFullscreen="true"]) #zen-little-window-open-in-space,
+#main-window[zen-little-window]:not([zen-little-window-urlbar-only]):not([inDOMFullscreen="true"]) #nav-bar toolbarbutton {
+  -moz-window-dragging: no-drag !important;
 }
 
 #zen-settings-window #zen-settings-sidebar {

@@ -85,7 +85,7 @@ struct S {
     dur_ms: f32,
     wins: Vec<Win>,
     hover: i32,
-    /// janela escolhida: vai para a frente depois de fechar
+    /// janela escolhida para receber o foco durante a saída
     pick: HWND,
     wall: Option<ID2D1Bitmap>,
     wall_bmp_key: String,
@@ -779,7 +779,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, k: f32) {
     let hover_card = st.hover >= 0 && (st.hover as usize) < st.wins.len() && { let w = &st.wins[st.hover as usize]; w.placeholder || IsIconic(w.h).as_bool() };
     if hover_card && !st.closing && !st.comp_anim {
         let c = current(&st.wins[st.hover as usize]);
-        br.SetColor(&col(0.04, 0.52, 1.0, 1.0));
+        br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
         dc.DrawRoundedRectangle(&rr(rf(c.left / k, c.top / k, c.right / k, c.bottom / k), 10.0, 10.0), &br, 3.0, None);
     } else if st.hover >= 0 && (st.hover as usize) < st.wins.len() && !st.closing && !st.comp_anim {
         let wn = &st.wins[st.hover as usize];
@@ -799,7 +799,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, k: f32) {
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
             text(dc, t2, &st.tf_title, rf(tr_.left + 15.0, tr_.top, tr_.right - 15.0, tr_.bottom), &br);
         } else {
-            br.SetColor(&col(0.04, 0.52, 1.0, 1.0));
+            br.SetColor(&ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)));
             dc.DrawRoundedRectangle(&rr(rf(d.left - 3.0, d.top - 3.0, d.right + 3.0, d.bottom + 3.0), 10.0, 10.0), &br, 3.5, None);
             let tww = (ttw + 24.0).min(d.right - d.left + 80.0);
             let cx = (d.left + d.right) / 2.0;
@@ -1178,6 +1178,23 @@ fn ensure_wall_cached(st: &mut S, path: &str) {
         st.wall = load_wall_bitmap(path);
     }
 }
+fn raise_thumbnail(panel: HWND, win: &mut Win, visible: bool) {
+    if win.th == 0 {
+        return;
+    }
+    unsafe {
+        // A nova miniatura precisa estar visível antes de soltar a anterior.
+        let Ok(top) = DwmRegisterThumbnail(panel, win.h) else { return };
+        let props = thumb_props(win.from, win.src, visible, 255);
+        if DwmUpdateThumbnailProperties(top, &props).is_ok() {
+            let _ = DwmUnregisterThumbnail(win.th);
+            win.th = top;
+        } else {
+            let _ = DwmUnregisterThumbnail(top);
+        }
+    }
+}
+
 fn close(pick: HWND) {
     let st = s();
     if !st.open || st.closing {
@@ -1196,10 +1213,7 @@ fn close(pick: HWND) {
         if let Some(i) = st.wins.iter().position(|w| w.h == pick) {
             if i + 1 < st.wins.len() {
                 let mut w = st.wins.remove(i);
-                unsafe {
-                    let _ = DwmUnregisterThumbnail(w.th);
-                    w.th = DwmRegisterThumbnail(st.wnd, w.h).unwrap_or(0);
-                }
+                raise_thumbnail(st.wnd, &mut w, !st.comp_anim);
                 st.wins.push(w);
             }
         }
@@ -1214,6 +1228,12 @@ fn close(pick: HWND) {
     st.anim_at = anim::now();
     if liquid::on() {
         st.dur_ms = 260.0; // Tahoe: sair em ~0,28 s
+    }
+    // O painel é TOPMOST. Ative a janela real por baixo dele enquanto a
+    // miniatura cresce, para que a janela anterior não apareça na saída.
+    // Cartões do Exposé podem precisar de outra Mesa ou de restauração.
+    if !pick.0.is_null() && st.wins.iter().any(|w| w.h == pick && !w.placeholder) {
+        shell::traz_pra_frente(pick);
     }
     if st.comp {
         let ok = st.comp_anim || snap_all(); // abrindo ainda: as fotos de agora servem
@@ -1237,6 +1257,31 @@ fn finish() {
     ui::frame_clock(st.wnd, WM_MC_FRAME, false);
     unsafe {
         let _ = KillTimer(st.wnd, T_COMP);
+        if !st.pick.0.is_null() && IsWindow(st.pick).as_bool() {
+            let pick = std::mem::take(&mut st.pick);
+            let mut cloak = 0u32;
+            if app_expose() && DwmGetWindowAttribute(pick, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4).is_ok() && cloak & DWM_CLOAKED_SHELL != 0 {
+                crate::mesas::switch_to_window(pick);
+            }
+            let mut restored_by_genie = false;
+            if IsIconic(pick).as_bool() {
+                restored_by_genie = crate::genio::restore_auto(pick);
+                if !restored_by_genie {
+                    let _ = ShowWindowAsync(pick, SW_RESTORE);
+                }
+            }
+            if !restored_by_genie && GetForegroundWindow() != pick {
+                shell::traz_pra_frente(pick);
+                let _ = SetForegroundWindow(pick);
+            }
+            log!("mission control: seleção em primeiro plano antes de ocultar = {}", GetForegroundWindow() == pick);
+        }
+        // Mantenha o último quadro completo até o painel sair da tela.
+        st.open = false;
+        let _ = ShowWindow(st.wnd, SW_HIDE);
+        if !st.x_wnd.0.is_null() {
+            let _ = ShowWindow(st.x_wnd, SW_HIDE);
+        }
     }
     st.comp_anim = false;
     if let Some(l) = st.live.take() {
@@ -1256,7 +1301,6 @@ fn finish() {
     st.drag = -1;
     st.dragging = false;
     st.drop_desk = -1;
-    st.open = false;
     st.closing = false;
     MC_OPEN.store(false, std::sync::atomic::Ordering::Release);
     st.scrub_active = false;
@@ -1264,33 +1308,10 @@ fn finish() {
     st.scrub_raw = 0.0;
     st.scrub_p = 0.0;
     st.scrub_vel = 0.0;
-    unsafe {
-        let _ = ShowWindow(st.wnd, SW_HIDE);
-        if !st.x_wnd.0.is_null() {
-            let _ = ShowWindow(st.x_wnd, SW_HIDE);
-        }
-    }
     st.x_for = HWND::default();
     st.x_hot = false;
     if st.cd.is_some() && st.cwins.is_some() {
         comp_reset(1.0);
-    }
-    if !st.pick.0.is_null() && unsafe { IsWindow(st.pick).as_bool() } {
-        unsafe {
-            // PR #355: a janela escolhida está noutra Mesa: vai para lá; minimizada: volta
-            let mut cloak = 0u32;
-            if app_expose() && DwmGetWindowAttribute(st.pick, DWMWA_CLOAKED, &mut cloak as *mut _ as *mut _, 4).is_ok() && cloak & DWM_CLOAKED_SHELL != 0 {
-                crate::mesas::switch_to_window(st.pick);
-            }
-            if IsIconic(st.pick).as_bool() {
-                let _ = ShowWindowAsync(st.pick, SW_RESTORE);
-            }
-        }
-        shell::traz_pra_frente(st.pick); // o truque do Alt só se o Windows recusar
-        unsafe {
-            let _ = SetForegroundWindow(st.pick);
-        }
-        st.pick = HWND::default();
     }
     crate::ilha::set_overview(false);
     crate::menubar::set_overview(HMONITOR::default());
@@ -1742,10 +1763,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         _ => DefWindowProcW(h, m, w_, l),
     }
 }
+/// o monitor de onde o Mission Control foi chamado (o do ponteiro, como no Mac), com o primário de reserva
 fn primary_mon() -> RECT {
     unsafe {
+        let mut p = POINT::default();
+        let hm = if GetCursorPos(&mut p).is_ok() {
+            MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST)
+        } else {
+            MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY)
+        };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(hm, &mut mi);
         mi.rcMonitor
     }
 }

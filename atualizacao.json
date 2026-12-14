@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-69",
-  "name": "build-69",
-  "published_at": "2026-12-10T22:00:46Z",
+  "tag_name": "build-70",
+  "name": "build-70",
+  "published_at": "2026-12-14T03:02:47Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "8accc5424577446d66ff823457fa9ede1964c09e",
-  "body": "- Restart WacOS from the Apple menu, without restarting the PC.\n- New apps: Maps, App Store and Archive Utility (optional).\n- GPU glass (optional): Liquid Glass drawn with a Direct3D shader, with real glass Dock icons.\n- Alt+Tab over games opens the WacOS switcher; less stutter on 8 GB graphics cards.\n- Menu bar: Wi-Fi panel, network speed, battery styles, scroll on the sound icon for volume.\n- Shortcuts no longer fall through to Windows on the desktop, Spotlight or Control Center.\n- Genie keeps rounded corners; Trash and Spaces no longer freeze WacOS.\n- 80+ bug fixes and a big batch of community pull requests. Thanks to all the contributors!",
+  "commit": "9faaae2215232dcf897b621eb28cb6947f246059",
+  "body": "- 106 community pull requests from 25 contributors.\n- Focus in the menu bar, a battery glass panel, Google Calendar sync and named timers in Clock.\n- Every interface text translated in all 14 languages, plus Traditional Chinese.\n- Alt+F4 on the desktop no longer hides the icons; the Island gear no longer crashes.\n- Borderless fullscreen games are no longer pushed below the menu bar.\n- Finder: Enter rename, drag-select in list view and right-click in columns fixed.\n- More stable: no more freezes when the PC is busy, and no black screen if startup fails.\n- First start asks once for administrator permission (Alt+Tab over admin windows).",
   "assets": [
     {
-      "name": "WacOS-build-69.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-69.zip",
-      "digest": "sha256:48bdadbdc24d1bf25799654bcfaf3e4006227f208fcc23f8fd711179460200a5",
-      "size": 209836493
+      "name": "WacOS-build-70.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-70.zip",
+      "digest": "sha256:9b6aead604cbd6179c766096ca715e46aac5f72629399236b31d9f96b812a293",
+      "size": 214886465
     }
   ]
 }

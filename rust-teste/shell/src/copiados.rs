@@ -191,16 +191,23 @@ fn le_indice(t: &str) -> Vec<Item> {
     v.truncate(MAX_ITENS);
     v
 }
+// escrita volátil: o compilador não pode descartar a limpeza antes de liberar o buffer
+unsafe fn limpar_temporario(p: *mut u8, n: usize) {
+    for i in 0..n {
+        std::ptr::write_volatile(p.add(i), 0);
+    }
+}
 /// grava numa thread; várias mudanças seguidas viram uma gravação só (a mais nova)
 fn salva() {
     if shell::foto() {
         return;
     }
-    let texto = serializa(&ITENS.lock().unwrap());
+    let mut texto = serializa(&ITENS.lock().unwrap());
     let minha = GRAVACAO.fetch_add(1, Ordering::Relaxed) + 1;
     std::thread::spawn(move || unsafe {
         let _g = GRAVANDO.lock().unwrap();
         if minha != GRAVACAO.load(Ordering::Relaxed) {
+            limpar_temporario(texto.as_mut_ptr(), texto.len());
             return;
         }
         let path = pasta().join("indice.bin");
@@ -209,12 +216,16 @@ fn salva() {
             return;
         }
         let mut all: Vec<u16> = texto.encode_utf16().collect();
+        limpar_temporario(texto.as_mut_ptr(), texto.len());
         let inb = CRYPT_INTEGER_BLOB { cbData: (all.len() * 2) as u32, pbData: all.as_mut_ptr() as *mut u8 };
         let mut out = CRYPT_INTEGER_BLOB::default();
-        if CryptProtectData(&inb, w!("WacOS"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_err() {
+        let protegeu = CryptProtectData(&inb, w!("WacOS"), None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).is_ok();
+        limpar_temporario(inb.pbData, inb.cbData as usize);
+        if !protegeu {
             return;
         }
         let bytes = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        limpar_temporario(out.pbData, out.cbData as usize);
         let _ = LocalFree(HLOCAL(out.pbData as *mut _));
         let tmp = path.with_extension("tmp");
         if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, &path).is_err() {
@@ -240,9 +251,11 @@ fn carrega() {
             return;
         }
         let w_ = std::slice::from_raw_parts(out.pbData as *const u16, out.cbData as usize / 2);
-        let t = String::from_utf16_lossy(w_);
+        let mut t = String::from_utf16_lossy(w_);
+        limpar_temporario(out.pbData, out.cbData as usize);
         let _ = LocalFree(HLOCAL(out.pbData as *mut _));
         let lidos = le_indice(&t);
+        limpar_temporario(t.as_mut_ptr(), t.len());
         let imgs: Vec<u64> = lidos.iter().filter(|i| matches!(i.tipo, Tipo::Imagem { .. })).map(|i| i.id).collect();
         {
             // o que já foi copiado desde que ligou fica na frente
@@ -704,7 +717,7 @@ struct Pal {
 /// as cores do Spotlight (spotlight.rs, colors/tahoe_tint): o painel parece parte dele
 fn cores() -> Pal {
     if liquid::golden() {
-        return Pal { tinta: col(0.09, 0.07, 0.06, 0.62), texto: col(1.0, 1.0, 1.0, 0.95), texto2: col(1.0, 1.0, 1.0, 0.55), linha: col(1.0, 1.0, 1.0, 0.10), sel: col(0.04, 0.45, 0.96, 1.0) };
+        return Pal { tinta: col(0.09, 0.07, 0.06, 0.62), texto: col(1.0, 1.0, 1.0, 0.95), texto2: col(1.0, 1.0, 1.0, 0.55), linha: col(1.0, 1.0, 1.0, 0.10), sel: crate::ui::destaque_ou(col(0.04, 0.45, 0.96, 1.0)) };
     }
     let dark = ui::dark();
     let tinta = if liquid::on() {
@@ -719,9 +732,9 @@ fn cores() -> Pal {
         col(0.97, 0.97, 0.98, 0.62)
     };
     if dark {
-        Pal { tinta, texto: col(1.0, 1.0, 1.0, 0.92), texto2: col(1.0, 1.0, 1.0, 0.50), linha: col(1.0, 1.0, 1.0, 0.10), sel: col(0.04, 0.40, 0.86, 1.0) }
+        Pal { tinta, texto: col(1.0, 1.0, 1.0, 0.92), texto2: col(1.0, 1.0, 1.0, 0.50), linha: col(1.0, 1.0, 1.0, 0.10), sel: crate::ui::destaque_ou(col(0.04, 0.40, 0.86, 1.0)) }
     } else {
-        Pal { tinta, texto: col(0.0, 0.0, 0.0, 0.86), texto2: col(0.0, 0.0, 0.0, 0.48), linha: col(0.0, 0.0, 0.0, 0.10), sel: col(0.04, 0.45, 0.93, 1.0) }
+        Pal { tinta, texto: col(0.0, 0.0, 0.0, 0.86), texto2: col(0.0, 0.0, 0.0, 0.48), linha: col(0.0, 0.0, 0.0, 0.10), sel: crate::ui::destaque_ou(col(0.04, 0.45, 0.93, 1.0)) }
     }
 }
 fn escuro() -> bool {

@@ -22,6 +22,25 @@ const RADIUS: f32 = 15.0;
 const T_SHOW: usize = 1;
 const T_SHOWNOW: usize = 2;
 const WM_SHOWNOW: u32 = WM_APP + 31; // o vidro já está na tela: mostra as janelas
+const MAX_RECENT_WINDOWS: usize = 64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowFocus {
+    hwnd: HWND,
+    pid: u32,
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)); }
+    pid
+}
+
+fn record_focus(history: &mut Vec<WindowFocus>, focus: WindowFocus) {
+    history.retain(|entry| entry.hwnd != focus.hwnd);
+    history.insert(0, focus);
+    history.truncate(MAX_RECENT_WINDOWS);
+}
 
 #[derive(Clone, Copy)]
 struct M {
@@ -55,6 +74,7 @@ struct S {
     glass: bool,
     s: ui::GpuSurface,
     list: Vec<Entry>,
+    recent_windows: Vec<WindowFocus>,
     sel: usize,
     frente_na_lista: bool,
     active: bool,
@@ -68,7 +88,7 @@ struct S {
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
+    SS.get().get_or_insert_with(|| S { wnd: HWND::default(), back: HWND::default(), glass: false, s: ui::GpuSurface::default(), list: Vec::new(), recent_windows: Vec::new(), sel: 0, frente_na_lista: false, active: false, visible: false, k: 1.0, m: metricas(), cache: HashMap::new(), cache_rt: 0, foto: None })
 }
 fn sc() -> f32 {
     if s().foto.is_some() {
@@ -88,19 +108,39 @@ fn panel_w() -> f32 {
     let m = &s().m;
     m.pad_x * 2.0 + s().list.len() as f32 * m.pitch + (m.tile - m.pitch)
 }
-/// ordem de uso: a ordem das janelas na tela (a de cima é a mais recente), depois os minimizados
+pub fn foreground(h: HWND) {
+    if apps::is_app_window(h) {
+        let pid = window_pid(h);
+        if pid != 0 {
+            record_focus(&mut s().recent_windows, WindowFocus { hwnd: h, pid });
+        }
+    }
+}
+
+/// List recently focused windows first, then windows without focus history and minimized apps.
 fn collect() {
-    let st = s();
-    st.list.clear();
     if apps::refresh() {
         crate::dock::update();
     }
+    let fg = unsafe { GetForegroundWindow() };
+    foreground(fg);
+    let st = s();
+    st.list.clear();
+    st.recent_windows.retain(|j| window_pid(j.hwnd) == j.pid);
     let mut order: Vec<String> = Vec::new();
     let mut add = |id: &str| {
         if !order.iter().any(|x| x == id) {
             order.push(id.to_string());
         }
     };
+    // Minimizing a fullscreen game changes its Z order.
+    for window in &st.recent_windows {
+        if let Some(a) = apps::of_window(window.hwnd) {
+            if a.wins.iter().any(|w| w.hwnd == window.hwnd) {
+                add(&a.id);
+            }
+        }
+    }
     unsafe {
         let me = comum::windows::Win32::System::Threading::GetCurrentProcessId();
         let mut h = GetTopWindow(None).unwrap_or_default();
@@ -120,14 +160,13 @@ fn collect() {
     for a in apps::list().iter().filter(|a| !a.wins.is_empty()) {
         add(&a.id); // minimizados
     }
-    // o Finder está sempre na lista, como no Mac; seletor_finder=0: só com janela aberta (issue #4)
-    if shell::setting("seletor_finder", "1") != "0" {
+    // seletor_finder=1: o Finder está sempre na lista, como no Mac; padrão (0): só com janela aberta (issue #4)
+    if shell::setting("seletor_finder", "0") == "1" {
         for a in apps::list().iter().filter(|a| a.finder) {
             add(&a.id);
         }
     }
     // fechou a janela da frente: ninguém está "na frente" e o 1º da lista já é o app anterior (issue #4)
-    let fg = unsafe { GetForegroundWindow() };
     st.frente_na_lista = !order.is_empty() && apps::of_window(fg).is_some_and(|a| a.id == order[0]);
     fill(order);
 }
@@ -313,10 +352,14 @@ fn show() {
         let mut c = POINT::default();
         let _ = GetCursorPos(&mut c);
         *CURSOR_REF.get() = c; // issue #324: só mexer o mouse muda a seleção
+        // Ajustes > Teclado > "Alt+Tab: seletor só na tela principal" (seletor_tela_principal=1): o seletor abre sempre
+        // no meio da tela principal, mesmo com o ponteiro em outra tela. Desligado, abre na tela do ponteiro
+        let travado = shell::setting("seletor_tela_principal", "0") == "1";
+        let tela = if travado { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) } else { MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY) };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(tela, &mut mi);
         let mon = mi.rcMonitor;
-        let k = sc();
+        let k = if travado { ui::scale_mon(tela) } else { sc() };
         st.k = 1f32.min((mon.right - mon.left) as f32 * 0.94 / k / panel_w()); // encolhe quando não cabe
         let (wpx, hpx) = ((panel_w() * st.k * k).round() as i32, (st.m.panel_h * st.k * k).round() as i32);
         let (x, y) = ((mon.left + mon.right - wpx) / 2, (mon.top + mon.bottom - hpx) / 2);
@@ -473,11 +516,11 @@ pub fn is_active() -> bool {
 }
 /// Tab/Shift+Tab com o Alt seguro (vem do gancho de teclado)
 pub fn step(dir: i32) {
-    let st = s();
-    if !st.active {
+    if !s().active {
         let t0 = anim::now();
         collect();
         log!("seletor: lista em {:.1} ms", anim::now() - t0);
+        let st = s();
         if st.list.is_empty() {
             return;
         }
@@ -495,6 +538,7 @@ pub fn step(dir: i32) {
         show(); // aparece junto com o Tab, como o Cmd+Tab do Mac
         return;
     }
+    let st = s();
     let n = st.list.len() as i32;
     st.sel = (((st.sel as i32 + dir) % n + n) % n) as usize;
     if !st.visible {
@@ -539,6 +583,26 @@ pub fn key(vk: u32) {
 pub fn release() {
     if s().active {
         commit();
+    }
+}
+
+#[cfg(test)]
+mod focus_tests {
+    use super::*;
+
+    #[test]
+    fn previous_window_comes_before_less_recent_apps() {
+        let window = |id: usize| WindowFocus { hwnd: HWND(id as *mut _), pid: id as u32 };
+        let discord = window(1);
+        let game = window(2);
+        let blitz = window(3);
+        let mut history = Vec::new();
+        for focus in [discord, game, blitz] {
+            record_focus(&mut history, focus);
+        }
+        assert_eq!(history, [blitz, game, discord]);
+        record_focus(&mut history, game);
+        assert_eq!(history, [game, blitz, discord]);
     }
 }
 /// modo foto: o seletor no meio da tela com os apps fixos do Dock (o 2º escolhido, como num Alt+Tab)

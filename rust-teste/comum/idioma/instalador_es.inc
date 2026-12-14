@@ -105,3 +105,6 @@
 { L"O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.|The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region.", L"El instalador y WacOS usarán este idioma. Puedes cambiarlo más tarde en Ajustes del Sistema > General > Idioma y región." },
 { L"Idioma|Language", L"Idioma" },
 { L"Procura a versão mais nova e instala, com os seus ajustes mantidos.|Looks for the latest version and installs it; your settings stay.", L"Busca la versión más reciente y la instala; tus ajustes se mantienen." },
+{ L"Escolher quais apps instalar|Choose which apps to install", L"Elegir qué aplicaciones instalar" },
+{ L"obrigatório|required", L"obligatorio" },
+{ L"Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.|Previously removed apps can be reinstalled by running WacOSSetup from a release package.", L"Las aplicaciones eliminadas antes se pueden reinstalar ejecutando WacOSSetup desde un paquete de versión." },

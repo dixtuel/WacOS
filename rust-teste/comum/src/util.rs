@@ -168,7 +168,12 @@ pub fn install_dir() -> std::path::PathBuf {
 pub fn data_path(nome: &str) -> std::path::PathBuf {
     let ad = std::env::var_os("APPDATA").unwrap_or_default();
     let d = std::path::PathBuf::from(ad).join("Shell");
-    let _ = std::fs::create_dir_all(&d);
+    // a pasta é criada uma vez por processo: a barra chama isto a cada quadro e, com o disco ocupado,
+    // cada create_dir_all chegava a travar a interface por segundos
+    static CRIADA: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !CRIADA.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let _ = std::fs::create_dir_all(&d);
+    }
     d.join(nome)
 }
 

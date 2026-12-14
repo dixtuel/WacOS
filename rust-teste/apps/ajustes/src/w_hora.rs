@@ -337,6 +337,29 @@ pub fn grupo_teclado() -> Vec<Group> {
         flag("Destacar palavras com erro", TT, "EnableSpellchecking", 1),
         wc::so_windows("Teclado virtual e mais", "ms-settings:typing", ""),
     ], "Digitação", ""));
+    gs.push(g(vec![
+        button("Teclado de toque do Windows", "Abrir", || {
+            comum::touch_keyboard::toggle();
+        }, ""),
+        popup(
+            "Mostrar o teclado de toque",
+            &["Nunca", "Quando nenhum teclado estiver conectado", "Sempre"],
+            || match wc::dword_or(HKEY_CURRENT_USER, TT, "TouchKeyboardTapInvoke", 2) {
+                0 => 0,
+                1 => 2,
+                _ => 1,
+            },
+            |i| {
+                let val = match i {
+                    0 => 0,
+                    2 => 1,
+                    _ => 2,
+                };
+                wc::set_dword(HKEY_CURRENT_USER, TT, "TouchKeyboardTapInvoke", val);
+            },
+        ),
+        wc::so_windows("Ajustes do teclado de toque do Windows…", "ms-settings:personalization-touchkeyboard", ""),
+    ], "Teclado de Toque do Windows", "Abre o teclado virtual de toque nativo do Windows na barra de menus, na Central de Controle ou aqui."));
     let _ = std::mem::size_of::<c_void>();
     gs
 }

@@ -9,7 +9,8 @@ static FALLBACK: Global<Option<Option<IDWriteFontFallback>>> = Global::new(None)
 
 fn prefs() -> (String, String) {
     let m = crate::ajustes::ler_padrao();
-    let lang: String = m.get("idioma").map(|s| s.chars().take(2).collect()).unwrap_or_default();
+    // código inteiro (não só 2 letras): zh-tw precisa se distinguir do zh (simplificado) na fonte
+    let lang: String = m.get("idioma").map(|s| s.to_lowercase().replace('_', "-")).unwrap_or_default();
     let font = m.get("fonte_cjk").cloned().unwrap_or_default();
     (lang, font)
 }
@@ -18,7 +19,8 @@ unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
     let f2: IDWriteFactory2 = f.cast().ok()?;
     let b = f2.CreateFontFallbackBuilder().ok()?;
     let (lang, font) = prefs();
-    let (ko, ja, zh) = (lang == "ko", lang == "ja", lang == "zh");
+    let zhtw = lang.starts_with("zh-tw") || lang.starts_with("zh-hk") || lang.starts_with("zh-mo") || lang.starts_with("zh-hant");
+    let (ko, ja, zh) = (lang.starts_with("ko"), lang.starts_with("ja"), lang.starts_with("zh") && !zhtw);
     let chain = |v: &[&str], mine: bool| -> Vec<Vec<u16>> {
         let mut out: Vec<Vec<u16>> = Vec::new();
         if mine && !font.is_empty() {
@@ -27,9 +29,10 @@ unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
         out.extend(v.iter().map(|s| wz(s)));
         out
     };
-    let kr = chain(&["Apple SD Gothic Neo", "Pretendard", "Pretendard Variable", "Noto Sans KR", "Malgun Gothic"], ko || (!ja && !zh));
+    let kr = chain(&["Apple SD Gothic Neo", "Pretendard", "Pretendard Variable", "Noto Sans KR", "Malgun Gothic"], ko || (!ja && !zh && !zhtw));
     let jp = chain(&["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo UI"], ja);
     let cn = chain(&["PingFang SC", "Noto Sans SC", "Microsoft YaHei UI"], zh);
+    let tw = chain(&["PingFang TC", "Noto Sans TC", "Microsoft JhengHei UI"], zhtw);
     let ptrs = |v: &Vec<Vec<u16>>| -> Vec<*const u16> { v.iter().map(|x| x.as_ptr()).collect() };
     let r = |a: u32, b: u32| DWRITE_UNICODE_RANGE { first: a, last: b };
     let hangul = [r(0x1100, 0x11FF), r(0x3130, 0x318F), r(0xA960, 0xA97F), r(0xAC00, 0xD7AF), r(0xD7B0, 0xD7FF), r(0xFFA0, 0xFFDC)];
@@ -46,11 +49,17 @@ unsafe fn criar(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
         let _ = b.AddMapping(&han, &ptrs(&jp), None, PCWSTR::null(), PCWSTR::null(), 1.0);
     } else if zh {
         let _ = b.AddMapping(&han, &ptrs(&cn), None, PCWSTR::null(), PCWSTR::null(), 1.0);
+    } else if zhtw {
+        let _ = b.AddMapping(&han, &ptrs(&tw), None, PCWSTR::null(), PCWSTR::null(), 1.0);
     }
     if let Ok(sys) = f2.GetSystemFontFallback() {
         let _ = b.AddMappings(&sys);
     }
     b.CreateFontFallback().ok()
+}
+
+pub fn reserva(f: &IDWriteFactory) -> Option<IDWriteFontFallback> {
+    unsafe { FALLBACK.get().get_or_insert_with(|| criar(f)).clone() }
 }
 
 pub fn apply(f: &IDWriteFactory, tf: &IDWriteTextFormat) {
@@ -70,7 +79,7 @@ pub fn apply(f: &IDWriteFactory, tf: &IDWriteTextFormat) {
 unsafe fn uniforme(tf: &IDWriteTextFormat, family: &str, weight: DWRITE_FONT_WEIGHT, style: DWRITE_FONT_STYLE, size: f32) {
     static LANG: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     let lang = LANG.get_or_init(|| prefs().0);
-    if lang != "ko" && lang != "ja" && lang != "zh" {
+    if !lang.starts_with("ko") && !lang.starts_with("ja") && !lang.starts_with("zh") {
         return;
     }
     let Ok(col) = tf.GetFontCollection() else { return };

@@ -99,10 +99,10 @@ fn fala_pcm_stream(nome: &str, host: &str, caminho: &str, cab: &str, corpo: &[u8
 }
 fn motivo_http(st: u32, corpo: &str) -> String {
     match st {
-        0 => "sem conexão".into(),
-        401 => "a chave não vale".into(),
-        402 => "sem crédito na conta".into(),
-        429 => "limite de pedidos".into(),
+        0 => tr("sem conexão"),
+        401 => tr("a chave não vale"),
+        402 => tr("sem crédito na conta"),
+        429 => tr("limite de pedidos"),
         _ => format!("HTTP {st} {}", siri::erro_do_servico(corpo).chars().take(140).collect::<String>()),
     }
 }

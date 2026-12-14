@@ -255,13 +255,18 @@ fn normalizar_caminho(p: &str) -> String {
     if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p }
 }
 
-fn salvar_linhas(arq: &str, linhas: &[String], bom: bool) {
+fn salvar_linhas(arq: &str, linhas: &[String], bom: bool) -> Result<(), String> {
     let s: String = linhas.iter().map(|l| format!("{l}\n")).collect();
     let tmp = format!("{arq}.tmp");
     let conteudo = if bom { format!("\u{feff}{s}") } else { s };
-    if std::fs::write(&tmp, conteudo).is_ok() && std::fs::rename(&tmp, arq).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    if let Err(e) = std::fs::write(&tmp, conteudo) {
+        return Err(format!("{arq}: {e}"));
     }
+    if let Err(e) = std::fs::rename(&tmp, arq) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("{arq}: {e}"));
+    }
+    Ok(())
 }
 
 fn avisar_launchpad_extras(adicionados: usize) {
@@ -280,7 +285,7 @@ pub fn extras_launchpad() -> Vec<String> {
 }
 
 /// Adiciona programas, atalhos ou pastas ao Launchpad (sem repetir), fixa no início da 1ª página e avisa o Shell.
-pub fn fixar_no_launchpad(caminhos: &[String]) -> usize {
+pub fn fixar_no_launchpad(caminhos: &[String]) -> Result<usize, String> {
     let arq = shell_data_path("launchpad-extras.txt");
     let mut linhas = ler_linhas(&arq);
     let mut novos = Vec::new();
@@ -293,7 +298,8 @@ pub fn fixar_no_launchpad(caminhos: &[String]) -> usize {
         novos.push(p);
     }
     if !novos.is_empty() {
-        salvar_linhas(&arq, &linhas, true);
+        // antes o erro de gravação era engolido e o Shell avisava "Adicionado ao Launchpad"
+        salvar_linhas(&arq, &linhas, true)?;
         // fixa automaticamente no início do Launchpad (1ª página) para o usuário encontrar de imediato
         let fix_arq = shell_data_path("launchpad-fixados.txt");
         let mut fix = ler_linhas(&fix_arq);
@@ -303,12 +309,13 @@ pub fn fixar_no_launchpad(caminhos: &[String]) -> usize {
                 fix.push(p.clone());
             }
         }
+        // os extras já foram gravados: a ordem dos fixados é secundária
         if fix.len() != antes {
-            salvar_linhas(&fix_arq, &fix, false);
+            let _ = salvar_linhas(&fix_arq, &fix, false);
         }
     }
     avisar_launchpad_extras(novos.len());
-    novos.len()
+    Ok(novos.len())
 }
 
 /// Remove um caminho adicionado manualmente do %APPDATA%\Shell\launchpad-extras.txt.
@@ -319,8 +326,7 @@ pub fn remover_do_launchpad(caminho: &str) -> bool {
     let antes = linhas.len();
     linhas.retain(|l| !l.eq_ignore_ascii_case(&p));
     if linhas.len() != antes {
-        salvar_linhas(&arq, &linhas, true);
-        true
+        salvar_linhas(&arq, &linhas, true).is_ok()
     } else {
         false
     }

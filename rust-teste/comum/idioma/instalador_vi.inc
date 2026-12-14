@@ -105,3 +105,6 @@
 { L"O instalador e o WacOS vão usar este idioma. Dá para trocar depois em Ajustes do Sistema > Geral > Idioma e Região.|The installer and WacOS will use this language. You can change it later in System Settings > General > Language & Region.", L"Trình cài đặt và WacOS sẽ dùng ngôn ngữ này. Bạn có thể đổi sau trong Cài đặt hệ thống > Cài đặt chung > Ngôn ngữ & Vùng." },
 { L"Idioma|Language", L"Ngôn ngữ" },
 { L"Procura a versão mais nova e instala, com os seus ajustes mantidos.|Looks for the latest version and installs it; your settings stay.", L"Tìm phiên bản mới nhất và cài đặt; cài đặt của bạn được giữ nguyên." },
+{ L"Escolher quais apps instalar|Choose which apps to install", L"Chọn ứng dụng cần cài đặt" },
+{ L"obrigatório|required", L"bắt buộc" },
+{ L"Apps removidos antes podem ser reinstalados rodando o WacOSSetup de um pacote.|Previously removed apps can be reinstalled by running WacOSSetup from a release package.", L"Các ứng dụng đã gỡ trước đó có thể cài lại bằng cách chạy WacOSSetup từ gói phát hành." },

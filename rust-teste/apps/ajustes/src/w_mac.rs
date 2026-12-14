@@ -146,6 +146,59 @@ fn set_exige_senha(on: bool) {
 fn mensagem() -> String {
     wc::sz(HKEY_LOCAL_MACHINE, POL, "legalnoticetext").unwrap_or_default()
 }
+const FONTES_BLOQ: [&str; 9] = ["", "SF Pro Display", "SF Pro Rounded", "Segoe UI", "Arial", "Bahnschrift", "Georgia", "Cambria", "Times New Roman"];
+fn escolhe_imagem() -> Option<String> {
+    use comum::windows::Win32::System::Com::*;
+    use comum::windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+    use comum::windows::Win32::UI::Shell::*;
+    unsafe {
+        let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let (n, f) = (wz(&tr("Imagens")), wz("*.jpg;*.jpeg;*.png;*.bmp;*.heic;*.webp"));
+        let _ = d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: pc(&n), pszSpec: pc(&f) }]);
+        d.Show(crate::window()).ok()?;
+        let p = d.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let s = from_w(p.as_wide());
+        CoTaskMemFree(Some(p.0 as *const std::ffi::c_void));
+        Some(s)
+    }
+}
+/// o visual da tela de bloqueio do WacOS (ajustes bloqueio_*, lidos pelo bloqueio.rs do Shell)
+fn visual_wacos() -> Vec<Row> {
+    let fundo = setting("bloqueio_fundo", "");
+    let mut f = button("Imagem de fundo", if fundo.is_empty() { "Escolher…" } else { "Trocar…" }, || {
+        if let Some(c) = escolhe_imagem() {
+            set_setting("bloqueio_fundo", &c);
+            rebuild();
+        }
+    }, if fundo.is_empty() { "Usa o papel de parede da mesa" } else { "" });
+    if !fundo.is_empty() {
+        f.detail = fundo.rsplit('\\').next().unwrap_or("").to_string();
+        f.literal_value = true;
+    }
+    let mut rows = vec![
+        popup("Estilo", &["macOS 26", "Clássico"], || (setting("bloqueio_estilo", "serifa") == "classico") as i32, |i| {
+            set_setting("bloqueio_estilo", if i == 1 { "classico" } else { "serifa" });
+        }),
+        popup("Fonte do relógio e da data", &["Automática (New York ou Georgia)", "SF Pro Display", "SF Pro Rounded", "Segoe UI", "Arial", "Bahnschrift", "Georgia", "Cambria", "Times New Roman"], || {
+            let a = setting("bloqueio_fonte", "");
+            FONTES_BLOQ.iter().position(|x| *x == a).unwrap_or(0) as i32
+        }, |i| set_setting("bloqueio_fonte", FONTES_BLOQ[i.clamp(0, FONTES_BLOQ.len() as i32 - 1) as usize])),
+        f,
+    ];
+    if !fundo.is_empty() {
+        rows.push(button("Voltar ao papel de parede da mesa", "Restaurar", || {
+            set_setting("bloqueio_fundo", "");
+            rebuild();
+        }, ""));
+    }
+    rows.push(flag_ajuste("Desfocar o papel de parede", "bloqueio_desfoque", "0", "Fundo borrado, como no Mac quando o papel de parede é movimentado"));
+    rows.push(flag_ajuste("Mostrar a bateria sob o relógio", "bloqueio_bateria", "1", "Só aparece em computador com bateria"));
+    rows.push(button("Prévia ao vivo", "Abrir prévia", || {
+        let exe = std::path::Path::new(&bin_dir()).join("WacOSShell.exe");
+        shell_open(&exe.to_string_lossy(), Some("--previa-bloqueio"));
+    }, "Mostra a tela de bloqueio sem bloquear nem sair da sessão; Esc fecha"));
+    rows
+}
 pub fn tela_bloqueada() -> Page {
     let mut p = Page::default();
     let bateria = crate::sistema::has_battery().is_some();
@@ -165,6 +218,7 @@ pub fn tela_bloqueada() -> Page {
         rebuild();
     }));
     p.groups.push(g0(topo));
+    p.groups.push(g(visual_wacos(), "Visual da Tela Bloqueada do WacOS", "Vale na prévia e na tela bloqueada do WacOS. A prévia abre ao vivo, sem bloquear nem sair da sessão (Esc fecha)."));
     let msg = mensagem();
     let tem_msg = !msg.is_empty();
     let mut m = button("Mostrar mensagem quando bloqueado", "Definir…", move || {

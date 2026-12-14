@@ -71,9 +71,9 @@ fn fala_azure(texto: &str, nome_voz: &str, gen: i32) -> bool {
     if !tocou {
         let e = String::from_utf8_lossy(&erro).chars().take(160).collect::<String>();
         let motivo = match st {
-            0 => "sem conexão".to_string(),
-            401 => "a chave não vale nesta região (confira a chave e a região do recurso)".to_string(),
-            429 => "limite de pedidos do plano grátis".to_string(),
+            0 => tr("sem conexão"),
+            401 => tr("a chave não vale nesta região (confira a chave e a região do recurso)"),
+            429 => tr("limite de pedidos do plano grátis"),
             _ => format!("HTTP {st} {e}"),
         };
         log!("voz: azure não falou ({motivo})");

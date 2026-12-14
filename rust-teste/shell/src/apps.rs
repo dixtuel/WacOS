@@ -109,8 +109,9 @@ fn our_canonical(path: &str) -> String {
     if !low.starts_with("sequoia") || low.len() < 12 {
         return path.into();
     }
-    let Some(cut) = low.find(['-', '.']) else { return path.into() };
-    if &low[cut..] == ".exe" {
+    // a posição vem do nome original (o to_lowercase muda o tamanho em bytes de letras como "İ")
+    let Some(cut) = file.find(['-', '.']) else { return path.into() };
+    if file[cut..].eq_ignore_ascii_case(".exe") {
         return path.into();
     }
     let canon = format!("{}\\{}.exe", shell::dir(), &file[..cut]);
@@ -149,6 +150,7 @@ struct DaJanela {
     aumid: String,
     aumid_proc: String,
     tem_aumid_proc: bool,
+    chrome_icon: String,
 }
 static JAN: Mutex<Option<HashMap<isize, DaJanela>>> = Mutex::new(None);
 fn guardado(h: HWND) -> DaJanela {
@@ -173,7 +175,7 @@ fn guarda(h: HWND, de: &DaJanela, muda: impl FnOnce(&mut DaJanela)) {
         }
     }
 }
-fn exe_of_window(h: HWND) -> String {
+pub(super) fn exe_of_window(h: HWND) -> String {
     let d = guardado(h);
     if !d.exe.is_empty() || d.pid == 0 {
         return d.exe;
@@ -331,6 +333,12 @@ fn exe_name(exe: &str) -> String {
     }
 }
 fn version_description(exe: &str) -> Option<String> {
+    version_field(exe, &["FileDescription"])
+}
+pub(super) fn exe_version(exe: &str) -> Option<String> {
+    version_field(exe, &["ProductVersion", "FileVersion"])
+}
+fn version_field(exe: &str, fields: &[&str]) -> Option<String> {
     use comum::windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
     unsafe {
         let ew = wz(exe);
@@ -344,16 +352,32 @@ fn version_description(exe: &str) -> Option<String> {
         if !VerQueryValueW(buf.as_ptr() as *const c_void, w!("\\VarFileInfo\\Translation"), &mut tr_, &mut len).as_bool() || len < 4 {
             return None;
         }
-        let lc = std::slice::from_raw_parts(tr_ as *const u16, 2);
-        let key = wz(&format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", lc[0], lc[1]));
-        let (mut desc, mut dl) = (std::ptr::null_mut::<c_void>(), 0u32);
-        if VerQueryValueW(buf.as_ptr() as *const c_void, pc(&key), &mut desc, &mut dl).as_bool() && dl > 1 {
-            let s = from_w(std::slice::from_raw_parts(desc as *const u16, dl as usize));
-            if !s.is_empty() {
-                return Some(s);
+        let langs = std::slice::from_raw_parts(tr_.cast::<u16>(), len as usize / 2);
+        for field in fields {
+            for lc in langs.chunks_exact(2) {
+                let key = wz(&format!("\\StringFileInfo\\{:04x}{:04x}\\{field}", lc[0], lc[1]));
+                let (mut value, mut size) = (std::ptr::null_mut::<c_void>(), 0u32);
+                if VerQueryValueW(buf.as_ptr().cast(), pc(&key), &mut value, &mut size).as_bool() && size > 1 {
+                    let s = from_w(std::slice::from_raw_parts(value.cast::<u16>(), size as usize));
+                    if !s.trim().is_empty() {
+                        return Some(s.trim().to_string());
+                    }
+                }
             }
         }
         None
+    }
+}
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn reads_windows_version_without_opening_the_program() {
+        let exe = format!(r"{}\System32\cmd.exe", std::env::var("SystemRoot").unwrap());
+        assert!(exe_version(&exe).is_some_and(|v| v.starts_with(|c: char| c.is_ascii_digit())));
+        assert!(version_description(&exe).is_some());
+        assert_eq!(exe_version(&format!("{exe}.missing")), None);
     }
 }
 fn display_name_of(parsing: &str) -> String {
@@ -379,6 +403,10 @@ fn chrome_exe(exe: &str) -> bool {
 fn chrome_browser(id: &str, exe: &str) -> bool {
     chrome_exe(exe) && !id.contains("._crx_") && !id.contains("._app_")
 }
+const CHROME_STABLE: &str = r"\google\chrome\application\chrome.exe";
+fn chrome_install(exe: &str) -> &str {
+    if exe.ends_with(CHROME_STABLE) { CHROME_STABLE } else { exe }
+}
 /// uma propriedade de texto da janela (AppUserModel)
 fn window_property(h: HWND, key: &PROPERTYKEY) -> String {
     unsafe {
@@ -390,15 +418,19 @@ fn window_property(h: HWND, key: &PROPERTYKEY) -> String {
 pub fn expose_id(h: HWND) -> String {
     let (id, exe) = (id_of_window(h), lower(&exe_of_window(h)));
     if chrome_browser(&id, &exe) {
-        return exe;
+        return chrome_install(&exe).to_string();
     }
     list().iter().find(|a| a.wins.iter().any(|w| w.hwnd == h)).map(|a| a.id.clone()).unwrap_or(id)
 }
 pub fn expose_id_of(id: &str, exe: &str) -> String {
-    if chrome_browser(id, exe) { exe.to_string() } else { id.to_string() }
+    if chrome_browser(id, exe) { chrome_install(&lower(exe)).to_string() } else { id.to_string() }
 }
 /// o "Google Profile.ico" que o Chrome põe em cada janela de perfil
 fn chrome_window_icon(h: HWND) -> String {
+    let cached = guardado(h);
+    if !cached.chrome_icon.is_empty() {
+        return cached.chrome_icon;
+    }
     let mut icon = window_property(h, &PKEY_AppUserModel_RelaunchIconResource);
     if icon.is_empty() {
         return String::new();
@@ -407,7 +439,31 @@ fn chrome_window_icon(h: HWND) -> String {
         icon.truncate(i);
     }
     let icon = icon.trim_matches('"').to_string();
-    if icon.to_lowercase().ends_with("\\google profile.ico") { icon } else { String::new() }
+    if !is_chrome_profile_icon(&icon) {
+        return String::new();
+    }
+    guarda(h, &cached, |window| window.chrome_icon = icon.clone());
+    icon
+}
+fn is_chrome_profile_icon(icon: &str) -> bool {
+    lower(icon).ends_with("\\google profile.ico")
+}
+fn chrome_pin_matches(pin: &App, window_id: &str, exe: &str, profile_icon: &str) -> bool {
+    if !pin.pinned || !chrome_browser(&pin.id, &pin.exe) || !chrome_browser(window_id, exe) {
+        return false;
+    }
+    let pinned_exe = lower(&pin.exe);
+    if is_chrome_profile_icon(&pin.chrome_icon) && is_chrome_profile_icon(profile_icon) {
+        return chrome_install(&pinned_exe) == chrome_install(exe) && lower(&pin.chrome_icon) == lower(profile_icon);
+    }
+    pinned_exe == exe && pin.id == exe && window_id == "aumid:chrome"
+}
+fn chrome_pin_for_window(h: HWND, id: &str, exe: &str) -> Option<usize> {
+    if !chrome_browser(id, exe) {
+        return None;
+    }
+    let icon = chrome_window_icon(h);
+    list().iter().position(|a| chrome_pin_matches(a, id, exe, &icon))
 }
 /// issue #368: o ícone do perfil do Chrome ("Google Profile.ico", o do Windows) só vale com dois perfis ou mais no
 /// Dock, para dar para diferenciar. Com um só, o Chrome usa o ícone do tema, como os outros apps
@@ -421,13 +477,14 @@ fn chrome_profile_icon(a: &App) -> String {
     if !a.chrome_icon.is_empty() {
         return a.chrome_icon.clone();
     }
-    if a.launch.to_lowercase().ends_with(".lnk") {
-        let (_, _, icon) = read_link_icon(&a.launch);
-        if icon.to_lowercase().ends_with("\\google profile.ico") {
-            return icon;
-        }
+    chrome_link_icon(&a.launch)
+}
+fn chrome_link_icon(path: &str) -> String {
+    if !lower(path).ends_with(".lnk") {
+        return String::new();
     }
-    String::new()
+    let (_, _, icon) = read_link_icon(path);
+    if is_chrome_profile_icon(&icon) { icon } else { String::new() }
 }
 fn read_link_icon(lnk: &str) -> (String, String, String) {
     let (t, a) = read_link(lnk);
@@ -566,7 +623,7 @@ pub fn of_window(h: HWND) -> Option<&'static mut App> {
     }
     let exe = lower(&exe_of_window(h));
     if chrome_exe(&exe) {
-        return None; // PR #355: um perfil do Chrome não cai no ícone de outro
+        return chrome_pin_for_window(h, &id, &exe).and_then(|i| list().get_mut(i));
     }
     list().iter_mut().find(|a| !a.exe.is_empty() && same_app_exe(&lower(&a.exe), &exe))
 }
@@ -607,7 +664,8 @@ pub fn load(finder_exe: &str) {
             }
             let mut x = App { id: p[0].into(), launch: p[1].into(), name: p[2].into(), exe: p.get(3).copied().unwrap_or("").into(), pinned: true, ..Default::default() };
             if chrome_exe(&x.exe) {
-                x.chrome_icon = p.get(4).copied().unwrap_or("").into();
+                x.chrome_icon = p.get(4).copied().filter(|icon| is_chrome_profile_icon(icon))
+                    .map(str::to_string).unwrap_or_else(|| chrome_link_icon(&x.launch));
             }
             let o = our_name(if x.exe.is_empty() { &x.launch } else { &x.exe });
             if !o.is_empty() {
@@ -642,7 +700,8 @@ pub fn load(finder_exe: &str) {
             if t.ends_with("explorer.exe") || lower(&aumid) == "microsoft.windows.explorer" {
                 continue;
             }
-            l.push(App { id: if aumid.is_empty() { t.clone() } else { format!("aumid:{}", lower(&aumid)) }, exe: t, launch: lnk, name: name[..name.len() - 4].into(), pinned: true, ..Default::default() });
+            let chrome_icon = if chrome_exe(&t) { chrome_link_icon(&lnk) } else { String::new() };
+            l.push(App { id: if aumid.is_empty() { t.clone() } else { format!("aumid:{}", lower(&aumid)) }, exe: t, launch: lnk, name: name[..name.len() - 4].into(), chrome_icon, pinned: true, ..Default::default() });
         }
     }
     log!("dock: importados {} apps fixos da barra de tarefas", l.len() - 1);
@@ -742,6 +801,25 @@ pub(super) fn same_app_exe(pinned_lower: &str, win_lower: &str) -> bool {
     false
 }
 /// issue #49: um .exe que é um app só (não navegador Chromium, não app da Loja nem o hospedeiro UWP)
+/// o atalho é mesmo de um desinstalador? Pelo alvo, não pelo nome: "Revo Uninstaller" é o app, não o desinstalador.
+/// Chamado nas threads de leitura de apps, com COM inicializado.
+pub fn atalho_desinstalador(parsing: &str) -> bool {
+    if parsing.is_empty() || parsing.contains('!') {
+        return false;
+    }
+    let full = wz(&format!("shell:AppsFolder\\{parsing}"));
+    let target = unsafe {
+        let Ok(si) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&full), None) else { return false };
+        let Ok(p) = si.GetString(&PKEY_Link_TargetParsingPath) else { return false };
+        let t = from_w(p.as_wide());
+        CoTaskMemFree(Some(p.0 as *const c_void));
+        t
+    };
+    let alvo = expand_known_folder(&target).to_ascii_lowercase();
+    let arq = alvo.rsplit(['\\', '/']).next().unwrap_or(&alvo);
+    arq.contains("unins") || arq.contains("uninstall")
+}
+
 fn exe_de_um_app(exe_lower: &str) -> bool {
     !exe_lower.is_empty() && !exe_lower.contains("\\windowsapps\\") && !exe_lower.contains("applicationframehost.exe") && !is_shared_browser_exe(exe_lower)
 }
@@ -780,13 +858,13 @@ pub fn refresh() -> bool {
         let exe = lower(&exe_of_window(h));
         let id_fixo = list().iter().any(|a| a.id == id && a.pinned);
         if !id_fixo {
-            // PR #355: o Chrome só cai no ícone fixo do próprio .exe com o perfil padrão; os outros perfis ficam à parte
-            if let Some(a) = list().iter().find(|a| {
-                let a_exe = lower(&a.exe);
-                a.id != id
-                    && !a_exe.is_empty()
-                    && same_app_exe(&a_exe, &exe)
-                    && if chrome_exe(&exe) { a.pinned && a.id == exe && id == "aumid:chrome" } else { !id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)) }
+            if chrome_exe(&exe) {
+                if let Some(i) = chrome_pin_for_window(h, &id, &exe) {
+                    id = list()[i].id.clone();
+                }
+            } else if let Some(a) = list().iter().find(|a| {
+                a.id != id && !a.exe.is_empty() && same_app_exe(&lower(&a.exe), &exe)
+                    && (!id.starts_with("aumid:") || !a.id.starts_with("aumid:") || (a.pinned && exe_de_um_app(&exe)))
             }) {
                 id = a.id.clone();
             }
@@ -850,17 +928,18 @@ pub fn refresh() -> bool {
         }
     };
     for a in list().iter_mut() {
-        if !a.icon.is_empty() && !a.mac {
-            if let Some(novas) = found.get(&a.id) {
-                if novas.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)) {
-                    a.icon.clear();
-                    if !dirty_icons.contains(&a.id) {
-                        dirty_icons.push(a.id.clone());
-                    }
-                }
+        let new_windows = found.get(&a.id).map(Vec::as_slice).unwrap_or_default();
+        if !a.icon.is_empty()
+            && !a.mac
+            && (is_iphone_mirror(&a.exe, &a.wins) != is_iphone_mirror(&a.exe, new_windows)
+                || new_windows.iter().any(|w| !a.wins.iter().any(|v| v.hwnd == w.hwnd)))
+        {
+            a.icon.clear();
+            if !dirty_icons.contains(&a.id) {
+                dirty_icons.push(a.id.clone());
             }
         }
-        a.wins = found.get(&a.id).cloned().unwrap_or_default();
+        a.wins = new_windows.to_vec();
         if !a.wins.is_empty() {
             a.launched_at = 0.0;
             a.recent = false;
@@ -1069,6 +1148,35 @@ pub fn renomear(name: &str, exe: &str) {
     }
     shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_SETTINGS), &format!("\"--pagina={pedido}\""), "", SW_SHOWNORMAL);
 }
+/// A identidade do ícone vem do executável do atalho, não do nome exibido pelo AppsFolder.
+fn icon_exe_from_metadata(parsing: &str, target: &str) -> String {
+    if parsing.to_ascii_lowercase().ends_with(".exe") {
+        return parsing.into(); // caminho direto: mantém a identidade anterior
+    }
+    let low = target.to_ascii_lowercase();
+    if !parsing.contains('!') && target.as_bytes().get(1..3) == Some(b":\\") && low.ends_with(".exe") && exe_de_um_app(&low) {
+        return target.into();
+    }
+    String::new() // não mistura apps empacotados ou atalhos que compartilham um navegador
+}
+
+/// Resolve só o alvo registrado para esta entrada; nunca tenta adivinhar pelo nome do app.
+/// Chamado nas threads de leitura de ícones, com COM inicializado.
+pub(crate) fn apps_folder_icon_exe(parsing: &str) -> String {
+    if parsing.to_ascii_lowercase().ends_with(".exe") || parsing.is_empty() || parsing.contains('!') {
+        return icon_exe_from_metadata(parsing, "");
+    }
+    let full = wz(&format!("shell:AppsFolder\\{parsing}"));
+    let target = unsafe {
+        let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem2>(pc(&full), None) else { return String::new() };
+        let Ok(raw) = item.GetString(&PKEY_Link_TargetParsingPath) else { return String::new() };
+        let target = from_w(raw.as_wide());
+        CoTaskMemFree(Some(raw.0 as *const c_void));
+        target
+    };
+    icon_exe_from_metadata(parsing, &expand_known_folder(&target))
+}
+
 pub fn custom_icon(name: &str, exe: &str) -> String {
     let dir = custom_icon_dir();
     if dir.is_empty() {
@@ -1437,6 +1545,16 @@ fn pack_icon_for(a: &App) -> String {
 pub fn pack_icon_by_name(name: &str, exe: &str) -> String {
     pack_icon_for(&App { name: name.into(), exe: exe.into(), ..Default::default() })
 }
+/// Resolução extra só para a escolha do usuário; os fallbacks antigos do tema continuam iguais.
+pub(crate) fn launcher_icon_path(name: &str, legacy_exe: &str, icon_exe: &str) -> String {
+    if !icon_exe.is_empty() && icon_exe != legacy_exe {
+        let own = custom_icon(name, icon_exe);
+        if !own.is_empty() {
+            return own;
+        }
+    }
+    pack_icon_by_name(name, legacy_exe)
+}
 pub fn ensure_icon(a: &mut App, px: i32) {
     if !a.icon.is_empty() && (a.mac || a.iw.max(a.ih) as i32 >= px) {
         return;
@@ -1474,12 +1592,53 @@ pub fn ensure_icon(a: &mut App, px: i32) {
             return;
         }
     }
+    if let Some(mut i) = iphone_mirror_window_icon(a) {
+        ui::trim_to_square(&mut i);
+        (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
+        return;
+    }
     let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
     }
 }
+fn is_iphone_mirror(exe: &str, windows: &[AppWin]) -> bool {
+    base_name(exe).eq_ignore_ascii_case("pythonw.exe")
+        && !windows.is_empty()
+        && windows.iter().all(|w| matches!(w.title.as_str(), "iPhone Mirror" | "iPhone Mirroring"))
+}
+
+fn iphone_mirror_window_icon(a: &App) -> Option<ui::Img> {
+    if !is_iphone_mirror(&a.exe, &a.wins) {
+        return None;
+    }
+    a.wins.iter().find_map(|w| unsafe {
+        for size in [ICON_BIG, ICON_SMALL] {
+            let mut result = 0;
+            if SendMessageTimeoutW(w.hwnd, WM_GETICON, WPARAM(size as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 50, Some(&mut result)).0 == 0 {
+                return None;
+            }
+            if result != 0 {
+                return image_from_hicon(HICON(result as *mut _));
+            }
+        }
+        None
+    })
+}
+
+unsafe fn image_from_hicon(icon: HICON) -> Option<ui::Img> {
+    let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+    let bmp = wic.CreateBitmapFromHICON(icon).ok()?;
+    let cv = wic.CreateFormatConverter().ok()?;
+    cv.Initialize(&bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+    let (mut w, mut h) = (0u32, 0u32);
+    cv.GetSize(&mut w, &mut h).ok()?;
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    cv.CopyPixels(std::ptr::null(), w * 4, &mut px).ok()?;
+    Some(ui::Img { w, h, px })
+}
+
 /// PR #498: "caminho,índice" (RelaunchIconResource) -> pixels BGRA pré-multiplicados. Caminho de rede fica de fora
 /// (ler um ícone de um compartilhamento lento travaria o Dock)
 fn icone_do_recurso(res: &str, px: i32) -> Option<ui::Img> {
@@ -1510,17 +1669,7 @@ fn icone_do_recurso(res: &str, px: i32) -> Option<ui::Img> {
         if SHDefExtractIconW(pc(&wz(&p)), indice, 0, Some(&mut ic), None, (px as u32) & 0xFFFF).is_err() || ic.is_invalid() {
             return None;
         }
-        let r = (|| -> Option<ui::Img> {
-            let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
-            let bmp = wic.CreateBitmapFromHICON(ic).ok()?;
-            let cv = wic.CreateFormatConverter().ok()?;
-            cv.Initialize(&bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
-            let (mut w, mut h) = (0u32, 0u32);
-            cv.GetSize(&mut w, &mut h).ok()?;
-            let mut v = vec![0u8; (w * h * 4) as usize];
-            cv.CopyPixels(std::ptr::null(), w * 4, &mut v).ok()?;
-            Some(ui::Img { w, h, px: v })
-        })();
+        let r = image_from_hicon(ic);
         let _ = DestroyIcon(ic);
         r
     }
@@ -1911,6 +2060,7 @@ static ABRINDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new
 static ABRIU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static ABRIU_EM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ABRINDO_EV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static FOCUS_SWITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
     use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
     let h = HWND(ABRIU.load(Ordering::Relaxed) as *mut c_void);
@@ -1919,7 +2069,7 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
         || GetTickCount64() - ABRIU_EM.load(Ordering::Relaxed) > 3000
     {
         let _ = KillTimer(None, id);
-        ABRIU.store(0, Ordering::Relaxed);
+        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
         return;
     }
     let fg = GetForegroundWindow();
@@ -1937,25 +2087,34 @@ unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
     if !fg.0.is_null() && shell::nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg).as_bool() && !cls.starts_with("ShellSpotlight") {
         return; // um painel nosso aberto depois (menu, Launchpad): fica
     }
+    if ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return; // The user already selected a different window.
+    }
     log!("apps: o app aberto foi para trás (frente: {cls}); trazendo de volta");
     let _ = KillTimer(None, id);
-    ABRIU.store(0, Ordering::Relaxed);
     shell::traz_pra_frente(h);
 }
 unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
-    let quando = ABRINDO.load(Ordering::Relaxed);
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || quando == 0 {
+    let switches = FOCUS_SWITCHES.load(Ordering::SeqCst);
+    let launch_started_at = ABRINDO.load(Ordering::SeqCst);
+    if obj != OBJID_WINDOW.0 || h.0.is_null() || launch_started_at == 0 {
         return;
     }
-    if GetTickCount64() - quando > 8000 {
+    if GetTickCount64() - launch_started_at > 8000 {
         ABRINDO.store(0, Ordering::Relaxed);
         return;
     }
     if GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || !is_taskbar_window(h) {
         return;
     }
-    ABRINDO.store(0, Ordering::Relaxed);
+    if ABRINDO.compare_exchange(launch_started_at, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+        return;
+    }
     ABRIU.store(h.0 as isize, Ordering::Relaxed);
+    if FOCUS_SWITCHES.load(Ordering::SeqCst) != switches {
+        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
+        return;
+    }
     ABRIU_EM.store(GetTickCount64(), Ordering::Relaxed);
     SetTimer(None, 0, 100, Some(vigia_abriu));
 }
@@ -1971,6 +2130,13 @@ pub fn espera_abrir() {
         unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
     }
 }
+/// Cancel the launch focus request when the user explicitly switches apps.
+pub fn cancel_launch_focus() {
+    ABRINDO.store(0, Ordering::SeqCst);
+    FOCUS_SWITCHES.fetch_add(1, Ordering::SeqCst);
+    ABRIU.store(0, Ordering::Relaxed);
+}
+
 pub fn launch(a: &mut App, args: &str) {
     if shell::foto() {
         return;
@@ -1990,6 +2156,74 @@ pub fn launch(a: &mut App, args: &str) {
         }
     });
 }
+fn registered_chrome() -> Option<String> {
+    use comum::windows::Win32::System::Registry::*;
+    let key = wz(r"Software\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe");
+    for hive in [HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE] {
+        let mut buf = [0u16; 1024];
+        let mut size = std::mem::size_of_val(&buf) as u32;
+        if unsafe { RegGetValueW(hive, pc(&key), PCWSTR::null(), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) }.is_ok() {
+            let path = from_w(&buf).trim_matches('"').to_string();
+            if lower(&path).ends_with(CHROME_STABLE) && std::path::Path::new(&path).is_file() {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+fn chrome_profile_args(exe: &str, icon: &str, local: &str, args: &str) -> Option<String> {
+    use std::path::{Component, Path};
+    if !is_chrome_profile_icon(icon) || icon.contains(['"', '/', '\0']) {
+        return None;
+    }
+    let path = Path::new(icon);
+    if !path.is_absolute() || icon.split('\\').any(|s| matches!(s, "." | "..")) {
+        return None;
+    }
+    let dir = path.parent()?;
+    let Component::Normal(name) = dir.components().next_back()? else { return None };
+    let profile = name.to_str()?;
+    let root = dir.parent()?;
+    if !dir.join("Preferences").is_file() || !root.join("Local State").is_file() {
+        return None;
+    }
+    let default = Path::new(local).join(r"Google\Chrome\User Data");
+    let mut flags = String::new();
+    if !lower(exe).ends_with(CHROME_STABLE) || lower(root.to_str()?) != lower(default.to_str()?) {
+        flags.push_str(&format!("--user-data-dir=\"{}\" ", root.display()));
+    }
+    flags.push_str(&format!("--profile-directory=\"{profile}\""));
+    if !args.is_empty() {
+        flags.push(' ');
+        flags.push_str(args);
+    }
+    Some(flags)
+}
+
+fn chrome_launch(a: &App, local: &str, args: &str) -> Option<(String, String)> {
+    if !chrome_browser(&a.id, &a.exe) {
+        return None;
+    }
+    let shortcut = lower(&a.launch).ends_with(".lnk");
+    if shortcut && exists(&a.launch) {
+        return None;
+    }
+    let exe = if std::path::Path::new(&a.exe).is_file() {
+        a.exe.clone()
+    } else if lower(&a.exe).ends_with(CHROME_STABLE) {
+        registered_chrome()?
+    } else {
+        return None;
+    };
+    let flags = if a.chrome_icon.is_empty() && (shortcut || exe != a.exe) && (a.id == "aumid:chrome" || a.id == lower(&a.exe)) {
+        args.to_string()
+    } else {
+        chrome_profile_args(&exe, &a.chrome_icon, local, args)?
+    };
+    Some((exe, flags))
+}
+
 fn launch_now(mut a: App, args: &str) {
     if a.pinned {
         let id0 = a.id.clone();
@@ -2005,23 +2239,11 @@ fn launch_now(mut a: App, args: &str) {
             }));
         }
     }
-    if chrome_browser(&a.id, &a.exe) && !a.launch.to_lowercase().ends_with(".lnk") && a.chrome_icon.to_lowercase().ends_with("\\google profile.ico") {
-        // PR #355: o perfil certo do Chrome (a pasta do perfil é a do ícone)
-        let ci = &a.chrome_icon;
-        if let Some(end) = ci.rfind('\\') {
-            if let Some(start) = ci[..end].rfind('\\') {
-                let (profile, folder) = (&ci[start + 1..end], &ci[..start]);
-                if !folder.contains('"') && !profile.contains('"') {
-                    let mut flags = format!("--user-data-dir=\"{folder}\" --profile-directory=\"{profile}\"");
-                    if !args.is_empty() {
-                        flags += " ";
-                        flags += args;
-                    }
-                    if launch_no_occlusion(&a.exe, &flags, &a.exe) || shell_open(&a.exe, Some(&flags)) {
-                        log!("dock: abrindo {} (perfil {profile})", a.name);
-                        return;
-                    }
-                }
+    if chrome_browser(&a.id, &a.exe) {
+        let local = crate::menubar::known_folder(&FOLDERID_LocalAppData);
+        if let Some((exe, flags)) = chrome_launch(&a, &local, args) {
+            if launch_no_occlusion(&exe, &flags, &exe) || shell_open(&exe, Some(&flags)) {
+                return;
             }
         }
     }
@@ -2071,13 +2293,40 @@ fn launch_now(mut a: App, args: &str) {
     }
     log!("dock: abrindo {}", a.name);
 }
+/// h (ou uma janela dela, como um diálogo) é a da frente
+fn na_frente(h: HWND) -> bool {
+    unsafe {
+        let fg = GetForegroundWindow();
+        !fg.0.is_null() && (fg == h || GetAncestor(fg, GA_ROOTOWNER) == h)
+    }
+}
+/// Traz h para a frente. O SetForegroundWindow às vezes volta "certo" e a janela continua atrás (outra janela na
+/// frente, por cima dela: clicar no ícone do Dock de um app aberto atrás do Finder não fazia nada, só ocultando tudo
+/// antes). Agora confere: o truque do Alt, e se o Windows ainda recusar, a fila de entrada junto com a do app da
+/// frente (o mesmo do alertas.rs). O que sobrar é anotado no registro.
 fn force_foreground(h: HWND) {
     unsafe {
-        if SetForegroundWindow(h).as_bool() {
+        if SetForegroundWindow(h).as_bool() && na_frente(h) {
             return;
         }
         shell::libera_frente();
+        if SetForegroundWindow(h).as_bool() && na_frente(h) {
+            return;
+        }
+        let fg = GetForegroundWindow();
+        let ft = if fg.0.is_null() { 0 } else { GetWindowThreadProcessId(fg, None) };
+        let me = GetCurrentThreadId();
+        let junto = ft != 0 && ft != me && AttachThreadInput(me, ft, true).as_bool();
+        let _ = BringWindowToTop(h);
         let _ = SetForegroundWindow(h);
+        if junto {
+            let _ = AttachThreadInput(me, ft, false);
+        }
+        if !na_frente(h) {
+            let atual = GetForegroundWindow();
+            let c = if atual.0.is_null() { "-".into() } else { shell::class_name(atual) };
+            log!("frente: o Windows recusou trazer {} para a frente (continua: {c})", shell::class_name(h));
+        }
     }
 }
 /// janela oculta pelo Ocultar (minimizada por baixo, mas não aparece no Dock)
@@ -2101,11 +2350,20 @@ pub fn activate(a: &mut App) {
         launch(a, "");
         return;
     }
-    // jogo em tela cheia no mesmo monitor (Fortnite, 07/12/2026): sai da frente antes (seletor, Dock, Launchpad)
-    crate::jogo::minimizar_para(a.wins[0].hwnd);
+    cancel_launch_focus();
     unsafe {
-        let back: Vec<HWND> = a.wins.iter().filter(|w_| is_hidden(w_.hwnd)).map(|w_| w_.hwnd).collect();
+        let windows = || a.wins.iter().map(|w| w.hwnd).filter(|&h| IsWindow(h).as_bool());
+        if let Some(game) = crate::jogo::fullscreen_window_to_activate(windows()) {
+            s().hidden.remove(&(game.0 as isize));
+            if IsIconic(game).as_bool() {
+                shell::restaurar(game);
+            }
+            force_foreground(game);
+            return;
+        }
+        let back: Vec<HWND> = windows().filter(|&h| is_hidden(h)).collect();
         if !back.is_empty() {
+            crate::jogo::minimizar_para(back[0]);
             for h in back.iter().skip(1).rev() {
                 s().hidden.remove(&(h.0 as isize));
                 let _ = ShowWindowAsync(*h, SW_SHOWNOACTIVATE);
@@ -2122,16 +2380,19 @@ pub fn activate(a: &mut App) {
             log!("dock: {} volta ({} janelas)", a.name, back.len());
             return;
         }
-        if !a.wins.iter().any(|w_| !w_.minimized) {
-            shell::restaurar(a.wins[0].hwnd);
-            force_foreground(a.wins[0].hwnd);
-            return;
-        }
-        for w_ in a.wins.iter().rev().filter(|w_| !w_.minimized) {
-            let _ = SetWindowPos(w_.hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
-        }
-        if let Some(w_) = a.wins.iter().find(|w_| !w_.minimized) {
-            force_foreground(w_.hwnd);
+        let open_windows = || windows().filter(|&h| !IsIconic(h).as_bool());
+        if let Some(target) = open_windows().next() {
+            crate::jogo::minimizar_para(target);
+            for h in open_windows().rev() {
+                let _ = SetWindowPos(h, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+            }
+            force_foreground(target);
+        } else if let Some(target) = windows().next() {
+            crate::jogo::minimizar_para(target);
+            if !genio::restore_auto(target) {
+                shell::restaurar(target);
+                force_foreground(target);
+            }
         }
     }
 }
@@ -2157,6 +2418,10 @@ pub fn hide(a: &mut App) {
                 s().oculta_genio = z;
             }
             z = GetWindow(z, GW_HWNDNEXT).unwrap_or_default();
+        }
+        if !s().oculta_genio.0.is_null() {
+            let mut r = RECT::default();
+            crate::genio::on_min_rect(s().oculta_genio, &mut r);
         }
         for h in &hs {
             let _ = ShowWindowAsync(*h, SW_MINIMIZE);
@@ -2277,7 +2542,8 @@ pub fn pin_path(path: &str, at: i32) -> bool {
     } else {
         file.rsplit_once('.').map(|x| x.0).unwrap_or(file).to_string()
     };
-    let x = App { id, exe: t, launch: path.into(), name, pinned: true, ..Default::default() };
+    let chrome_icon = if chrome_exe(&t) { chrome_link_icon(path) } else { String::new() };
+    let x = App { id, exe: t, launch: path.into(), name, chrome_icon, pinned: true, ..Default::default() };
     let pinned_end = list().iter().rposition(|a| a.finder || a.pinned).map(|i| i + 1).unwrap_or(0) as i32;
     let pos = if at < 1 || at > pinned_end { pinned_end } else { at };
     list().insert(pos as usize, x);
@@ -2392,6 +2658,144 @@ pub fn show_in_finder(a: &App) {
 #[cfg(test)]
 mod dock_match_tests {
     use super::*;
+
+    #[test]
+    fn iphone_mirror_icon_does_not_apply_to_other_python_windows() {
+        let mirror = AppWin { title: "iPhone Mirror".into(), ..Default::default() };
+        let other = AppWin { title: "IDLE Shell".into(), ..Default::default() };
+        let python = r"C:\Python\pythonw.exe";
+        assert!(is_iphone_mirror(python, std::slice::from_ref(&mirror)));
+        assert!(!is_iphone_mirror(python, &[]));
+        assert!(!is_iphone_mirror(python, std::slice::from_ref(&other)));
+        assert!(!is_iphone_mirror("other.exe", std::slice::from_ref(&mirror)));
+        assert!(!is_iphone_mirror(python, &[mirror, other]));
+    }
+
+    #[test]
+    fn iphone_mirror_icon_comes_from_the_windows_icon_handle() {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let icon = LoadIconW(None, IDI_INFORMATION).unwrap();
+            let hwnd = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("iPhone Mirror"), WS_OVERLAPPED, 0, 0, 0, 0, None, None, None, None).unwrap();
+            SendMessageW(hwnd, WM_SETICON, WPARAM(ICON_SMALL as usize), LPARAM(icon.0 as isize));
+            let app = App { exe: "pythonw.exe".into(), wins: vec![AppWin { hwnd, title: "iPhone Mirror".into(), ..Default::default() }], ..Default::default() };
+            let actual = iphone_mirror_window_icon(&app);
+            let expected = image_from_hicon(icon).unwrap();
+            DestroyWindow(hwnd).unwrap();
+            CoUninitialize();
+
+            let actual = actual.unwrap();
+            assert_eq!((actual.w, actual.h, actual.px), (expected.w, expected.h, expected.px));
+        }
+    }
+
+    #[test]
+    fn chrome_pin_matches_only_the_same_browser_profile() {
+        let exe = r"c:\program files\google\chrome\application\chrome.exe";
+        let profile = r"c:\users\example\chrome\default\google profile.ico";
+        let mut pin = App {
+            id: "aumid:chrome".into(),
+            exe: exe.into(),
+            chrome_icon: profile.to_uppercase(),
+            pinned: true,
+            ..Default::default()
+        };
+        assert!(chrome_pin_matches(&pin, "aumid:chrome.default-hash", exe, profile));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.default-hash", exe, ""));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.other-hash", exe,
+            r"c:\users\example\chrome\profile 1\google profile.ico"));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome.other-hash", exe,
+            r"c:\users\example\other-data\default\google profile.ico"));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome._crx_test", exe, profile));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome._app_test", exe, profile));
+
+        pin.id = exe.into();
+        pin.chrome_icon.clear();
+        assert!(chrome_pin_matches(&pin, "aumid:chrome", exe, ""));
+    }
+
+    #[test]
+    fn chrome_install_roots_share_only_matching_profiles() {
+        let machine = r"c:\program files\google\chrome\application\chrome.exe";
+        let user = r"c:\users\u\appdata\local\google\chrome\application\chrome.exe";
+        let beta = r"c:\program files\google\chrome beta\application\chrome.exe";
+        let profile = r"c:\users\u\appdata\local\google\chrome\user data\default\google profile.ico";
+        let pin = App {
+            id: "aumid:chrome".into(), exe: machine.into(), chrome_icon: profile.into(),
+            pinned: true, ..Default::default()
+        };
+        let id = "aumid:chrome.user-hash";
+        assert!(chrome_pin_matches(&pin, id, user, &profile.to_uppercase()));
+        assert!(!chrome_pin_matches(&pin, id, user, &profile.replace("default", "profile 2")));
+        assert!(!chrome_pin_matches(&pin, id, user, ""));
+        assert!(!chrome_pin_matches(&pin, id, beta, profile));
+        assert!(!chrome_pin_matches(&pin, "aumid:chrome._crx_xyz", user, profile));
+        assert_eq!(expose_id_of(id, user), expose_id_of(&pin.id, machine));
+    }
+
+    #[test]
+    fn chrome_launch_preserves_profiles_when_shortcuts_disappear() {
+        use std::fs;
+        let local = std::env::temp_dir().join(format!("wacos-chrome-{}-{}", std::process::id(), unsafe { GetTickCount64() }));
+        let exe = local.join(r"Google\Chrome\Application\chrome.exe");
+        let root = local.join(r"Google\Chrome\User Data");
+        let profile = root.join("Profile 2");
+        let link = local.join("Browser.lnk");
+        fs::create_dir(&local).unwrap();
+        fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        for path in [&exe, &link, &root.join("Local State"), &profile.join("Preferences")] {
+            fs::write(path, "{}").unwrap();
+        }
+        let mut app = App {
+            id: "aumid:chrome.profile-2".into(),
+            launch: link.to_str().unwrap().into(),
+            exe: exe.to_str().unwrap().into(),
+            chrome_icon: profile.join("Google Profile.ico").to_str().unwrap().into(),
+            ..Default::default()
+        };
+        let base = local.to_str().unwrap();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        fs::remove_file(&link).unwrap();
+        let flags = r#"--profile-directory="Profile 2" --new-window"#;
+        assert_eq!(chrome_launch(&app, &base.to_uppercase(), "--new-window"), Some((app.exe.clone(), flags.into())));
+        app.launch = app.exe.clone();
+        let custom = format!("--user-data-dir=\"{}\" {flags}", root.display());
+        assert_eq!(chrome_launch(&app, r"D:\Other", "--new-window"), Some((app.exe.clone(), custom)));
+        app.id = "aumid:chrome._crx_webapp".into();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        app.id = "aumid:chrome".into();
+        app.chrome_icon = profile.join(r"..\Profile 2\Google Profile.ico").to_str().unwrap().into();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        app.chrome_icon = profile.join("Google Profile.ico").to_str().unwrap().into();
+        fs::remove_file(profile.join("Preferences")).unwrap();
+        assert_eq!(chrome_launch(&app, base, ""), None);
+        fs::remove_file(root.join("Local State")).unwrap();
+        fs::remove_file(&exe).unwrap();
+        for dir in [&profile, &root, exe.parent().unwrap(), root.parent().unwrap(), &local.join("Google"), &local] {
+            fs::remove_dir(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn apps_folder_word_uses_the_dock_icon_key() {
+        let target = r"C:\Program Files\Microsoft Office\root\Office16\WINWORD.EXE";
+        let dock = custom_keys("Microsoft Word", target);
+        let exe = icon_exe_from_metadata("Office.Word.Application", target);
+        let launchpad = custom_keys("Word", &exe);
+        assert_eq!(dock[0], "WINWORD");
+        assert_eq!(launchpad[0], dock[0]);
+        assert_eq!(launchpad[1], "Word"); // fallback para ícones salvos só pelo nome
+        assert_eq!(icon_exe_from_metadata(target, ""), target);
+    }
+
+    #[test]
+    fn apps_folder_does_not_share_keys_for_packaged_or_browser_shortcuts() {
+        assert!(icon_exe_from_metadata("Vendor.App_123!App", r"C:\Apps\Vendor.exe").is_empty());
+        assert!(icon_exe_from_metadata("Browser.WebMail", r"C:\Browser\msedge_proxy.exe").is_empty());
+        assert!(icon_exe_from_metadata("Broken.Shortcut", "not-a-path.exe").is_empty());
+        assert_eq!(custom_keys("Word", &icon_exe_from_metadata("Unknown", "")), vec!["Word"]);
+    }
 
     #[test]
     fn electron_apps_are_single_app_exes_while_browsers_are_not() {

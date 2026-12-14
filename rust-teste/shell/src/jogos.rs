@@ -42,6 +42,11 @@ pub fn classe_barra_propria(cls: &str) -> bool {
     // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
     matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
 }
+/// Word, Excel e PowerPoint: o Office desenha botões próprios na barra de título (o Salvar do Word na Barra de
+/// Acesso Rápido). O Outlook clássico fica fora (#322), como em classe_barra_propria
+pub fn classe_office(cls: &str) -> bool {
+    matches!(cls, "OpusApp" | "XLMAIN" | "PPTFrameClass")
+}
 pub fn classe_de_jogo(cls: &str) -> bool {
     const C: &[&str] = &["UnrealWindow", "UnityWndClass", "SDL_app", "GLFW30", "Valve001", "CryENGINE", "RiotWindowClass", "LWJGL", "SFML_Window", "OgreD3D11Wnd", "TankWindowClass", "Godot_Engine", "GodotWindow", "raylib", "GameMaker", "YYGameMakerYY", "OsuWindow", "Respawn001", "Tarkov"];
     C.contains(&cls)
@@ -58,16 +63,39 @@ fn marcas_de_jogo(pasta: &str) -> bool {
 fn anti_cheat_ao_lado(pasta: &str) -> bool {
     ["BEClient_x64.dll", "BEClient.dll", "EasyAntiCheat", "BattlEye", "EasyAntiCheat_EOS_Setup.exe", "start_protected_game.exe"].iter().any(|f| existe(&format!("{pasta}\\{f}")))
 }
+/// a pasta do .exe, cortada no texto original: a posição achada no texto em minúsculas não vale nele (o to_lowercase
+/// muda o tamanho em bytes: "İ" vira "i̇", um byte a mais), e um caminho com "İ" (uma pasta de usuário "İsmail") cortava no
+/// lugar errado ou derrubava o Shell no meio de um caractere
+fn pasta_de(orig: &str) -> &str {
+    orig.rfind('\\').map(|i| &orig[..i]).unwrap_or("")
+}
 /// o OBS Studio tem cara de jogo mas não é (com anti-cheat ao lado continua fora)
 pub fn programa_nao_jogo(orig: &str) -> bool {
     let c = orig.to_lowercase();
     let Some(barra) = c.rfind('\\') else { return false };
     let exe = &c[barra + 1..];
-    let obs = matches!(exe, "obs64.exe" | "obs32.exe" | "obs.exe") && (c.contains("\\bin\\64bit\\") || c.contains("\\bin\\32bit\\")) && existe(&format!("{}\\obs.dll", &orig[..barra]));
-    obs && !anti_cheat_ao_lado(&orig[..barra])
+    let obs = matches!(exe, "obs64.exe" | "obs32.exe" | "obs.exe") && (c.contains("\\bin\\64bit\\") || c.contains("\\bin\\32bit\\")) && existe(&format!("{}\\obs.dll", pasta_de(orig)));
+    obs && !anti_cheat_ao_lado(pasta_de(orig))
 }
 /// o .exe é de jogo / launcher / anti-cheat? (caminho completo; não abre o processo)
 pub fn programa_de_jogo(orig: &str) -> bool {
+    // a resposta de cada programa fica guardada: as marcas ao lado do .exe são procuradas no disco uma vez só
+    // (antes, cada tela cheia repetia dezenas de consultas e a interface chegou a travar por quase 7 s)
+    static VISTOS: std::sync::Mutex<Option<std::collections::HashMap<String, bool>>> = std::sync::Mutex::new(None);
+    if let Some(r) = VISTOS.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(orig).copied())) {
+        return r;
+    }
+    let r = programa_de_jogo_disco(orig);
+    if let Ok(mut m) = VISTOS.lock() {
+        let m = m.get_or_insert_with(Default::default);
+        if m.len() > 512 {
+            m.clear();
+        }
+        m.insert(orig.to_string(), r);
+    }
+    r
+}
+fn programa_de_jogo_disco(orig: &str) -> bool {
     if programa_nao_jogo(orig) {
         return false;
     }
@@ -80,7 +108,7 @@ pub fn programa_de_jogo(orig: &str) -> bool {
     if c.contains("\\binaries\\win64\\") || c.contains("\\binaries\\win32\\") || c.contains("-shipping.exe") || c.contains("_be.exe") || c.contains("_eac.exe") {
         return true;
     }
-    marcas_de_jogo(&orig[..barra])
+    marcas_de_jogo(pasta_de(orig))
 }
 /// app Chromium/Electron: navegadores conhecidos pelo nome; Electron/CEF pelos pacotes ao lado do .exe
 pub fn programa_chromium(orig: &str) -> bool {
@@ -90,6 +118,6 @@ pub fn programa_chromium(orig: &str) -> bool {
     if ["chrome.exe", "msedge.exe", "brave.exe", "vivaldi.exe", "opera.exe", "opera_gx.exe", "chromium.exe", "thorium.exe", "arc.exe", "yandex.exe", "browser.exe", "code.exe", "code - insiders.exe"].contains(&exe) {
         return true;
     }
-    let pasta = &orig[..barra];
+    let pasta = pasta_de(orig);
     ["resources.pak", "chrome_100_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin"].iter().filter(|f| existe(&format!("{pasta}\\{f}"))).count() >= 2
 }

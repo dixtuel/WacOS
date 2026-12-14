@@ -156,6 +156,34 @@ static CACHE_PARTES: Global<Option<HashMap<(usize, String, bool, Vec<usize>), Op
 /// Como `draw`, mas em camadas, como a renderização "hierárquica" dos SF Symbols: as figuras de `secundarias` saem com
 /// `opacidade2` (o resto, cheio). Centraliza pelo símbolo inteiro, para não mudar de lugar em relação ao `draw`.
 /// Pedido no Discord (Central de Controle): no Mac os símbolos têm partes mais apagadas (timer, ondas do som...).
+/// como `draw`, com o contorno engrossado `peso` px (na tela) de cada lado: deixa um símbolo regular semibold
+pub unsafe fn draw_peso(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Brush, peso: f32) -> bool {
+    if nome.is_empty() {
+        return false;
+    }
+    let Ok(f) = rt.GetFactory() else { return false };
+    let chave = (f.as_raw() as usize, nome.to_string());
+    let cache = CACHE.get().get_or_insert_with(HashMap::new);
+    let s = cache.entry(chave).or_insert_with(|| carregar(&f, nome));
+    let Some(s) = s else { return false };
+    let Ok(g) = s.geo.GetBounds(None) else { return false };
+    let gw = (g.right - g.left).max(1.0);
+    let gh = (g.bottom - g.top).max(1.0);
+    let bw = caixa.right - caixa.left;
+    let bh = caixa.bottom - caixa.top;
+    let k = (bw / gw).min(bh / gh);
+    let x = caixa.left + (bw - gw * k) / 2.0 - g.left * k;
+    let y = caixa.top + (bh - gh * k) / 2.0 - g.top * k;
+    let mut old = mat::ident();
+    rt.GetTransform(&mut old);
+    let m = mat::mul(&mat::mul(&mat::scale(k, k, 0.0, 0.0), &mat::trans(x, y)), &old);
+    rt.SetTransform(&m);
+    rt.FillGeometry(&s.geo, b, None);
+    // a largura do traço está nas unidades do SVG: 2 * peso / k dá `peso` px de cada lado na tela
+    rt.DrawGeometry(&s.geo, b, 1.0 + 2.0 * peso / k, None);
+    rt.SetTransform(&old);
+    true
+}
 pub unsafe fn draw_camadas(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Brush, secundarias: &[usize], opacidade2: f32) -> bool {
     if secundarias.is_empty() || nome.is_empty() {
         return draw(rt, nome, caixa, b);

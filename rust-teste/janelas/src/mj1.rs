@@ -131,9 +131,34 @@ pub struct Info {
     pub seta_w: i32,
     pub seta_h: i32,
     pub th_seta: isize,
+    /// medida do ˅ que contradiz a forma atual (apareceu/sumiu), esperando a confirmação de uma segunda (como a
+    /// recusa, issue #497): uma foto só não faz a cópia aparecer nem sumir
+    pub seta_pend: [i32; 4],
+    pub seta_pend_n: u8,
+    /// ajuste candidato esperando a segunda medida igual; e quantas vezes o ajuste já trocou nesta janela (4 trocas
+    /// em 2 min congelam o ajuste por 30 s, como a recusa)
+    pub seta_aj_pend: f32,
+    pub seta_aj_n: u8,
+    pub seta_trocas: u8,
+    pub seta_troca_at: u32,
+    pub seta_pausa_ate: u32,
+    /// Edge: o vazio da linha das abas que ele não desenha (preto puro na foto), em px a partir da esquerda do
+    /// quadro; a faixa pinta o fundo da linha por cima dele. 0 = nenhum
+    pub vazio_x0: i32,
+    pub vazio_x1: i32,
+    /// o vazio está escondido agora (botão esquerdo apertado com o ponteiro na barra: arrastando uma aba)
+    pub vazio_oculto: bool,
+    /// abas verticais (Chrome/Edge): a coluna da esquerda é a barra lateral das abas; a faixa da esquerda sai na
+    /// cor dela (não na da linha das ferramentas) e não há ˅ para copiar
+    pub vert: bool,
+    /// medida que contradiz o vert atual, esperando a confirmação de uma segunda (como a recusa, issue #497)
+    pub vert_pend_n: u8,
+    /// borda direita da barra lateral (px a partir da esquerda do quadro); 0 = sem barra lateral
+    pub vert_x: i32,
     /// o mouse está em cima de: 1 o grupo movido, 2 o ˅, 3 o grupo da direita (repassado ao app)
     pub sobre: i32,
     pub bar_glyph: i32,
+    pub lp_h_log: (i32, i32, i32),
     pub bar_cor: i32,
     /// a faixa cobriria desenho do app: a janela fica com a barra do próprio app
     pub recusa: bool,
@@ -233,6 +258,9 @@ pub struct Info {
     pub foto_moldura: Vec<u32>,
     pub foto_barra_sz: SIZE,
     pub foto_moldura_sz: SIZE,
+    /// até quando o pisca do Windows (o app pediu atenção) não acende e apaga os botões: com "Pular quando chega uma
+    /// notificação" desligado o Shell avisa (ShellJanelaPiscou) e os botões ficam como estavam
+    pub pisca_ate: u32,
 }
 impl Info {
     pub fn new(owner: HWND) -> Self {
@@ -290,8 +318,22 @@ impl Info {
             seta_w: 0,
             seta_h: 0,
             th_seta: 0,
+            seta_pend: [0; 4],
+            seta_pend_n: 0,
+            seta_aj_pend: 0.0,
+            seta_aj_n: 0,
+            seta_trocas: 0,
+            seta_troca_at: 0,
+            seta_pausa_ate: 0,
+            vazio_x0: 0,
+            vazio_x1: 0,
+            vazio_oculto: false,
+            vert: false,
+            vert_pend_n: 0,
+            vert_x: 0,
             sobre: 0,
             bar_glyph: 0,
+            lp_h_log: (0, 0, 0),
             bar_cor: 0,
             recusa: false,
             recusa_n: 0,
@@ -357,6 +399,7 @@ impl Info {
             foto_moldura: Vec::new(),
             foto_barra_sz: SIZE::default(),
             foto_moldura_sz: SIZE::default(),
+            pisca_ate: 0,
         }
     }
 }
@@ -560,6 +603,13 @@ pub fn caption_rect(h: HWND) -> RECT {
 pub fn unified_bar(h: HWND) -> i32 {
     unsafe { GetPropW(h, w!("WacOSBarraUnificada")) }.0 as isize as i32
 }
+pub fn chromium_native_frame(h: HWND) -> bool {
+    match exe_name().as_str() {
+        "chrome.exe" => !window_text(h).ends_with(" - Google Chrome"),
+        _ => false,
+    }
+}
+
 /// 0: não mexe; 1: barra padrão do Windows; 2: barra desenhada pelo próprio app (Chromium/Electron e afins).
 /// showing: chamada no WM_SHOWWINDOW, antes de ficar visível
 pub fn mode(h: HWND, showing: bool) -> i32 {
@@ -581,13 +631,18 @@ pub fn mode(h: HWND, showing: bool) -> i32 {
     if ex & WS_EX_TOOLWINDOW.0 != 0 && (!caption || (owner_of(h).0.is_null() && st & WS_SYSMENU.0 == 0)) {
         return 0;
     }
+    if class_name(h) == "Chrome_WidgetWin_1" && chromium_native_frame(h) {
+        return 0;
+    }
     let wr = win_rect(h);
     let c = client_origin(h);
     let sc = scale(h);
     // maximizada: o topo do retângulo fica acima da tela (borda invisível); a barra começa depois dela
     let top = if zoomed(h) { wr.top + (c.x - wr.left) } else { wr.top };
     let cap = c.y - top;
-    if caption && cap as f32 >= 20.0 * sc && cap as f32 <= 90.0 * sc {
+    // o Office desenha botões próprios na barra de título: os semáforos cobriam o Salvar do Word e, sem os botões
+    // do Windows, a direita ficava vazia. Fica a barra do Windows (o mesmo do quadro UWP, 07/12/2026)
+    if caption && !jogos::classe_office(&class_name(h)) && cap as f32 >= 20.0 * sc && cap as f32 <= 90.0 * sc {
         return 1;
     }
     if caption && unified_bar(h) > 0 {
@@ -897,7 +952,8 @@ pub const PATCH_R: f32 = 3.0 * 46.0 + 6.0;
 /// a medida do app, quando já se sabe (e o grupo levado para a borda direita, coberto)
 pub fn patch_r(i: &Info) -> f32 {
     if i.sem_botoes_dir {
-        return 0.0;
+        // Zen com semaforos_direita=1: a faixa cobre o canto direito do topo, como a do canto esquerdo
+        return if lights_right(i) { patch_l(i) } else { 0.0 };
     }
     let mut b = if i.patch_r > 0.0 { i.patch_r } else { PATCH_R };
     if i.gr_w > 0 {
@@ -941,12 +997,20 @@ pub fn lights_layout(i: &Info) -> (f32, f32, f32) {
 }
 /// pedido no Discord (Tymari, 28/11/2026): quem vem do Windows tem na memória os botões à direita. Com
 /// semaforos_direita=1 os três ficam no canto direito na ordem do Windows (minimizar, ampliar, fechar: amarelo, verde,
-/// vermelho), o fechar na ponta como lá. Só na barra padrão: a barra própria (Chrome e afins), a unificada do macOS 27
-/// e as que já levaram um grupo do app para a direita (setas do Discord) têm conteúdo do app desse lado e ficam como
-/// estão
+/// vermelho), o fechar na ponta como lá. Vale na barra padrão, na barra própria (Chrome, Discord...) e no Zen, que
+/// esconde os botões do Windows (sem_botoes_dir): nele a faixa da direita cobre o canto do topo
 pub fn lights_right(i: &Info) -> bool {
     tema_tahoe();
-    (i.custom && i.direita) || (G_DIREITA.load(Ordering::SeqCst) && !i.custom && i.gr_w == 0 && i.seta_w == 0 && unified_bar(i.owner) == 0)
+    // o ajuste vale na barra padrão, na unificada do macOS 27 (os apps do WacOS) e nos apps com barra própria
+    // (barra_mac_propria=1: Chrome, Discord, Zen...): os três botões vão para o canto direito, na ordem do Windows.
+    // Com ele, a faixa pintada passa a ser a da direita (patch_left devolve 0) e o mj4 não leva mais grupos do app
+    // para o lado dos botões: o que o app desenha à esquerda fica onde está
+    G_DIREITA.load(Ordering::SeqCst)
+}
+/// semaforos_direita=1 (Ajustes > Experimental): o mj4 não move o que o app desenha na barra, os botões do Mac
+/// ocupam a faixa da direita
+pub fn semaforos_direita() -> bool {
+    G_DIREITA.load(Ordering::SeqCst)
 }
 /// centro (pt) do botão k (0 vermelho, 1 amarelo, 2 verde) numa barra de ww pt; o desenho e o clique usam esta
 pub fn light_x(i: &Info, k: usize, ww: f32) -> f32 {
@@ -965,8 +1029,8 @@ pub fn patch_l(i: &Info) -> f32 {
 }
 /// a faixa da esquerda pintada: os botões e, quando há, o grupo movido para depois deles
 pub fn patch_left(i: &Info) -> f32 {
-    if i.custom && i.direita {
-        return 0.0; // os botões estão na faixa da direita
+    if lights_right(i) {
+        return 0.0; // os botões (e a faixa pintada) estão na faixa da direita
     }
     let sc = scale(i.owner);
     let mut w_ = patch_l(i);
@@ -980,8 +1044,16 @@ pub fn patch_left(i: &Info) -> f32 {
 }
 /// onde a linha das abas começa (gancho do Chrome)
 pub fn lead_w(i: &Info) -> f32 {
+    if lights_right(i) {
+        return 0.0; // a linha das abas começa na borda: os botões do Mac não estão à esquerda
+    }
     let (lx0, lp, lr) = lights_layout(i);
     lx0 + 2.0 * lp + lr + 4.0
+}
+/// o fundo do vazio das abas (Edge) está à mostra: some enquanto o botão esquerdo está apertado com o ponteiro na
+/// barra, que é quando uma aba arrastada passa por cima dele
+pub fn vazio_a_mostra(i: &mut Info) -> bool {
+    i.vazio_x1 > i.vazio_x0 && !(unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) } < 0 && ponteiro_na_barra(i))
 }
 /// altura (pt) do centro dos botões: no meio da barra do app (a linha das abas no Chrome, como no Mac)
 pub fn lights_y(i: &Info, hh: f32) -> f32 {
@@ -1234,6 +1306,7 @@ pub fn paint(i: &mut Info) {
     let r = bar_rect(i);
     let (w_, h) = ((r.right - r.left).max(1), (r.bottom - r.top).max(1));
     let sc = scale(i.owner);
+    i.vazio_oculto = i.vazio_x1 > i.vazio_x0 && !vazio_a_mostra(i);
     unsafe {
         let screen = GetDC(None);
         let mem = CreateCompatibleDC(screen);
@@ -1363,6 +1436,10 @@ pub fn paint(i: &mut Info) {
                     let x0 = w_ - (10.0 * sc).round() as i32 - i.gr_w;
                     add(x0, oy + i.gr_top, x0 + i.gr_w, oy + i.gr_top + i.gr_h);
                 }
+                if vazio_a_mostra(i) {
+                    // o vazio das abas do Edge pintado com o fundo da linha (ver paint_conteudo)
+                    add(ox + i.vazio_x0, oy, ox + i.vazio_x1, oy + if i.bar_h > 0 { i.bar_h } else { h });
+                }
                 let old = CreateRectRgn(0, 0, 0, 0);
                 let same = GetWindowRgn(i.overlay, old) != GDI_REGION_TYPE(0) && EqualRgn(old, rg).as_bool();
                 let _ = DeleteObject(old);
@@ -1450,8 +1527,19 @@ unsafe fn paint_conteudo(i: &mut Info, rt: &ID2D1RenderTarget, b: &ID2D1SolidCol
         // dele e a ponta do Fechar aceso (vermelho) aparecia no canto (Chrome, 06/12/2026)
         let pr = patch_r(i);
         if pr > 0.0 {
-            b.SetColor(&cor_d2d(i.right_color, 1.0));
+            // Zen sem botões do Windows à direita: a cor do próprio topo é a medida à esquerda
+            let c = if i.sem_botoes_dir { i.left_color } else { i.right_color };
+            b.SetColor(&cor_d2d(c, 1.0));
             rt.FillRectangle(&rf(ww - pr, 0.0, ww, hh), b);
+        }
+        // Edge: o vazio da linha das abas entre o "+" e a faixa da direita ele não desenha (preto puro, medido na
+        // foto): a faixa pinta o fundo da linha ali, só até o pé da linha. O clique atravessa (HTTRANSPARENT)
+        if vazio_a_mostra(i) {
+            let fr = frame_rect(owner);
+            let ox = (fr.left - r.left) as f32 / sc;
+            let bh = if i.bar_h > 0 { i.bar_h as f32 / sc } else { hh };
+            b.SetColor(&cor_d2d(i.left_color, 1.0));
+            rt.FillRectangle(&rf(ox + i.vazio_x0 as f32 / sc, 0.0, ox + i.vazio_x1 as f32 / sc, bh.min(hh)), b);
         }
         if i.filho {
             // o grupo movido e o ˅ (cópias da foto do app), no lugar deles na faixa
@@ -1881,10 +1969,26 @@ pub fn barra_propria() -> bool {
 pub fn tema_golden() -> bool {
     tema_tahoe() && G_GOLDEN.load(Ordering::SeqCst)
 }
+/// %APPDATA%\Shell\ajustes.txt. Num app empacotado (o Notepad da Store, por exemplo) o APPDATA aponta para a pasta
+/// privada do pacote, sem o ajustes.txt: o de verdade fica em %USERPROFILE%\AppData\Roaming\Shell. Sem este segundo
+/// caminho o app lia "nenhum ajuste" e ficava sempre com os valores de fábrica (os botões presos à esquerda)
+fn caminho_ajustes() -> Option<std::path::PathBuf> {
+    let mut c: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(ad) = std::env::var("APPDATA") {
+        c.push(std::path::Path::new(&ad).join("Shell").join("ajustes.txt"));
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let p = std::path::Path::new(&up).join("AppData").join("Roaming").join("Shell").join("ajustes.txt");
+        if !c.contains(&p) {
+            c.push(p);
+        }
+    }
+    c.into_iter().find(|p| p.exists())
+}
 /// espera o disco
 fn ler_tema() {
-    let Ok(ad) = std::env::var("APPDATA") else { return };
-    let Ok(buf) = std::fs::read(format!("{ad}\\Shell\\ajustes.txt")) else { return };
+    let Some(caminho) = caminho_ajustes() else { return };
+    let Ok(buf) = std::fs::read(caminho) else { return };
     if buf.is_empty() {
         return; // o Shell está gravando (arquivo vazio por um instante): fica o que valia
     }
@@ -2273,12 +2377,12 @@ pub fn medir_botoes(i: &mut Info) {
             // o teste do Compact Mode (80 ms) só na janela principal do Zen: o diálogo de Ajustes não tem barra lateral
             if !i.overlay.0.is_null() && class_name(i.owner) == "MozillaWindowClass" {
                 unsafe {
-                    SetTimer(i.overlay, 12, 80, None);
+                    SetTimer(i.overlay, 13, 80, None); // 13: o 12 é o do menu do ˅ do Chromium
                 }
             }
         } else if !i.overlay.0.is_null() {
             unsafe {
-                let _ = KillTimer(i.overlay, 12);
+                let _ = KillTimer(i.overlay, 13);
             }
             i.oculto_compact = false;
         }
@@ -2290,6 +2394,14 @@ pub fn medir_botoes(i: &mut Info) {
 /// na borda esquerda e a barra reaparecer, os semáforos voltam junto com ela.
 pub fn zen_compact_check(i: &mut Info) {
     if !i.custom || !i.sem_botoes_dir || i.hover_lights || i.press >= 0 || class_name(i.owner) != "MozillaWindowClass" {
+        return;
+    }
+    // semaforos_direita=1: os semáforos saíram do canto da barra lateral, nada a esconder quando ela recolhe
+    if lights_right(i) {
+        if i.oculto_compact {
+            i.oculto_compact = false;
+            place_overlay(i);
+        }
         return;
     }
     if !visible(i.owner) || iconic(i.owner) || fullscreen(i.owner) {

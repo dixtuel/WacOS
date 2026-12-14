@@ -683,7 +683,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext) {
     }
     let t1 = trimmed(12.5, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
     let t2 = trimmed(if gg { 13.0 } else { 11.0 }, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING);
-    let accent = if dark { col(0.04, 0.52, 1.0, 1.0) } else { col(0.0, 0.48, 1.0, 1.0) };
+    let accent = if dark { crate::ui::destaque_ou(col(0.04, 0.52, 1.0, 1.0)) } else { crate::ui::destaque_ou(col(0.0, 0.48, 1.0, 1.0)) };
     let now = (anim::now() / 1000.0) as f32;
     let (pd, ic_sz, rh, bt) = (pad(), icon(), row_h(), btn());
     for (i, r) in st.rows.iter().enumerate() {

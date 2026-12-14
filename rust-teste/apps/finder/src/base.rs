@@ -2,6 +2,7 @@
 //! barra lateral).
 #![allow(dead_code)]
 
+use comum::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
@@ -13,6 +14,10 @@ use comum::*;
 use crate::estado::*;
 use crate::tags;
 
+pub fn is_drive_root(path: &str) -> bool {
+    matches!(path.as_bytes(), [letter, b':', b'\\' | b'/'] if letter.is_ascii_alphabetic())
+}
+
 #[derive(Clone, Default)]
 pub struct Entry {
     pub name: String,
@@ -21,6 +26,7 @@ pub struct Entry {
     pub label: String,
     pub dir: bool,
     pub hidden: bool,
+    pub drive_type: u32,
     /// símbolo gravado na pasta (Mesa, Documentos...)
     pub emblem: u16,
     pub mtime: u64,
@@ -202,6 +208,23 @@ pub fn same_folder_as(paths: &[String]) -> Vec<String> {
     let Some(p0) = paths.first() else { return Vec::new() };
     let par = parent(p0);
     paths.iter().filter(|p| same_path(&parent(p), &par)).cloned().collect()
+}
+pub fn is_drive_hidden(drive_letter: char) -> bool {
+    let (mut v, mut cb) = (1u32, 4u32);
+    let r = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer"),
+            w!("NoDrives"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut cb)
+        )
+    };
+    // NoDrives is a DWORD bitmask: bit 0 = A, bit 1 = B, ... bit 25 = Z
+    let bit = drive_letter.to_ascii_uppercase() as u8 - b'A' as u8;
+    r == ERROR_SUCCESS && v & (1u32 << bit) != 0
 }
 pub fn is_dark_mode() -> bool {
     if crate::leopard_theme() {
@@ -412,13 +435,89 @@ pub fn sort_items() {
     s().items = sort_entries(items, group_by());
     s().child_path.clear(); // a ordem pode ter mudado: a coluna da direita é lida de novo, na ordem nova
 }
+/// Verifica se o barramento físico do volume (ex.: "I") é externo (USB, FireWire, SD, MMC) ou mídia removível.
+/// HDs/SSDs externos USB costumam responder DRIVE_FIXED no GetDriveTypeW; IOCTL_STORAGE_QUERY_PROPERTY diferencia.
+fn is_external_drive_bus(letter: char) -> bool {
+    use comum::windows::Win32::Foundation::CloseHandle;
+    use comum::windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use comum::windows::Win32::System::IO::DeviceIoControl;
+    const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+    #[repr(C)]
+    struct StoragePropertyQuery {
+        property_id: u32,
+        query_type: u32,
+        additional: [u8; 4],
+    }
+    let dev = wz(&format!("\\\\.\\{}:", letter.to_ascii_uppercase()));
+    unsafe {
+        let Ok(h) = CreateFileW(pc(&dev), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else {
+            return false;
+        };
+        let q = StoragePropertyQuery { property_id: 0, query_type: 0, additional: [0; 4] };
+        let mut buf = [0u8; 256];
+        let mut ret = 0u32;
+        let ok = DeviceIoControl(
+            h,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some(&q as *const _ as *const core::ffi::c_void),
+            std::mem::size_of::<StoragePropertyQuery>() as u32,
+            Some(buf.as_mut_ptr() as *mut core::ffi::c_void),
+            buf.len() as u32,
+            Some(&mut ret),
+            None,
+        )
+        .is_ok();
+        let _ = CloseHandle(h);
+        if !ok || (ret as usize) < 32 {
+            return false;
+        }
+        let removable_media = buf[10] != 0;
+        let bus_type = u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]);
+        // BusType1394 (4), BusTypeUsb (7), BusTypeSd (12), BusTypeMmc (13)
+        removable_media || matches!(bus_type, 4 | 7 | 12 | 13)
+    }
+}
+/// Categoria de unidade em "Este Computador" para ordenar por Tipo:
+/// 0 = Disco interno, 1 = Disco externo/removível, 2 = Óptico (CD/DVD), 3 = Rede, 4 = Portátil (MTP/outros).
+fn drive_kind_rank(path: &str) -> u8 {
+    let b = path.as_bytes();
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        let ch = (b[0] as char).to_ascii_uppercase();
+        let root = wz(&format!("{ch}:\\"));
+        let t = unsafe { comum::windows::Win32::Storage::FileSystem::GetDriveTypeW(pc(&root)) };
+        return match t {
+            3 => {
+                if is_external_drive_bus(ch) {
+                    1
+                } else {
+                    0
+                }
+            }
+            2 => 1,
+            5 => 2,
+            4 => 3,
+            _ => 4,
+        };
+    }
+    4
+}
 /// Ordena uma lista de itens com o agrupamento `gb` e a ordem escolhida (coluna e sentido).
 /// GitHub #11: a coluna da direita (a pasta selecionada no modo Colunas) também passa por aqui; antes ela vinha
 /// na ordem da leitura (pastas primeiro, por nome) e só mudava quando a pessoa entrava nela.
 pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
     let (col, asc) = (s().sort_col, s().sort_asc);
+    let computer = s().tag_view == VIEW_COMPUTER;
     // as chaves de grupo e de tipo, uma vez por item
-    let keys: Vec<(i32, String)> = items.iter().map(|e| (if gb != GroupBy::None { group_of_by(e, gb).0 } else { 0 }, if col == SortCol::Kind { kind_name(e) } else { String::new() })).collect();
+    let keys: Vec<(i32, String, u8)> = items
+        .iter()
+        .map(|e| {
+            (
+                if gb != GroupBy::None { group_of_by(e, gb).0 } else { 0 },
+                if col == SortCol::Kind && !computer { kind_name(e) } else { String::new() },
+                if col == SortCol::Kind && computer { drive_kind_rank(&e.path) } else { 0 },
+            )
+        })
+        .collect();
     let mut idx: Vec<usize> = (0..items.len()).collect();
     idx.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
@@ -436,7 +535,7 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
             return t(b).cmp(&t(a)).then_with(|| cmp_logical(&a.label, &b.label));
         }
         let mut c = match col {
-            SortCol::Letter if s().tag_view == VIEW_COMPUTER => {
+            SortCol::Letter if computer => {
                 let up = |p: &str| p.chars().next().map(|c| c.to_ascii_uppercase()).unwrap_or(' ');
                 up(&a.path).cmp(&up(&b.path))
             }
@@ -458,7 +557,23 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
                     a.size.cmp(&b.size)
                 }
             }
-            SortCol::Kind => keys[ia].1.to_lowercase().cmp(&keys[ib].1.to_lowercase()),
+            SortCol::Kind if computer => {
+                let up = |p: &str| {
+                    let b = p.as_bytes();
+                    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+                        (b[0] as char).to_ascii_uppercase()
+                    } else {
+                        '\u{FFFF}'
+                    }
+                };
+                keys[ia].2.cmp(&keys[ib].2).then_with(|| up(&a.path).cmp(&up(&b.path)))
+            }
+            SortCol::Kind => {
+                if a.dir != b.dir && gb == GroupBy::None {
+                    return if a.dir { Less } else { Greater }; // pastas primeiro, como em Nome e Tamanho
+                }
+                keys[ia].1.to_lowercase().cmp(&keys[ib].1.to_lowercase())
+            }
             SortCol::Date => a.mtime.cmp(&b.mtime),
             SortCol::Created => a.ctime.cmp(&b.ctime),
         };

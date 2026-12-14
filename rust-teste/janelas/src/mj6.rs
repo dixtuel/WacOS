@@ -30,7 +30,7 @@ pub fn open_close_eligible(h: HWND) -> bool {
             }
         }
         let c = class_name(h);
-        if c == "#32768" || c == "tooltips_class32" {
+        if c == "#32768" || c == "tooltips_class32" || (c == "Chrome_WidgetWin_1" && chromium_native_frame(h)) {
             return false;
         }
     }
@@ -225,6 +225,16 @@ fn cloaked(h: HWND) -> bool {
     let mut c = 0i32;
     unsafe { DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut c as *mut _ as *mut _, 4).is_ok() && c != 0 }
 }
+/// avisa o Shell antes de a janela minimizar (com o explorer rodando no fundo, o HSHELL_GETMINRECT não chega ao Shell e
+/// a janela sumia um instante mostrando a mesa antes do gênio começar)
+pub fn notify_minimize(h: HWND) {
+    unsafe {
+        if let Some(sh) = find_window("ShellMensagens") {
+            let mut ok = 0usize;
+            let _ = SendMessageTimeoutW(sh, reg_msg("ShellJanelaMinimizar"), WPARAM(h.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 400, Some(&mut ok));
+        }
+    }
+}
 fn abre_escondida(h: HWND) {
     unsafe {
         let on: i32 = 1;
@@ -280,6 +290,19 @@ unsafe extern "system" fn show_proc(code: i32, w_: WPARAM, l: LPARAM) -> LRESULT
                         let mut ok = 0usize;
                         let _ = SendMessageTimeoutW(sh, reg_msg("ShellJanelaFechar"), WPARAM(h.0 as usize), LPARAM(bar), SMTO_ABORTIFHUNG, 150, Some(&mut ok));
                     }
+                }
+                // vai minimizar (movida para -32000,-32000): o Shell tira a foto agora, ainda na tela, e entra no gênio sem piscar
+                if wp.flags.0 & SWP_NOMOVE.0 == 0
+                    && wp.x <= -30000
+                    && wp.y <= -30000
+                    && visible(h)
+                    && !cloaked(h)
+                    && GetAncestor(h, GA_ROOT) == h
+                    && get_style(h) as u32 & WS_CAPTION.0 != 0
+                    && get_ex(h) as u32 & WS_EX_TOOLWINDOW.0 == 0
+                    && win_rect(h).left > -30000
+                {
+                    notify_minimize(h);
                 }
                 // aparecendo por SetWindowPos(SWP_SHOWWINDOW) (não manda WM_SHOWWINDOW): também abre animado
                 if wp.flags.0 & SWP_SHOWWINDOW.0 != 0 && !visible(h) && GetPropW(h, PROP).0.is_null() && GetPropW(h, w!("MacJanelaAbrindo")).0.is_null() && open_close_eligible(h) {

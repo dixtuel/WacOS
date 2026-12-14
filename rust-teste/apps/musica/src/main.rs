@@ -440,12 +440,24 @@ fn paint_side_golden(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, pink: C
         hit(1, i as i32, r);
     }
 }
+/// semaforos_direita=1 (Ajustes > Experimental > Botões da janela à direita): a WacOSWindow.dll põe os três botões no
+/// canto DIREITO da barra unificada, nos primeiros 84 pt. O que a barra ancora à direita recua essa faixa
+fn recuo_dir() -> f32 {
+    if comum::semaforo::direita() {
+        84.0
+    } else {
+        0.0
+    }
+}
 fn paint_bar_golden(sz: (f32, f32), dark: bool, text_c: Cor, gray: Cor, head: &str) {
     let (sb, tb) = (a().sb, a().tb);
     fill(rf(sb, 0.0, sz.0, tb), if dark { rgb(30, 30, 30, 1.0) } else { rgb(255, 255, 255, 1.0) }, 0.0);
     fill(rf(sb, tb - 0.5, sz.0, tb), if dark { rgb(255, 255, 255, 0.10) } else { rgb(0, 0, 0, 0.09) }, 0.0);
     text(head, tf("titleg"), rf(sb + 20.0, 0.0, sz.0 - 240.0, tb), if dark { rgb(255, 255, 255, 0.85) } else { rgb(0, 0, 0, 0.75) });
-    let f = rf(sz.0 - 8.0 - 141.0, 8.0, sz.0 - 8.0, 44.0);
+    // semaforos_direita=1: os botões da janela vão para o canto direito da barra (84 pt): o campo de busca e o botão ao
+    // lado dele recuam essa faixa
+    let d = recuo_dir();
+    let f = rf(sz.0 - 8.0 - 141.0 - d, 8.0, sz.0 - 8.0 - d, 44.0);
     glass_field(f, dark);
     icon_search(pt(f.left + 18.0, 26.0), gray, 0.85);
     let ph = match a().view {

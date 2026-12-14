@@ -512,9 +512,10 @@ fn pintar() {
     }
     let k = ui::scale(st.g.wnd);
     let (wpx, hpx) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
-    // aparece de uma vez, como os menus da bateria, da rede e a Central de Controle: a mola de crescer (96% -> passa de
-    // 100% -> volta) parecia o painel fechando e abrindo de novo
-    let mo = anim::Panel { fade: 1.0, scale: 1.0, done: true };
+    // abre com a mesma animação curta dos outros painéis da barra (Wi-Fi, Bateria, Tempo). Ela tinha sido desligada
+    // porque o painel parecia abrir, fechar e abrir de novo; a causa era a janela aparecer antes do primeiro quadro, e
+    // isso já está resolvido: o primeiro quadro (transparente) é desenhado antes de a janela aparecer
+    let mo = anim::panel_in(anim::now() - st.aberto_em);
     let Some(dc) = ui::gpu_begin(&mut st.g.s, wpx, hpx, k) else { return };
     unsafe { pintar_em(&dc, mo.fade) };
     ui::gpu_end(&mut st.g.s);
@@ -677,5 +678,6 @@ pub fn toggle(icone: RECT) {
         let _ = SetFocus(st.g.wnd);
         SetTimer(st.g.wnd, T_ATUALIZA, 2000, None);
     }
+    ui::frame_clock(st.g.wnd, WM_IA_QUADRO, true); // a animação de abrir
     menubar::redesenhar(); // destaque do item
 }

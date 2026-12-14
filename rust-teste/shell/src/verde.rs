@@ -157,7 +157,7 @@ mod tiling {
         let dark = ui::dark();
         let text = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.88) };
         let text2 = if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.50) };
-        let accent = col(0.0, 0.39, 0.88, 1.0); // selectedContentBackground
+        let accent = crate::ui::destaque_ou(col(0.0, 0.39, 0.88, 1.0)); // selectedContentBackground
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
         unsafe {
             let Ok(br) = rt.CreateSolidColorBrush(&text, None) else {

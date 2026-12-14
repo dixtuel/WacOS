@@ -5,7 +5,7 @@
 //! Mensagens para a janela que pediu: wParam = Tipo, lParam = Box<String> (quem recebe solta com `texto`).
 #![allow(dead_code)]
 
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use comum::windows::core::*;
@@ -1456,19 +1456,36 @@ fn escuta_palavra(to: isize, msg: u32, nome: &str, gen: i32) -> Result<u32> {
         Ok(())
     }))?;
     ses.StartAsync()?.get()?;
+    let inicio = std::time::Instant::now();
     log!("voz: esperando a palavra \"{nome}\" ({})", if tag.is_empty() { "idioma de fala do Windows" } else { &tag });
+    let mut t = 0u32;
+    let mut troca = false;
     while gen == PAL_GEN.load(Ordering::SeqCst) && fim.load(Ordering::SeqCst) < 0 {
         std::thread::sleep(std::time::Duration::from_millis(150));
+        // a cada ~5 s: se o Whisper ficou pronto (a pessoa usou o assistente), a escuta do nome volta para ele.
+        // Antes ela ficava no reconhecimento do Windows até o Shell reiniciar
+        t += 1;
+        if t % 34 == 0 && palavra_pelo_whisper() {
+            log!("voz: o Whisper ficou pronto; a escuta do nome volta para ele");
+            troca = true;
+            break;
+        }
     }
     if fim.load(Ordering::SeqCst) < 0 {
         if let Ok(op) = ses.CancelAsync() {
             let _ = op.get();
         }
-        return Ok(0);
+        return Ok(if troca { 1000 } else { 0 });
     }
-    log!("voz: a escuta da palavra parou sozinha ({})", fim.load(Ordering::SeqCst));
-    Ok(3000)
+    // parou sozinha: se foi logo depois de começar, cada nova tentativa espera o dobro (até 5 min). Antes voltava a cada
+    // 3 s para sempre: o microfone abria e fechava e o SpeechRuntime subia de novo a cada vez, e o som e os vídeos
+    // (YouTube) davam trancos (10/12/2026)
+    let falhas = if inicio.elapsed().as_secs() < 60 { PAL_FALHAS.fetch_add(1, Ordering::SeqCst) + 1 } else { PAL_FALHAS.store(0, Ordering::SeqCst); 0 };
+    let espera = (3000u32 << falhas.min(7)).min(300_000);
+    log!("voz: a escuta da palavra parou sozinha ({}); de novo em {} s", fim.load(Ordering::SeqCst), espera / 1000);
+    Ok(espera)
 }
+static PAL_FALHAS: AtomicU32 = AtomicU32::new(0);
 /// escuta contínua só do nome (gramática local): `msg` para `to` ao ouvir
 pub fn palavra(to: HWND, msg: u32, nome: &str) {
     limpa_temporarios();

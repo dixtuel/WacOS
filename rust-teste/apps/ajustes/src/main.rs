@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use comum::app2d::{self, d2d, dw};
 use comum::campo::TextField;
@@ -648,8 +648,69 @@ fn half_disc(c: &Ctx, r: RectF, ink: Cor) {
 fn glass_rim(c: &Ctx, r: RectF, rad: f32, k: f32) {
     unsafe { comum::vidro::borda(&c.rt, r, rad, 1.0, c.dark, k, true, 1.0, -1.0, -1.0) }
 }
-/// quadradinho colorido com ícone branco (SF Symbol se houver)
-pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str) {
+fn settings_icons() -> &'static HashMap<String, String> {
+    static ICONS: OnceLock<HashMap<String, String>> = OnceLock::new();
+    ICONS.get_or_init(|| {
+        let dir = install_dir().join("icones").join("ajustes-mac");
+        std::fs::read_dir(dir).into_iter().flatten().filter_map(|entry| {
+            let path = entry.ok()?.path();
+            if !path.extension()?.eq_ignore_ascii_case("png") || !path.is_file() {
+                return None;
+            }
+            Some((path.file_stem()?.to_str()?.to_string(), path.to_str()?.to_string()))
+        }).collect()
+    })
+}
+
+fn personal_layout() -> bool {
+    golden() && !settings_icons().is_empty()
+}
+
+fn icon_path<'a>(icons: &'a HashMap<String, String>, id: &str, symbol: &str) -> Option<&'a str> {
+    icons.get(id).or_else(|| {
+        if symbol.is_empty() { None } else { icons.get(&format!("sym-{symbol}")) }
+    }).map(String::as_str)
+}
+
+fn draw_settings_icon(c: &Ctx, r: RectF, id: &str, symbol: &str) -> bool {
+    let Some(path) = icon_path(settings_icons(), id, symbol) else { return false };
+    let (mut dpi_x, mut dpi_y) = (0.0, 0.0);
+    unsafe { c.rt.GetDpi(&mut dpi_x, &mut dpi_y) };
+    let size = ((r.right - r.left) * dpi_x / 96.0).round().max(1.0) as u32;
+    let Some(bitmap) = bitmap_cached(format!("settings|{path}|{size}"), move || decode_pixels(path, size, true)) else {
+        return false;
+    };
+    unsafe { c.rt.DrawBitmap(&bitmap, Some(&r), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None) };
+    true
+}
+
+fn dark_symbol_color(color: u32) -> Cor {
+    gg_rgb(match color {
+        C_BLUE => 0x3E8DEF,
+        C_GREEN => 0x65C965,
+        C_GRAY => 0x9A9A9F,
+        C_RED => 0xE4504B,
+        C_PINK => 0xE34860,
+        C_INDIGO => 0x6C78EE,
+        C_CYAN | C_TEAL => 0x6CCFEF,
+        C_PURPLE => 0xB26FEA,
+        C_ORANGE => 0xEE9A3C,
+        _ => {
+            let k = gg_rgb(color);
+            if 0.2126 * k.r + 0.7152 * k.g + 0.0722 * k.b < 0.25 {
+                0xF1F1F1
+            } else {
+                return col(k.r * 0.85 + 0.08, k.g * 0.85 + 0.08, k.b * 0.85 + 0.08, 1.0);
+            }
+        }
+    })
+}
+
+unsafe fn intelligence_gradient(c: &Ctx, r: RectF) -> Option<ID2D1LinearGradientBrush> {
+    gradient(c, &[(0.0, col(1.0, 0.78, 0.25, 1.0)), (0.3, col(1.0, 0.5, 0.2, 1.0)), (0.55, col(1.0, 0.3, 0.5, 1.0)), (0.78, col(0.7, 0.38, 1.0, 1.0)), (1.0, col(0.22, 0.52, 1.0, 1.0))], pt(r.left, r.top), pt(r.right, r.bottom))
+}
+
+pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str, id: &str) {
     let w_ = r.right - r.left;
     unsafe {
         // Tahoe: os ícones seguem Aparência > Estilo de ícones e widgets (Escuro, Transparente, Tingido)
@@ -663,28 +724,31 @@ pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str) {
             return;
         }
         if est == "escuro" || est == "tingido" {
-            let mut ink = col(1.0, 1.0, 1.0, 1.0);
-            if est == "escuro" {
-                fill_rr(c, r, w_ * 0.24, col(0.17, 0.17, 0.18, 1.0));
-                let k = gg_rgb(color);
-                ink = col((k.r * 1.15 + 0.08).min(1.0), (k.g * 1.15 + 0.08).min(1.0), (k.b * 1.15 + 0.08).min(1.0), 1.0);
+            let ink = if est == "escuro" {
+                if draw_settings_icon(c, r, id, symbol) {
+                    return;
+                }
+                let stops = [(0.0, gg_rgb(0x1F1F1E)), (1.0, gg_rgb(0x10100F))];
+                if let Some(bg) = gradient(c, &stops, pt(0.0, r.top), pt(0.0, r.bottom)) {
+                    c.rt.FillRoundedRectangle(&rr(r, w_ * 0.24, w_ * 0.24), &bg);
+                } else {
+                    fill_rr(c, r, w_ * 0.24, gg_rgb(0x171717));
+                }
+                dark_symbol_color(color)
             } else {
                 let acc = accent();
-                fill_rr(c, r, w_ * 0.24, if est == "tingido" {
-                    col(acc.r, acc.g, acc.b, if c.dark { 0.62 } else { 0.72 })
-                } else if c.dark {
-                    col(1.0, 1.0, 1.0, 0.14)
-                } else {
-                    col(1.0, 1.0, 1.0, 0.55)
-                });
+                fill_rr(c, r, w_ * 0.24, col(acc.r, acc.g, acc.b, if c.dark { 0.62 } else { 0.72 }));
                 glass_rim(c, r, w_ * 0.24, 1.0);
-                if est == "transparente" && !c.dark {
-                    ink = col(0.3, 0.3, 0.33, 1.0);
-                }
-            }
+                col(1.0, 1.0, 1.0, 1.0)
+            };
             let m = w_ * 0.19;
             c.br.SetColor(&ink);
-            if !symbol.is_empty() && simbolo::draw(&c.rt, symbol, rf(r.left + m, r.top + m, r.right - m, r.bottom - m), &brush(c)) {
+            let pen = if est == "escuro" && symbol == "apple.intelligence" {
+                intelligence_gradient(c, r).and_then(|g| g.cast().ok()).unwrap_or_else(|| brush(c))
+            } else {
+                brush(c)
+            };
+            if !symbol.is_empty() && simbolo::draw(&c.rt, symbol, rf(r.left + m, r.top + m, r.right - m, r.bottom - m), &pen) {
                 return;
             }
             if glyph == 1 {
@@ -696,17 +760,12 @@ pub fn tile(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str) {
             }
             return;
         }
-        if a().tahoe && est == "transparente" {
-            tile_clear(c, r, glyph, symbol); // Tahoe, estilo transparente: o símbolo na cor do texto, sem o quadradinho
-            return;
-        }
         // quadradinho com gradiente leve (mais claro em cima), como os ícones do Ajustes do Mac
         let apple_ai = symbol == "apple.intelligence";
         let base = gg_rgb(color);
         let top = col((base.r * 1.08 + 0.05).min(1.0), (base.g * 1.08 + 0.05).min(1.0), (base.b * 1.08 + 0.05).min(1.0), 1.0);
         let lg = if apple_ai {
-            // o degradê do Apple Intelligence, na diagonal
-            gradient(c, &[(0.0, col(1.0, 0.78, 0.25, 1.0)), (0.3, col(1.0, 0.5, 0.2, 1.0)), (0.55, col(1.0, 0.3, 0.5, 1.0)), (0.78, col(0.7, 0.38, 1.0, 1.0)), (1.0, col(0.22, 0.52, 1.0, 1.0))], pt(r.left, r.top), pt(r.right, r.bottom))
+            intelligence_gradient(c, r)
         } else {
             gradient(c, &[(0.0, top), (1.0, base)], pt(0.0, r.top), pt(0.0, r.bottom))
         };
@@ -755,9 +814,6 @@ fn tile_clear(c: &Ctx, r: RectF, glyph: u16, symbol: &str) {
         }
     }
 }
-fn tile_any(c: &Ctx, r: RectF, glyph: u16, color: u32, symbol: &str) {
-    tile(c, r, glyph, color, symbol);
-}
 
 // ================= imagens (miniaturas de fundo de tela, foto da conta, ícones do Leopard)
 struct BmpResult {
@@ -779,6 +835,34 @@ fn load_pixels(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
             }
         }
     }
+    decode_pixels(path, max_px, false)
+}
+
+fn icon_bounds(side: u32, pixels: &[u8]) -> Option<WICRect> {
+    if !(1..=1024).contains(&side) || pixels.len() != (side * side * 4) as usize {
+        return None;
+    }
+    let (mut left, mut top, mut right, mut bottom) = (side, side, 0, 0);
+    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        if pixel[3] < 128 {
+            continue;
+        }
+        let (x, y) = (i as u32 % side, i as u32 / side);
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(x + 1);
+        bottom = bottom.max(y + 1);
+    }
+    if left >= right || top >= bottom {
+        return None;
+    }
+    let size = (right - left).max(bottom - top);
+    let x = (left + right).saturating_sub(size) / 2;
+    let y = (top + bottom).saturating_sub(size) / 2;
+    Some(WICRect { X: x.min(side - size) as i32, Y: y.min(side - size) as i32, Width: size as i32, Height: size as i32 })
+}
+
+fn decode_pixels(path: &str, max_px: u32, trim_icon: bool) -> Option<(u32, u32, Vec<u8>)> {
     unsafe {
         let f: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
         let p = wz(path);
@@ -786,10 +870,27 @@ fn load_pixels(path: &str, max_px: u32) -> Option<(u32, u32, Vec<u8>)> {
         let fr = dec.GetFrame(0).ok()?;
         let (mut w0, mut h0) = (0, 0);
         fr.GetSize(&mut w0, &mut h0).ok()?;
+        let source: IWICBitmapSource = if trim_icon {
+            if w0 != h0 || !(1..=1024).contains(&w0) {
+                return None;
+            }
+            let rgba = f.CreateFormatConverter().ok()?;
+            rgba.Initialize(&fr, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
+            let mut pixels = vec![0; (w0 * h0 * 4) as usize];
+            rgba.CopyPixels(std::ptr::null(), w0 * 4, &mut pixels).ok()?;
+            let bounds = icon_bounds(w0, &pixels)?;
+            let crop = f.CreateBitmapClipper().ok()?;
+            crop.Initialize(&rgba, &bounds).ok()?;
+            w0 = bounds.Width as u32;
+            h0 = bounds.Height as u32;
+            crop.cast().ok()?
+        } else {
+            fr.cast().ok()?
+        };
         let k = (max_px as f32 / w0.max(h0) as f32).min(1.0);
         let (w1, h1) = (((w0 as f32 * k) as u32).max(1), ((h0 as f32 * k) as u32).max(1));
         let sc = f.CreateBitmapScaler().ok()?;
-        sc.Initialize(&fr, w1, h1, WICBitmapInterpolationModeFant).ok()?;
+        sc.Initialize(&source, w1, h1, WICBitmapInterpolationModeFant).ok()?;
         let cv = f.CreateFormatConverter().ok()?;
         cv.Initialize(&sc, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom).ok()?;
         let mut px = vec![0u8; (w1 * h1 * 4) as usize];
@@ -996,7 +1097,11 @@ fn colors() -> Pal {
         p.group = if dark { col(1.0, 1.0, 1.0, 0.088) } else { col(0.0, 0.0, 0.0, 0.031) };
         p.divider = if dark { col(0.0, 0.0, 0.0, 0.5) } else { col(0.0, 0.0, 0.0, 0.06) };
         if a().win_active {
-            p.side_sel = accent();
+            p.side_sel = if dark && personal_layout() && setting("destaque", "azul") == "azul" {
+                gg_rgb(0x3478F6)
+            } else {
+                accent()
+            };
         }
         return p;
     }
@@ -1575,11 +1680,13 @@ fn draw_row(c: &Ctx, r: &Row, rr_: RectF, gi: usize, ri: usize) {
     if r.icon != 0 {
         let cy = if r.detail.is_empty() { (rr_.top + rr_.bottom) / 2.0 } else { rr_.top + 21.0 };
         let sym = symbol_for(&r.label);
-        if a().tahoe && setting("estilo_icones", "padrao") == "transparente" {
-            tile_clear(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0), r.icon, &sym);
-        } else {
-            tile_any(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0), r.icon, r.icon_color, &sym);
-        }
+        let id = match r.label.as_str() {
+            "VPN" => "vpn",
+            "AirDrop e Continuidade" => "sym-airplay.audio",
+            "Time Machine" => "sym-clock.arrow.trianglehead.counterclockwise.rotate.90",
+            _ => "",
+        };
+        tile(c, rf(x, cy - 11.0, x + 22.0, cy + 11.0), r.icon, r.icon_color, &sym, id);
         x += 32.0;
     }
     // área à direita (controle), para o rótulo não passar por cima
@@ -1747,12 +1854,23 @@ fn leo_popup_box(c: &Ctx, b: RectF, cy: f32) {
 }
 
 // ================= Barra lateral
+/// semaforos_direita=1: a faixa dos três botões é a da direita, com a mesma largura espelhada
+fn faixa_x(p: Ponto, x0: f32, x1: f32) -> bool {
+    let (cw, _) = client_dip();
+    if semaforo::direita() {
+        p.x >= cw - x1 && p.x < cw - x0
+    } else {
+        p.x >= x0 && p.x < x1
+    }
+}
 fn draw_lights(c: &Ctx) {
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     let lit = a().win_active || a().hover_lights;
     let dark = a().dark;
+    let (cw, _) = client_dip();
     for k in 0..3 {
-        let p = pt(23.0 + k as f32 * 23.0, 25.0); // padrão do projeto: 14 pt, 23 entre centros
+        // padrão do projeto: 14 pt, 23 entre centros; semaforos_direita=1 espelha para a direita
+        let p = pt(semaforo::luz_x(k as i32, cw, 23.0, 23.0), 25.0);
         unsafe {
             fill_ellipse(c, p, 7.0, if lit {
                 on[k]
@@ -1860,24 +1978,29 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     // conta (no topo, como "Iniciar sessão com sua Conta Apple")
     if a().search.is_empty() {
         let inf = sistema::about();
+        // mesma coluna dos ícones da lista (centro = ícone) e o nome começa onde começa o texto dos itens
+        let row_l = if tahoe && !golden() { 13.0 } else { 10.0 };
+        let icon_cx = row_l + 8.0 + 10.0;
+        let text_x = icon_cx + 10.0 + 8.0;
         let ar = rf(10.0, y, m.side_w - 10.0, y + ACCOUNT_H);
-        let mc = pt(30.0, y + ACCOUNT_H / 2.0);
+        let mc = pt(icon_cx, y + ACCOUNT_H / 2.0);
+        let ra = 11.0;
         unsafe {
             match account_picture() {
-                Some(pic) if push_ellipse(c, mc, 17.0) => {
-                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+                Some(pic) if push_ellipse(c, mc, ra) => {
+                    c.rt.DrawBitmap(&pic, Some(&rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                     c.rt.PopLayer();
                 }
-                _ if modo_foto() => paginas::avatar_exemplo(c, mc, 17.0),
+                _ if modo_foto() => paginas::avatar_exemplo(c, mc, ra),
                 _ => {
-                    fill_ellipse(c, mc, 17.0, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
-                    text(c, &g1(0xE77B), rf(mc.x - 17.0, mc.y - 17.0, mc.x + 17.0, mc.y + 17.0), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
+                    fill_ellipse(c, mc, ra, if dark { col(0.55, 0.55, 0.58, 1.0) } else { col(0.62, 0.62, 0.65, 1.0) });
+                    text(c, &g1(0xE77B), rf(mc.x - ra, mc.y - ra, mc.x + ra, mc.y + ra), &c.glyph, col(1.0, 1.0, 1.0, 1.0));
                 }
             }
         }
-        text(c, &inf.full_name, rf(54.0, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
+        text(c, &inf.full_name, rf(text_x, y + 8.0, m.side_w - 12.0, y + 26.0), &a().f.bold.clone(), pal.text);
         // como no Mac (pedido de 05/12/2026): "Conta Apple" embaixo do nome, sem falar em Windows
-        text(c, "Conta Apple", rf(54.0, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
+        text(c, "Conta Apple", rf(text_x, y + 25.0, m.side_w - 12.0, y + 41.0), &a().f.body.clone(), pal.text2);
         a().hits.push(hit(H::Account, ar, -1, -1));
         y += ACCOUNT_H + 10.0;
     } else {
@@ -1887,6 +2010,7 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
     let mut last_group = -100;
     let side_f = a().f.side.clone();
     let searching = !a().search.is_empty();
+    let inset = if personal_layout() { 4.0 } else { 8.0 };
     for &i in &a().side_visible.clone() {
         let it = &items[i];
         if !searching && last_group != -100 && it.group != last_group {
@@ -1894,6 +2018,10 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
         }
         last_group = it.group;
         let r = if tahoe && !golden() { rf(13.0, y, m.side_w - 8.0, y + m.side_row) } else { rf(10.0, y, m.side_w - 10.0, y + m.side_row) };
+        if r.bottom <= 0.0 || r.top >= hh {
+            y += m.side_row;
+            continue;
+        }
         let sel = i as i32 == cur;
         let sel_r = if golden() {
             8.0
@@ -1917,17 +2045,12 @@ fn draw_sidebar(c0: &Ctx, pal: &Pal, hh: f32) {
         a().tile_bare = true;
         // centrado na linha (28 no Sequoia, 32 no Tahoe: o ícone ficava 2 px acima do nome, issue #259)
         let icon_size = 20.0;
-        let inset = 8.0;
         let ty = (r.top + r.bottom - icon_size) / 2.0;
         let icon_left = r.left + inset;
         let icon = rf(icon_left, ty, icon_left + icon_size, ty + icon_size);
-        if tahoe && setting("estilo_icones", "padrao") == "transparente" {
-            tile_clear(c, icon, it.glyph, &sym);
-        } else {
-            tile(c, icon, it.glyph, it.color, &sym);
-        }
+        tile(c, icon, it.glyph, it.color, &sym, &it.id);
         a().tile_bare = false;
-        text(c, &it.name, rf(icon.right + inset, r.top, r.right - inset, r.bottom), &side_f, if sel { pal.side_sel_text } else { pal.text });
+        text(c, &it.name, rf(icon.right + 8.0, r.top, r.right - inset, r.bottom), &side_f, if sel { pal.side_sel_text } else { pal.text });
         a().hits.push(hit(H::Side, r, i as i32, -1));
         y += m.side_row;
     }
@@ -2294,7 +2417,7 @@ fn render_leopard(rt: &ID2D1RenderTarget) {
     leo_text(&c, &title, rf(80.0, 0.0, sw - 80.0, 22.0), &lf_t, col(0.0, 0.0, 0.0, if a().win_active { 0.85 } else { 0.45 }), true);
     let on = semaforo::pick([col(1.0, 0.373, 0.341, 1.0), col(0.996, 0.737, 0.18, 1.0), col(0.157, 0.784, 0.251, 1.0)], semaforo::Kind::Fill);
     for k in 0..3 {
-        let p = pt(14.5 + k as f32 * 21.0, 11.0);
+        let p = pt(semaforo::luz_x(k as i32, sw, 14.5, 21.0), 11.0);
         unsafe {
             fill_ellipse(&c, p, 7.0, if a().win_active || a().hover_lights { on[k] } else { col(0.75, 0.75, 0.75, 1.0) });
             semaforo::gloss(rt, p, 7.0, &br);
@@ -3036,7 +3159,7 @@ fn hit_test_nc(h: HWND, l: LPARAM) -> LRESULT {
             }
             return LRESULT(HTCAPTION as isize);
         }
-        let lights = d.x >= 10.0 && d.x < 76.0 && d.y < 40.0;
+        let lights = faixa_x(d, 10.0, 76.0) && d.y < 40.0;
         let arrows = d.x >= m.side_w + 10.0 && d.x < m.side_w + 84.0 && d.y < m.tool_h;
         if !lights && !arrows && d.y < m.tool_h - 4.0 && (d.x >= m.side_w || d.y < m.search_y - 4.0) {
             return LRESULT(HTCAPTION as isize);
@@ -3345,8 +3468,8 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                     a().barra_hover = nb;
                     invalidate();
                 }
-                let hl = p.x >= 10.0 && p.x < 84.0 && p.y < 40.0;
-                ampliacao::verde(h, hl && (58.0..81.0).contains(&p.x));
+                let hl = faixa_x(p, 10.0, 84.0) && p.y < 40.0;
+                ampliacao::verde(h, hl && faixa_x(p, 58.0, 81.0));
                 if hl != a().hover_lights {
                     a().hover_lights = hl;
                     invalidate();
@@ -3973,6 +4096,46 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_icon_tests {
+    use super::*;
+
+    #[test]
+    fn matches_sidebar_ids_before_page_symbols() {
+        let icons = HashMap::from([
+            ("geral".into(), "general.png".into()),
+            ("sym-gearshape.fill".into(), "gear.png".into()),
+            ("sym-gear.badge".into(), "update.png".into()),
+        ]);
+        assert_eq!(icon_path(&icons, "geral", "gearshape.fill").unwrap(), "general.png");
+        assert_eq!(icon_path(&icons, "", &symbol_for("Atualização de Software")).unwrap(), "update.png");
+        assert!(icon_path(&icons, "ilha", "menubar.dock.rectangle").is_none());
+    }
+
+    #[test]
+    fn both_png_margins_fill_the_same_tile_without_the_shadow() {
+        for (x, y, width) in [(7, 8, 114), (12, 12, 104)] {
+            let mut pixels = vec![0; 128 * 128 * 4];
+            for row in y..y + width {
+                for col in x..x + width {
+                    pixels[(row * 128 + col) * 4 + 3] = 255;
+                }
+            }
+            pixels[3] = 27;
+            let crop = icon_bounds(128, &pixels).unwrap();
+            assert_eq!((crop.X, crop.Y, crop.Width, crop.Height), (x as i32, y as i32, width as i32, width as i32));
+        }
+    }
+
+    #[test]
+    fn empty_files_fall_back_to_visible_dark_symbols() {
+        assert!(icon_bounds(128, &[]).is_none());
+        assert!(icon_bounds(32, &[0; 32 * 32 * 4]).is_none());
+        let ink = dark_symbol_color(0x1C1C1E);
+        assert!(ink.r > 0.9 && ink.g > 0.9 && ink.b > 0.9);
     }
 }
 
