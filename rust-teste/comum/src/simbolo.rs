@@ -122,6 +122,14 @@ unsafe fn carregar_parte(f: &ID2D1Factory, nome: &str, secundarias: &[usize], pa
 }
 
 /// Desenha o símbolo centralizado em `caixa` (mantendo a proporção). false se o .svg não existir.
+/// a largura do símbolo que o `draw` desenha com a altura `h` (a caixa justa, sem sobra dos lados); None sem o .svg
+pub unsafe fn largura(f: &ID2D1Factory, nome: &str, h: f32) -> Option<f32> {
+    let chave = (f.as_raw() as usize, nome.to_string());
+    let cache = CACHE.get().get_or_insert_with(HashMap::new);
+    let s = cache.entry(chave).or_insert_with(|| carregar(f, nome));
+    let g = s.as_ref()?.geo.GetBounds(None).ok()?;
+    Some((g.right - g.left).max(1.0) * h / (g.bottom - g.top).max(1.0))
+}
 pub unsafe fn draw(rt: &ID2D1RenderTarget, nome: &str, caixa: RectF, b: &ID2D1Brush) -> bool {
     if nome.is_empty() {
         return false;

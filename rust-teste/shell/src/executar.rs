@@ -11,7 +11,7 @@
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use comum::campo::TextField;
 use comum::windows::core::*;
@@ -62,6 +62,7 @@ pub enum Tipo {
     Pasta,
     Arquivo,
     Site,
+    Programa,
 }
 pub struct Sug {
     /// o que vai para o campo (o caminho como foi digitado, com as %VARIÁVEIS%)
@@ -87,8 +88,10 @@ struct S {
     hover_linha: i32,
     hover: i32,
     press: i32,
-    /// 0 = Procurar…, 1 = Cancelar, 2 = Abrir
-    btn: [RectF; 3],
+    /// 0 = Procurar…, 1 = ×, 2 = Histórico, 3 = Como administrador
+    btn: [RectF; 4],
+    admin: bool,
+    menu_aberto: bool,
     open_at: f64,
     caret_on: bool,
     visivel: bool,
@@ -109,6 +112,7 @@ fn g() -> &'static mut S {
 }
 static GERACAO: AtomicU64 = AtomicU64::new(0);
 static RESULTADO: Mutex<Option<(u64, String, Vec<Sug>)>> = Mutex::new(None);
+static PATH_CMDS: OnceLock<Vec<String>> = OnceLock::new();
 
 pub fn ligado() -> bool {
     shell::setting("executar_mac", "0") == "1" && !liquid::leopard()
@@ -154,6 +158,20 @@ fn raio_linha() -> f32 {
 
 // ---------------------------------------------------------------- texto, caminhos e histórico (sem janela; testados)
 
+/// %VARIÁVEIS% sem mexer em barras (para argumentos de linha de comando)
+pub fn expandir_env(t: &str) -> String {
+    if !t.contains('%') {
+        return t.to_string();
+    }
+    let src = wz(t);
+    let mut buf = vec![0u16; 4096];
+    let n = unsafe { comum::windows::Win32::System::Environment::ExpandEnvironmentStringsW(pc(&src), Some(&mut buf)) };
+    if n > 0 && (n as usize) <= buf.len() {
+        from_w(&buf)
+    } else {
+        t.to_string()
+    }
+}
 /// %VARIÁVEIS%, ~ no começo e / viram o caminho do Windows
 pub fn expandir(t: &str) -> String {
     let mut t = t.trim().to_string();
@@ -165,17 +183,7 @@ pub fn expandir(t: &str) -> String {
     if !t.contains("://") {
         t = t.replace('/', "\\");
     }
-    if !t.contains('%') {
-        return t;
-    }
-    let src = wz(&t);
-    let mut buf = vec![0u16; 4096];
-    let n = unsafe { comum::windows::Win32::System::Environment::ExpandEnvironmentStringsW(pc(&src), Some(&mut buf)) };
-    if n > 0 && (n as usize) <= buf.len() {
-        from_w(&buf)
-    } else {
-        t
-    }
+    expandir_env(&t)
 }
 /// o texto digitado separado em (pasta como foi digitada, começo do nome); None sem barra (só o histórico)
 pub fn dividir(t: &str) -> Option<(String, String)> {
@@ -226,6 +234,61 @@ pub fn historico() -> Vec<String> {
         let _ = RegCloseKey(k);
     }
     v
+}
+/// calcula o slot ('a'..='z') e a nova MRUList ao registrar `comando` no RunMRU
+pub fn atualizar_mru_ordem(entradas: &[(u8, String)], comando: &str) -> (u8, String) {
+    let slot = entradas
+        .iter()
+        .find(|(_, v)| v.eq_ignore_ascii_case(comando))
+        .map(|(s, _)| *s)
+        .or_else(|| (b'a'..=b'z').find(|s| !entradas.iter().any(|(u, _)| u == s)))
+        .or_else(|| entradas.last().map(|(s, _)| *s))
+        .unwrap_or(b'a');
+    let ordem: String = std::iter::once(slot)
+        .chain(entradas.iter().map(|(u, _)| *u).filter(|u| *u != slot))
+        .map(char::from)
+        .collect();
+    (slot, ordem)
+}
+/// grava `comando` no histórico RunMRU do Windows (usado quando executa direto como administrador)
+pub fn gravar_mru(comando: &str) {
+    let comando = comando.trim();
+    if comando.is_empty() {
+        return;
+    }
+    let mut k = HKEY::default();
+    let sub = wz("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\RunMRU");
+    unsafe {
+        if RegCreateKeyExW(HKEY_CURRENT_USER, pc(&sub), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_QUERY_VALUE | KEY_SET_VALUE, None, &mut k, None).is_err() {
+            return;
+        }
+        let lista = reg_texto(k, "MRUList").unwrap_or_default();
+        let mut entradas: Vec<(u8, String)> = Vec::new();
+        for slot in lista.bytes().filter(u8::is_ascii_lowercase) {
+            if entradas.iter().any(|(u, _)| *u == slot) {
+                continue;
+            }
+            let nome = [slot as u16, 0];
+            if let Some(v) = reg_texto(k, &String::from_utf16_lossy(&nome[..1])) {
+                let v = v.strip_suffix("\\1").unwrap_or(&v).to_string();
+                if !v.is_empty() {
+                    entradas.push((slot, v));
+                }
+            }
+        }
+        let (slot, ordem) = atualizar_mru_ordem(&entradas, comando);
+        let set = |nome: &str, valor: &str| {
+            let n = wz(nome);
+            let v = wz(valor);
+            let bytes = std::slice::from_raw_parts(v.as_ptr().cast::<u8>(), v.len() * 2);
+            RegSetValueExW(k, pc(&n), 0, REG_SZ, Some(bytes)).is_ok()
+        };
+        let slot_nome = String::from(slot as char);
+        if set(&slot_nome, &format!("{comando}\\1")) {
+            let _ = set("MRUList", &ordem);
+        }
+        let _ = RegCloseKey(k);
+    }
 }
 fn e_site(t: &str) -> bool {
     let l = t.trim().to_lowercase();
@@ -283,11 +346,57 @@ pub fn itens_da_pasta(dir_real: &str, pre: &str, max: usize) -> Vec<(String, boo
     v.truncate(max);
     v
 }
-/// as sugestões para o texto digitado: o histórico que começa com ele (vazio: o histórico todo) e, com uma barra no
-/// texto, os itens daquela pasta. Sem ícones (vêm depois).
-pub fn sugestoes(t: &str, hist: &[String]) -> Vec<(String, Tipo)> {
+fn extensoes_path() -> Vec<String> {
+    std::env::var("PATHEXT")
+        .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into())
+        .split(';')
+        .filter(|e| e.starts_with('.'))
+        .map(|e| e.to_ascii_lowercase())
+        .collect()
+}
+fn comandos_do_path() -> &'static [String] {
+    PATH_CMDS.get_or_init(|| {
+        let exts = extensoes_path();
+        let mut nomes: Vec<String> = Vec::new();
+        let mut dirs: Vec<std::path::PathBuf> = Vec::new();
+        if let Some(sys) = std::env::var_os("SystemRoot").map(std::path::PathBuf::from) {
+            dirs.push(sys.join("System32"));
+            dirs.push(sys);
+        }
+        dirs.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
+        for dir in dirs {
+            let Ok(rd) = std::fs::read_dir(dir) else { continue };
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.extension()
+                    .and_then(|x| x.to_str())
+                    .is_some_and(|x| exts.contains(&format!(".{}", x.to_ascii_lowercase())))
+                    && e.file_type().is_ok_and(|k| !k.is_dir())
+                {
+                    if let Some(n) = p.file_name().and_then(|x| x.to_str()) {
+                        nomes.push(n.to_string());
+                    }
+                }
+            }
+        }
+        nomes.sort_by_cached_key(|n| n.to_lowercase());
+        nomes.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        nomes
+    })
+}
+fn mesmo_comando(a: &str, b: &str) -> bool {
+    if a.eq_ignore_ascii_case(b) {
+        return true;
+    }
+    let sa = std::path::Path::new(a).file_stem().and_then(|s| s.to_str());
+    let sb = std::path::Path::new(b).file_stem().and_then(|s| s.to_str());
+    matches!((sa, sb), (Some(x), Some(y)) if x.eq_ignore_ascii_case(y) && (a.eq_ignore_ascii_case(y) || b.eq_ignore_ascii_case(x)))
+}
+/// as sugestões para o texto digitado: histórico RunMRU, pastas/arquivos do caminho ou executáveis do PATH
+pub fn sugestoes_com_path(t: &str, hist: &[String], path_cmds: &[String]) -> Vec<(String, Tipo)> {
     let mut v: Vec<(String, Tipo)> = Vec::new();
-    let tl = t.trim_start().to_lowercase();
+    let t_trim = t.trim_start();
+    let tl = t_trim.to_lowercase();
     for h in hist {
         if v.len() >= MAX_SUGS {
             break;
@@ -297,7 +406,7 @@ pub fn sugestoes(t: &str, hist: &[String]) -> Vec<(String, Tipo)> {
             v.push((h.clone(), if e_site(h) { Tipo::Site } else { Tipo::Historico }));
         }
     }
-    if let Some((dir, pre)) = dividir(t.trim_start()) {
+    if let Some((dir, pre)) = dividir(t_trim) {
         let real = expandir(&dir);
         let cabe = MAX_SUGS.saturating_sub(v.len().min(2)); // o caminho manda: no máximo 2 do histórico antes dele
         v.truncate(MAX_SUGS - cabe);
@@ -308,8 +417,23 @@ pub fn sugestoes(t: &str, hist: &[String]) -> Vec<(String, Tipo)> {
             }
             v.push((texto, if pasta { Tipo::Pasta } else { Tipo::Arquivo }));
         }
+    } else if !t_trim.is_empty() && !e_site(t_trim) && !t_trim.contains(char::is_whitespace) && v.len() < MAX_SUGS {
+        for cmd in path_cmds {
+            if v.len() >= MAX_SUGS {
+                break;
+            }
+            let cl = cmd.to_lowercase();
+            if cl.starts_with(&tl) && cl != tl && !v.iter().any(|x| mesmo_comando(&x.0, cmd)) {
+                v.push((cmd.clone(), Tipo::Programa));
+            }
+        }
     }
     v
+}
+/// as sugestões para o texto digitado: o histórico que começa com ele (vazio: o histórico todo) e, com uma barra no
+/// texto, os itens daquela pasta. Sem ícones (vêm depois).
+pub fn sugestoes(t: &str, hist: &[String]) -> Vec<(String, Tipo)> {
+    sugestoes_com_path(t, hist, &[])
 }
 /// o caminho de verdade de uma sugestão do histórico (o programa da linha), para o ícone
 fn caminho_do_programa(t: &str) -> Option<String> {
@@ -356,7 +480,8 @@ fn pedir(t: String) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         }
         let hist = historico();
-        let lista = sugestoes(&t, &hist);
+        let path_cmds = if t.trim().is_empty() { &[][..] } else { comandos_do_path() };
+        let lista = sugestoes_com_path(&t, &hist, path_cmds);
         let mut out: Vec<Sug> = Vec::new();
         for (texto, tipo) in lista {
             if GERACAO.load(Ordering::SeqCst) != gen {
@@ -364,7 +489,7 @@ fn pedir(t: String) {
             }
             let alvo = match tipo {
                 Tipo::Pasta | Tipo::Arquivo => Some(expandir(&texto)),
-                Tipo::Historico => caminho_do_programa(&texto),
+                Tipo::Historico | Tipo::Programa => caminho_do_programa(&texto),
                 Tipo::Site => None,
             };
             let img = alvo.and_then(|p| ui::shell_image(&p, 32, true));
@@ -408,18 +533,22 @@ fn painel_h() -> f32 {
     H
 }
 fn campo_rect() -> RectF {
-    rf(18.0, 0.0, W - 76.0, CAMPO_H)
+    rf(18.0, 0.0, W - 102.0, CAMPO_H)
 }
 fn linha_rect(i: usize) -> RectF {
     let y = 68.0 + i as f32 * LINHA;
     rf(10.0, y, W - 10.0, y + LINHA)
 }
-/// os dois botões redondos do campo: Procurar… (pasta) e o × (limpa; vazio, fecha)
+/// botões do campo (histórico, procurar, limpar/fechar) e a pílula "Executar como administrador"
 fn pos_botoes(_h: f32) {
     let st = g();
+    st.btn[2] = rf(W - 92.0, 7.0, W - 72.0, 27.0);
     st.btn[0] = rf(W - 66.0, 7.0, W - 46.0, 27.0);
     st.btn[1] = rf(W - 34.0, 7.0, W - 14.0, 27.0);
-    st.btn[2] = rf(0.0, 0.0, 0.0, 0.0);
+    let tf_admin = fmt(11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
+    let tw = largura(&tr("Executar como administrador"), &tf_admin);
+    let pw = (26.0 + tw + 10.0).min(W - 120.0);
+    st.btn[3] = rf(W - 14.0 - pw, 45.0, W - 14.0, 65.0);
 }
 fn fmt(size: f32, wt: DWRITE_FONT_WEIGHT, a: DWRITE_TEXT_ALIGNMENT) -> IDWriteTextFormat {
     let tf = ui::format(size, wt, false, a);
@@ -514,9 +643,9 @@ unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, _h: f32) {
     }
     br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.10) });
     dc.FillRectangle(&rf(0.0, CAMPO_H, W, CAMPO_H + 1.0), br);
-    // Procurar… (pasta) e o × num círculo cinza, à direita do campo
+    // Histórico (chevron), Procurar… (pasta) e o × num círculo cinza, à direita do campo
     pos_botoes(0.0);
-    for i in 0..2 {
+    for i in 0..3 {
         let r = st.btn[i];
         let c = pt((r.left + r.right) / 2.0, (r.top + r.bottom) / 2.0);
         let hv = st.hover == i as i32;
@@ -530,8 +659,35 @@ unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, _h: f32) {
                 br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.10) } else { col(0.0, 0.0, 0.0, 0.07) });
                 dc.FillEllipse(&ell(c, 11.0, 11.0), br);
             }
-            icone_simbolo(dc, br, "folder", rf(c.x - 8.0, c.y - 7.0, c.x + 8.0, c.y + 7.0), if dark { col(1.0, 1.0, 1.0, 0.60) } else { col(0.0, 0.0, 0.0, 0.50) });
+            let sym = if i == 2 { "chevron.down" } else { "folder" };
+            let ir = if i == 2 { rf(c.x - 5.5, c.y - 5.5, c.x + 5.5, c.y + 5.5) } else { rf(c.x - 8.0, c.y - 7.0, c.x + 8.0, c.y + 7.0) };
+            icone_simbolo(dc, br, sym, ir, if dark { col(1.0, 1.0, 1.0, 0.60) } else { col(0.0, 0.0, 0.0, 0.50) });
         }
+    }
+    // pílula "Executar como administrador" (sempre visível, mesmo sem sugestões)
+    {
+        let ar = st.btn[3];
+        let hv = st.hover == 3;
+        if st.admin {
+            br.SetColor(&acc);
+            dc.FillRoundedRectangle(&rr(ar, 10.0, 10.0), br);
+        } else {
+            br.SetColor(&if dark { col(1.0, 1.0, 1.0, if hv { 0.12 } else { 0.06 }) } else { col(0.0, 0.0, 0.0, if hv { 0.09 } else { 0.04 }) });
+            dc.FillRoundedRectangle(&rr(ar, 10.0, 10.0), br);
+        }
+        let acor = if st.admin {
+            col(1.0, 1.0, 1.0, 0.96)
+        } else if hv {
+            texto
+        } else {
+            fraco
+        };
+        icone_simbolo(dc, br, "shield.lefthalf.filled", rf(ar.left + 8.0, ar.top + 4.0, ar.left + 20.0, ar.bottom - 4.0), acor);
+        br.SetColor(&acor);
+        let tf_admin = fmt(11.5, DWRITE_FONT_WEIGHT_MEDIUM, DWRITE_TEXT_ALIGNMENT_LEADING);
+        dc.PushAxisAlignedClip(&rf(ar.left + 23.0, ar.top, ar.right - 8.0, ar.bottom), D2D1_ANTIALIAS_MODE_ALIASED);
+        txt(dc, br, &tr("Executar como administrador"), &tf_admin, rf(ar.left + 24.0, ar.top, ar.right - 8.0, ar.bottom));
+        dc.PopAxisAlignedClip();
     }
     if st.sugs.is_empty() {
         return;
@@ -539,7 +695,10 @@ unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, _h: f32) {
     // "Abrir:" (o "Go to:" do Mac) e as linhas
     br.SetColor(&fraco);
     let cab = if st.campo.is_empty() { tr("Recentes:") } else { tr("Abrir:") };
-    txt(dc, br, &cab, &fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING), rf(18.0, 46.0, W - 18.0, 66.0));
+    let cab_r = rf(18.0, 46.0, (st.btn[3].left - 8.0).max(20.0), 66.0);
+    dc.PushAxisAlignedClip(&cab_r, D2D1_ANTIALIAS_MODE_ALIASED);
+    txt(dc, br, &cab, &fmt(13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING), cab_r);
+    dc.PopAxisAlignedClip();
     let (tfr, tfb) = (fmt(15.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING), fmt(15.0, DWRITE_FONT_WEIGHT_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING));
     let digitado_l = if st.campo.is_empty() { String::new() } else { digitado.clone() };
     for i in 0..st.sugs.len().min(LINHAS) {
@@ -567,6 +726,7 @@ unsafe fn desenha(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, _h: f32) {
             let nome = match s_.tipo {
                 Tipo::Site => "globe",
                 Tipo::Pasta => "folder",
+                Tipo::Programa => "gearshape.fill",
                 _ => "clock.arrow.trianglehead.counterclockwise.rotate.90",
             };
             icone_simbolo(dc, br, nome, inflate(ir, -1.0), if on { cor } else { fraco });
@@ -707,6 +867,8 @@ fn take(dlg: HWND) {
     }
     st.target = dlg;
     st.esperando = false;
+    st.admin = false;
+    st.menu_aberto = false;
     // como o Windows: o último comando (ou o que ficou digitado), todo selecionado
     let inicial = if !st.ultimo.is_empty() { st.ultimo.clone() } else { historico().into_iter().next().unwrap_or_default() };
     st.campo.set_text(&inicial, true);
@@ -869,13 +1031,56 @@ fn roda_como_admin(texto: &str) {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     }
     let (prog, args) = separar_comando(texto, |c| std::path::Path::new(&expandir(c)).exists());
-    let (f, a) = (wz(&expandir(&prog)), wz(&expandir(&args)));
+    let (f, a) = (wz(&expandir(&prog)), wz(&expandir_env(&args)));
     let mut sei = SHELLEXECUTEINFOW { cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32, fMask: SEE_MASK_NOASYNC, lpVerb: w!("runas"), lpFile: pc(&f), lpParameters: if args.is_empty() { PCWSTR::null() } else { pc(&a) }, nShow: SW_SHOWNORMAL.0, ..Default::default() };
     unsafe {
-        if ShellExecuteExW(&mut sei).is_err() {
-            log!("executar: como administrador não abriu ({:?})", GetLastError());
+        match ShellExecuteExW(&mut sei) {
+            Ok(()) => gravar_mru(texto),
+            Err(e) => {
+                const CANCELLED: i32 = 0x8007_04C7u32 as i32;
+                if e.code().0 != CANCELLED {
+                    log!("executar: como administrador não abriu ({:?})", e);
+                }
+            }
         }
         CoUninitialize();
+    }
+}
+/// Abre o histórico RunMRU ancorado no campo de entrada (botão chevron ou Alt+Down)
+fn abrir_historico() {
+    let st = g();
+    if st.menu_aberto || !st.visivel {
+        return;
+    }
+    let hist = historico();
+    if hist.is_empty() {
+        return;
+    }
+    let atual = st.campo.string();
+    let items: Vec<ctxmenu::Item> = hist
+        .iter()
+        .enumerate()
+        .map(|(i, cmd)| ctxmenu::Item::new(cmd, (i + 1) as i32).checked(cmd.eq_ignore_ascii_case(&atual)))
+        .collect();
+    let k = sc();
+    let mut tl = POINT { x: (8.0 * k).round() as i32, y: 0 };
+    let mut br = POINT { x: ((W - 8.0) * k).round() as i32, y: (CAMPO_H * k).round() as i32 };
+    unsafe {
+        let _ = ClientToScreen(st.wnd, &mut tl);
+        let _ = ClientToScreen(st.wnd, &mut br);
+    }
+    let field = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
+    st.menu_aberto = true;
+    let chosen = ctxmenu::show_dropdown(st.wnd, field, &items, ui::dark());
+    st.menu_aberto = false;
+    frente();
+    if chosen > 0 {
+        if let Some(cmd) = hist.get((chosen - 1) as usize) {
+            st.campo.set_text(cmd, false);
+            let n = cmd.encode_utf16().count() as i32;
+            st.campo.select(n, n);
+            mudou_texto();
+        }
     }
 }
 /// Procurar…: o diálogo de abrir (o do Finder, com o DialogoMac ligado) numa thread, para o Shell não parar
@@ -952,7 +1157,7 @@ fn confere_espera() {
 // ---------------------------------------------------------------- entrada
 
 fn hit_botao(x: f32, y: f32) -> i32 {
-    (0..3).find(|&i| in_rect(&g().btn[i], x, y)).map(|i| i as i32).unwrap_or(-1)
+    (0..4).find(|&i| in_rect(&g().btn[i], x, y)).map(|i| i as i32).unwrap_or(-1)
 }
 fn hit_linha(x: f32, y: f32) -> i32 {
     (0..g().sugs.len()).find(|&i| in_rect(&linha_rect(i), x, y)).map(|i| i as i32).unwrap_or(-1)
@@ -984,10 +1189,11 @@ fn completar() {
 }
 unsafe fn tecla(vk: VIRTUAL_KEY) {
     let st = g();
-    let (shift, ctrl) = (GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0);
+    let (shift, ctrl, alt) = (GetKeyState(VK_SHIFT.0 as i32) < 0, GetKeyState(VK_CONTROL.0 as i32) < 0, GetKeyState(VK_MENU.0 as i32) < 0);
     match vk {
         VK_ESCAPE => cancelar(),
-        VK_RETURN => aceitar(ctrl && shift),
+        VK_RETURN => aceitar(st.admin || (ctrl && shift)),
+        VK_DOWN if alt => abrir_historico(),
         VK_DOWN => {
             if !st.sugs.is_empty() {
                 st.sel = (st.sel + 1).min(st.sugs.len() as i32 - 1);
@@ -1133,7 +1339,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 T_FORA => {
                     let _ = KillTimer(h, T_FORA);
                     let fg = GetForegroundWindow();
-                    if !st.visivel || st.procurando || fg == h {
+                    if !st.visivel || st.procurando || st.menu_aberto || fg == h {
                         return LRESULT(0);
                     }
                     if fg == st.target {
@@ -1211,7 +1417,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if li >= 0 {
                 st.sel = li;
                 if m == WM_LBUTTONDBLCLK {
-                    aceitar(false);
+                    let admin = st.admin || (GetKeyState(VK_CONTROL.0 as i32) < 0 && GetKeyState(VK_SHIFT.0 as i32) < 0);
+                    aceitar(admin);
                 } else {
                     paint();
                 }
@@ -1245,6 +1452,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if p >= 0 && hit_botao(x, y) == p {
                 match p {
                     0 => procurar(),
+                    2 => abrir_historico(),
+                    3 => st.admin = !st.admin,
                     // o ×: com texto, limpa (como no Mac); vazio, fecha
                     _ if !st.campo.is_empty() => {
                         st.campo.set_text("", false);
@@ -1421,5 +1630,38 @@ mod testes {
         // pasta que não existe: nada (sem travar)
         assert!(sugestoes("Z:\\nao\\existe\\x", &[]).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn sugestoes_com_comandos_do_path() {
+        let hist = vec!["notepad".to_string(), "cmd.exe".to_string()];
+        let path_cmds = vec!["calc.exe".to_string(), "cmd.exe".to_string(), "cmdkey.exe".to_string(), "notepad.exe".to_string()];
+        // completa prefixo do PATH sem duplicar o que já veio do histórico
+        let s = sugestoes_com_path("cm", &hist, &path_cmds);
+        assert_eq!(s, vec![("cmd.exe".to_string(), Tipo::Historico), ("cmdkey.exe".to_string(), Tipo::Programa)]);
+        let s = sugestoes_com_path("ca", &hist, &path_cmds);
+        assert_eq!(s, vec![("calc.exe".to_string(), Tipo::Programa)]);
+        // não sugere PATH quando há espaço, barra ou URL
+        assert!(sugestoes_com_path("ca /?", &hist, &path_cmds).is_empty());
+        assert!(sugestoes_com_path("C:\\ca", &hist, &path_cmds).is_empty());
+        assert!(sugestoes_com_path("https://ca", &hist, &path_cmds).is_empty());
+        // sem duplicar stem (notepad no histórico e notepad.exe no PATH)
+        let s = sugestoes_com_path("note", &hist, &path_cmds);
+        assert_eq!(s, vec![("notepad".to_string(), Tipo::Historico)]);
+    }
+    #[test]
+    fn atualiza_ordem_mru_e_reaproveita_slots() {
+        let entradas = vec![(b'b', "notepad".to_string()), (b'a', "cmd".to_string())];
+        assert_eq!(atualizar_mru_ordem(&entradas, "calc"), (b'c', "cba".to_string()));
+        assert_eq!(atualizar_mru_ordem(&entradas, "CMD"), (b'a', "ab".to_string()));
+        let cheio: Vec<(u8, String)> = (b'a'..=b'z').map(|s| (s, format!("app{s}"))).collect();
+        let (slot, ordem) = atualizar_mru_ordem(&cheio, "novo");
+        assert_eq!(slot, b'z');
+        assert!(ordem.starts_with('z'));
+        assert_eq!(ordem.len(), 26);
+    }
+    #[test]
+    fn expandir_env_preserva_barras_dos_argumentos() {
+        std::env::set_var("WACOS_TESTE_ARG", "valor");
+        assert_eq!(expandir_env("/c echo %WACOS_TESTE_ARG%"), "/c echo valor");
     }
 }

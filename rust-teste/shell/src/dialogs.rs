@@ -102,6 +102,23 @@ fn responde(dlg: HWND, ms: u64) -> bool {
         }
     }
 }
+/// As janelas de Salvar novas (o campo do nome num ComboBox dentro de FloatNotifySink) guardam o nome à parte: o
+/// WM_SETTEXT muda o que aparece, mas sem o CBN_EDITCHANGE que a digitação manda o OK devolve o nome antigo (Cisco
+/// Packet Tracer: "Salvar Como" com outro nome perguntava se substituía o arquivo original)
+fn avisa_edicao(edit: HWND) {
+    unsafe {
+        let combo = GetParent(edit).unwrap_or_default();
+        if combo.0.is_null() || class_of(combo) != "ComboBox" {
+            return;
+        }
+        let sink = GetParent(combo).unwrap_or_default();
+        if sink.0.is_null() || class_of(sink) != "FloatNotifySink" {
+            return;
+        }
+        let id = GetDlgCtrlID(combo) as usize & 0xFFFF;
+        let _ = SendMessageTimeoutW(sink, WM_COMMAND, WPARAM(id | ((CBN_EDITCHANGE as usize) << 16)), LPARAM(combo.0 as isize), SMTO_NORMAL, 3000, None);
+    }
+}
 /// escreve no campo e confere (até 5 vezes, esperando a janela ficar livre entre elas)
 fn poe_texto(dlg: HWND, edit: HWND, v: &str) -> bool {
     let vw = wz(v);
@@ -113,6 +130,7 @@ fn poe_texto(dlg: HWND, edit: HWND, v: &str) -> bool {
         unsafe {
             let _ = SendMessageTimeoutW(edit, WM_SETTEXT, WPARAM(0), LPARAM(vw.as_ptr() as isize), SMTO_NORMAL, 3000, None);
         }
+        avisa_edicao(edit);
         if text(edit) == v {
             return true;
         }

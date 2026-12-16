@@ -286,6 +286,9 @@ pub unsafe fn draw_columns_view(rt: &ID2D1RenderTarget, pal: &Palette, b: &ID2D1
     } else if k >= 0 {
         draw_preview(rt, pal, b, &items[k as usize], rf(rx, c.top, rx + col_lay::PREVIEW_W, c.bottom));
     }
+    if let Some((_, thumb)) = col_scrollbar() {
+        fill_rr(rt, b, thumb, 2.5, pal.text2);
+    }
 }
 
 // ---- Cover Flow (Leopard): fundo preto, a capa escolhida de frente no meio, as outras giradas ~70° para os lados

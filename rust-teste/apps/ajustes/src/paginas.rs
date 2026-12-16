@@ -32,6 +32,8 @@ use crate::{ask_text, bitmap_from_file, button_face, open_uri, push, rebuild, re
 pub const C_BLUE: u32 = 0x0A84FF;
 pub const C_GREEN: u32 = 0x34C759;
 pub const C_GRAY: u32 = 0x8E8E93;
+/// o cinza escuro dos ícones da Conta Apple no Sequoia
+pub const C_GRAY_ESCURO: u32 = 0x636366;
 pub const C_DARK: u32 = 0x2C2C2E;
 pub const C_RED: u32 = 0xFF3B30;
 pub const C_PINK: u32 = 0xFF2D55;
@@ -303,39 +305,52 @@ pub fn account_picture() -> Option<ID2D1Bitmap> {
 // ================= Conta
 pub fn conta() -> Page {
     let mut p = Page::default();
-    let head = custom(150.0, |c, rr| unsafe {
+    let head = custom(HEAD_H, |c, rr| unsafe {
         let inf = sys::about();
         let cx = (rr.left + rr.right) / 2.0;
-        let m = pt(cx, rr.top + 52.0);
+        // como no Sequoia (medido numa captura 2x): a foto tem 100 pt, o nome vem 9,5 pt abaixo dela e o e-mail logo depois
+        let ra = 50.0;
+        let m = pt(cx, rr.top + AV_TOP + ra);
         if let Some(pic) = account_picture() {
-            if push_ellipse(c, m, 40.0) {
-                c.rt.DrawBitmap(&pic, Some(&rf(m.x - 40.0, m.y - 40.0, m.x + 40.0, m.y + 40.0)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            if push_ellipse(c, m, ra) {
+                c.rt.DrawBitmap(&pic, Some(&rf(m.x - ra, m.y - ra, m.x + ra, m.y + ra)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
                 c.rt.PopLayer();
             }
         } else if crate::modo_foto() {
-            avatar_exemplo(c, m, 40.0);
+            avatar_exemplo(c, m, ra);
         } else {
             // sem foto da conta: a mesma silhueta do cabeçalho da barra lateral
-            fill_ellipse(c, m, 40.0, col(0.6, 0.6, 0.63, 1.0));
-            if let Some(gf) = cjk::format(app2d::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, 40.0, "pt-br") {
+            fill_ellipse(c, m, ra, col(0.6, 0.6, 0.63, 1.0));
+            if let Some(gf) = cjk::format(app2d::dw(), "Segoe MDL2 Assets", DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STYLE_NORMAL, ra, "pt-br") {
                 let _ = gf.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
                 let _ = gf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                text(c, &g1(0xE77B), rf(m.x - 40.0, m.y - 40.0, m.x + 40.0, m.y + 40.0), &gf, col(1.0, 1.0, 1.0, 1.0));
+                text(c, &g1(0xE77B), rf(m.x - ra, m.y - ra, m.x + ra, m.y + ra), &gf, col(1.0, 1.0, 1.0, 1.0));
             }
         }
         if let Some(tf) = display_fmt(20.0, DWRITE_FONT_WEIGHT_BOLD) {
             let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
-            text(c, &inf.full_name, rf(rr.left, rr.top + 100.0, rr.right, rr.top + 126.0), &tf, c.text);
+            text(c, &inf.full_name, rf(rr.left, rr.top + NOME_Y, rr.right, rr.top + NOME_Y + 26.0), &tf, c.text);
         }
         let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_CENTER);
-        text(c, &format!("{} · {}", inf.user, inf.computer), rf(rr.left, rr.top + 126.0, rr.right, rr.top + 144.0), &c.note, c.text2);
+        text(c, &format!("{} · {}", inf.user, inf.computer), rf(rr.left, rr.top + SUB_Y, rr.right, rr.top + SUB_Y + 18.0), &c.note, c.text2);
         let _ = comum::cjk::alinhar(&c.note, DWRITE_TEXT_ALIGNMENT_LEADING);
     });
     p.groups.push(plain(head));
-    p.groups.push(g0(vec![uri("Informações Pessoais", "ms-settings:yourinfo", 0xE77B, C_GRAY), uri("Início de Sessão e Segurança", "ms-settings:signinoptions", 0xE72E, C_GRAY), uri("E-mail e Contas", "ms-settings:emailandaccounts", '@' as u16, C_BLUE)]));
-    p.groups.push(g0(vec![uri("Família", "ms-settings:family-group", 0xE716, C_BLUE), uri("Backup do Windows (OneDrive)", "ms-settings:backup", 0xE753, C_CYAN)]));
+    p.groups.push(g0(vec![uri("Informações Pessoais", "ms-settings:yourinfo", 0xE779, C_GRAY_ESCURO), uri("Início de Sessão e Segurança", "ms-settings:signinoptions", 0xE72E, C_GRAY_ESCURO), uri("E-mail e Contas", "ms-settings:emailandaccounts", '@' as u16, C_BLUE)]));
+    // como no Mac (iCloud, Família, Mídia e Compras): OneDrive no lugar do iCloud e a biblioteca da Microsoft Store
+    p.groups.push(g0(vec![uri("Backup do Windows (OneDrive)", "ms-settings:backup", 0xE753, C_CYAN), uri("Família", "ms-settings:family-group", 0xE716, C_BLUE), uri("Mídia e Compras", "ms-windows-store://downloadsandupdates", 0xE719, C_BLUE)]));
+    // Dispositivos, como no Mac: este computador (só informação, sem clique)
+    let inf = sys::about();
+    let notebook = sys::has_battery().is_some();
+    let mut pc = Row { label: inf.computer.clone(), icon: if notebook { 0xE7F8 } else { 0xE977 }, icon_color: C_GRAY, ..Default::default() };
+    pc.detail = tr("Este PC");
+    p.groups.push(g(vec![pc], "Dispositivos", ""));
     p
 }
+const HEAD_H: f32 = 162.5;
+const AV_TOP: f32 = 4.0;
+const NOME_Y: f32 = 107.0;
+const SUB_Y: f32 = 134.5;
 
 // ================= Wi-Fi
 unsafe fn wifi_marks(c: &Ctx, rr: RectF, x: f32, signal: i32, secure: bool, strong: f32, mid: f32) {
@@ -706,8 +721,12 @@ fn upd_check() {
             // bin\versao.txt e a mais nova direto do GitHub
             let versao = std::fs::read_to_string(format!("{}\\versao.txt", bin_dir())).unwrap_or_default();
             u.atual = versao.trim_start_matches('\u{feff}').lines().next().unwrap_or("").trim().to_string();
-            // primeiro a release mais nova do GitHub; sem resposta ou sem release, o atualizacao.json do GitLab
-            let achou = [("api.github.com", "/repos/renzyxreal/WacOS/releases/latest"), ("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json")]
+            // Same order as the updater. The public manifest also works without the releases API.
+            let achou = [
+                ("api.github.com", "/repos/renzyxreal/WacOS/releases/latest"),
+                ("gitlab.com", "/renzyx/WacOS/-/raw/main/atualizacao.json"),
+                ("raw.githubusercontent.com", "/renzyxreal/WacOS/main/atualizacao.json"),
+            ]
                 .into_iter()
                 .filter_map(|(h, p)| comum::rede::get(h, p, "WacOS", 4 << 20))
                 .find(|b| !comum::rede::json_field(&String::from_utf8_lossy(b), "tag_name").is_empty());
@@ -774,7 +793,10 @@ pub fn atualizacao() -> Page {
             u.state = 1;
         }
     }
-    let tem = u.state == 2 && !u.novo.is_empty() && u.novo != u.atual;
+    if u.state == 2 && u.erro.is_empty() && (comum::versao::build(&u.atual).is_none() || comum::versao::build(&u.novo).is_none()) {
+        u.erro = tr("não deu para conferir agora");
+    }
+    let tem = u.state == 2 && u.erro.is_empty() && comum::versao::newer(&u.novo, &u.atual);
     let mut rows = vec![
         value_s("Versão instalada", &if u.atual.is_empty() { tr(if u.state == 2 { "desconhecida" } else { "Procurando…" }) } else { u.atual.clone() }),
         value_s("Versão mais nova", &if u.state == 1 {
@@ -818,7 +840,7 @@ pub fn atualizacao() -> Page {
         }
         rebuild();
     }, ""));
-    p.groups.push(g(rows, "WacOS", ""));
+    p.groups.push(g(rows, "Atualização do WacOS", ""));
     let (a, b) = set_toggle("avisar_atualizacao", "1");
     let (a2, b2) = set_toggle("atualizacao_automatica", "0");
     p.groups.push(g0(vec![
@@ -832,8 +854,7 @@ pub fn atualizacao() -> Page {
         }
         p.groups.push(g(ch, "O que falta", ""));
     }
-    p.groups.push(g(vec![button("O Windows Update cuida das atualizações deste computador.", "Abrir o Windows Update…", || open_uri("ms-settings:windowsupdate"), "")], "Windows", ""));
-    p.groups.push(g0(vec![value_s("Instalado", &format!("{} ({})", i.windows, i.build)), link("Atualizações Automáticas", || open_uri("ms-settings:windowsupdate-options"), 0, 0)]));
+    crate::w_update::adicionar(&mut p, &format!("{} ({})", i.windows, i.build));
     p
 }
 pub fn inicio() -> Page {
@@ -989,6 +1010,20 @@ pub fn set_shell_do_windows(on: bool) {
     }
     reg_set_sz(HKEY_CURRENT_USER, WINLOGON_K, "Shell", &format!("\"{exe}\""));
 }
+fn alternar_desktop() {
+    if crate::modo_foto() {
+        return;
+    }
+    if let Some(h) = crate::paginas2::shell_msg_window() {
+        // Same cleanup as the exit shortcut, including taskbar and folder associations.
+        if unsafe { PostMessageW(h, WM_HOTKEY, WPARAM(1), LPARAM(0)) }.is_err() {
+            app2d::message_box(&tr("Não foi possível fechar o Shell."), "WacOS", MB_OK | MB_ICONERROR);
+        }
+    } else {
+        shell_open(&format!("{}\\WacOSShell.exe", bin_dir()), None);
+    }
+}
+
 fn turn_shell_off() {
     let r = app2d::message_box(&tr("O WacOS vai fechar agora e não vai mais abrir ao entrar no Windows. A barra de tarefas e o Explorador do Windows voltam como antes, e as pastas voltam a abrir no Explorador.\n\nPara usar de novo: abra \"WacOS\" no Menu Iniciar."), &tr("Desligar o WacOS?"), MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2);
     if r != IDOK {
@@ -1025,6 +1060,25 @@ fn abrir_novidades() {
         }
     }
 }
+/// um app do WacOS em "Abrir com" e em Aplicativos padrão do Windows. O Windows não deixa um programa se pôr como
+/// padrão sozinho: ligado, o app se registra e abre a página dele em Aplicativos padrão para o usuário confirmar
+fn abrir_com(label: &str, exe: &'static str) -> Option<Row> {
+    let a = comum::associacoes::por_exe(exe)?;
+    if !std::path::Path::new(&format!("{}\\{exe}", bin_dir())).exists() {
+        return None; // instalado sem este app
+    }
+    Some(toggle(label, move || comum::associacoes::registrado(&bin_dir(), a), move |on| {
+        let bin = bin_dir();
+        if on {
+            comum::associacoes::registrar(&bin, a);
+            comum::associacoes::avisar();
+            open_uri(&comum::associacoes::pagina_padrao(a));
+        } else {
+            comum::associacoes::desfazer(&bin, a);
+            comum::associacoes::avisar();
+        }
+    }, "Em todo o Windows. Ao ligar, o Windows pede para confirmar o app padrão."))
+}
 pub fn geral() -> Page {
     general_page(crate::personal_layout())
 }
@@ -1052,17 +1106,16 @@ fn general_page(personal: bool) -> Page {
     let news = link("Novidades desta versão", abrir_novidades, 0xE734, C_ORANGE);
     let storage = link("Armazenamento", crate::storage::open, 0xEDA2, C_GRAY);
     let apps = link("Aplicativos", || push_page("Aplicativos", crate::w_apps::pagina), 0xE71D, C_BLUE);
-    let windows_update = link("Windows Update", || push_page("Windows Update", crate::w_update::pagina), 0xE895, C_GRAY);
     let login = link("Itens de Início", || push_page("Itens de Início", inicio), 0xE8FD, C_GRAY);
     let mais = crate::w_mac::linhas_geral();
     let extra = if personal {
         p.groups.push(g0(vec![about, update]));
         p.groups.push(g0(vec![storage]));
         p.groups.push(g0(vec![mais[0].clone(), login]));
-        Some(g0(vec![news, apps, windows_update, mais[1].clone()]))
+        Some(g0(vec![news, apps, mais[1].clone()]))
     } else {
         p.groups.push(g0(vec![about, update, news]));
-        p.groups.push(g0(vec![storage, apps, windows_update]));
+        p.groups.push(g0(vec![storage, apps]));
         p.groups.push(g0(vec![mais[0].clone()]));
         p.groups.push(g0(vec![mais[1].clone(), login]));
         None
@@ -1089,7 +1142,7 @@ fn general_page(personal: bool) -> Page {
     p.groups.push(g0(vec![mais[2].clone(), mais[3].clone(), uri("Histórico de Arquivos", "control.exe /name Microsoft.FileHistory", 0xE81C, C_GREEN), uri("Transferir ou Redefinir", "ms-settings:recovery", 0xE777, C_GRAY)]));
     p.groups.extend(extra);
     // Apps Padrão (GitHub #14): quais apps do WacOS ficam no lugar dos do Windows; desligado, o Windows abre o dele
-    p.groups.push(g(vec![
+    let mut padrao = vec![
         toggle("Abrir pastas no Finder", || setting("finder_padrao", "1") == "1", |on| {
             set_setting("finder_padrao", if on { "1" } else { "0" });
             // numa thread: o Finder grava no Registro e o Ajustes esperava até 15 s parado
@@ -1103,11 +1156,29 @@ fn general_page(personal: bool) -> Page {
         // o Finder comprime/expande .zip sozinho
         toggle("Usar o Utilitário de Arquivamento", || setting("arquivador_padrao", "0") == "1", |on| set_setting("arquivador_padrao", if on { "1" } else { "0" }), "Abrir, comprimir e expandir ZIP, 7z e tar no Utilitário de Arquivamento. Desligado, o Finder comprime e expande ZIP sozinho e os outros abrem no app do Windows."),
         toggle("Abrir a App Store no lugar da Microsoft Store", || setting("appstore_padrao", "0") == "1", |on| set_setting("appstore_padrao", if on { "1" } else { "0" }), "A Microsoft Store e os links ms-windows-store: abrem na App Store do WacOS."),
-    ], "Apps Padrão", ""));
+    ];
+    // como no Mac: imagens e PDF na Pré-Visualização, vídeo no QuickTime, áudio no Música, texto no TextEdit (no Windows
+    // inteiro, logo depois de "Abrir música e vídeo")
+    let apos = padrao.iter().position(|r| r.label == "Abrir música e vídeo no Música e no QuickTime").map_or(padrao.len(), |i| i + 1);
+    let abrir_com: Vec<Row> = [
+        ("Abrir imagens e PDF na Pré-Visualização", "WacOSPreview.exe"),
+        ("Abrir vídeos no QuickTime Player", "WacOSQuickTime.exe"),
+        ("Abrir áudio no Música", "WacOSMusic.exe"),
+        ("Abrir texto no TextEdit", "WacOSTextEdit.exe"),
+    ]
+    .into_iter()
+    .filter_map(|(label, exe)| abrir_com(label, exe))
+    .collect();
+    padrao.splice(apos..apos, abrir_com);
+    p.groups.push(g(padrao, "Apps Padrão", ""));
     p.groups.push(g(vec![
         toggle("Abrir ao entrar no Windows", shell_auto_start_cached, set_shell_auto_start_async, ""),
+        toggle("Manter o Finder pronto em segundo plano", || setting("finder_reserva", "1") == "1", |on| set_setting("finder_reserva", if on { "1" } else { "0" }), "Desative para liberar a memória da janela de reserva. As pastas podem demorar mais para abrir."),
         // pedido no Discord (04/12): cada pasta abre na visão em que foi deixada (o Finder lê na hora)
         toggle("Lembrar a visão de cada pasta no Finder", || setting("finder_vista_por_pasta", "0") == "1", |on| set_setting("finder_vista_por_pasta", if on { "1" } else { "0" }), "Ícones, lista, colunas ou galeria, por pasta. As pastas sem escolha abrem na visão padrão."),
+        toggle("Pular confirmação ao abrir atalhos de apps", || setting(nomes::PULAR_CONFIRMACAO_ATALHOS, "0") == "1", |on| {
+            set_setting(nomes::PULAR_CONFIRMACAO_ATALHOS, if on { "1" } else { "0" });
+        }, "Na Mesa e no Finder, vale só para atalhos de arquivos .exe. Os avisos do Windows continuam ativos."),
         // Só o Dock e a barra de menus (modo=dock): o resto fica com o Windows. Reinicia o Shell.
         popup("Modo do WacOS", &["Completo", "Só o Dock e a barra de menus"], || (setting("modo", "completo") == "dock") as i32, |i| {
             let dock = i == 1;
@@ -1127,10 +1198,23 @@ fn general_page(personal: bool) -> Page {
         }),
         // reinicia só o Shell (barra, Dock, mesa, vidro): o mesmo do "ShellReiniciar" que a atualização usa
         button("Reiniciar o WacOS", "Reiniciar", shell_reiniciar, "Fecha e abre de novo a barra de menus, o Dock, a mesa e o vidro, sem sair do Windows. Os seus apps continuam abertos."),
+        button("Alternar entre Windows e WacOS", "Alternar agora", alternar_desktop, "Fecha ou abre o Shell nesta sessão, sem alterar a inicialização."),
         button("Parar de usar o WacOS", "Desligar…", turn_shell_off, "Fecha o Shell e devolve a barra de tarefas e o Explorador do Windows"),
     ], "WacOS", "Só o Dock e a barra de menus: a área de trabalho, as pastas, o Alt+Tab, a tecla Windows, a captura de tela e as barras de título ficam com o Windows."));
+    p.groups.push(crate::backup::group());
     let _ = set_shell_do_windows;
     p
+}
+
+#[test]
+fn session_switch_is_separate_from_permanent_shutdown() {
+    for personal in [true, false] {
+        let page = general_page(personal);
+        let rows = || page.groups.iter().flat_map(|g| g.rows.iter());
+        for label in ["Alternar entre Windows e WacOS", "Parar de usar o WacOS", "Reiniciar o WacOS"] {
+            assert_eq!(rows().filter(|r| r.label == label && r.click.is_some()).count(), 1);
+        }
+    }
 }
 
 #[test]
@@ -1149,7 +1233,9 @@ fn personal_general_restores_the_first_three_groups_without_losing_actions() {
         labels.sort();
         labels
     };
-    assert_eq!(actions(personal), actions(general_page(false)));
+    let labels = actions(personal);
+    assert_eq!(labels, actions(general_page(false)));
+    assert!(!labels.iter().any(|label| label == "Windows Update"));
 }
 
 // ================= Acessibilidade

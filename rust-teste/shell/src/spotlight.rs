@@ -19,7 +19,7 @@ use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, EnumDisplaySettingsW, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, ScreenToClient, DEVMODEW, ENUM_CURRENT_SETTINGS, MONITORINFO, MONITORINFOEXW, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Networking::WinHttp::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::DataExchange::*;
@@ -80,6 +80,36 @@ const WM_SP_FRAME: u32 = WM_APP + 63;
 const WM_SP_SUGG: u32 = WM_APP + 64;
 const WM_SP_FORA: u32 = WM_APP + 65;
 const WM_SP_VOZ: u32 = WM_APP + 66; // voz.rs: o texto falado (ditado pelo microfone do campo)
+const WM_SP_COMMIT: u32 = WM_APP + 67; // backdrop::after_commit: o quadro no vidro já foi entregue ao compositor
+
+static COMMIT_PENDENTE: AtomicBool = AtomicBool::new(false);
+static COMMIT_AT: Global<f64> = Global::new(0.0);
+static LAST_GLASS_PAINT: Global<f64> = Global::new(0.0);
+static LAST_FADE: Global<(f32, f32, f32, f32)> = Global::new((-1.0, -1.0, -1.0, -1.0));
+static MON_CACHE: Global<(isize, f64)> = Global::new((0, 16.0));
+
+/// período real (ms) do monitor onde o painel está aberto (evita inundar o CompositionDrawingSurface a 240 Hz num monitor de 60–75 Hz)
+fn mon_period_ms(h: HWND) -> f64 {
+    unsafe {
+        let hm = MonitorFromWindow(h, MONITOR_DEFAULTTOPRIMARY);
+        let key = hm.0 as isize;
+        let cached = *MON_CACHE.get();
+        if cached.0 == key && cached.1 > 0.0 {
+            return cached.1;
+        }
+        let mut mi = MONITORINFOEXW::default();
+        mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        let mut period = 1000.0 / 60.0;
+        if GetMonitorInfoW(hm, &mut mi as *mut MONITORINFOEXW as *mut MONITORINFO).as_bool() {
+            let mut dm = DEVMODEW { dmSize: std::mem::size_of::<DEVMODEW>() as u16, ..Default::default() };
+            if EnumDisplaySettingsW(PCWSTR(mi.szDevice.as_ptr()), ENUM_CURRENT_SETTINGS, &mut dm).as_bool() && dm.dmDisplayFrequency >= 30 {
+                period = 1000.0 / (dm.dmDisplayFrequency.min(360) as f64);
+            }
+        }
+        *MON_CACHE.get() = (key, period);
+        period
+    }
+}
 const T_SEARCH: usize = 1;
 const T_CARET: usize = 2;
 const T_ICONS: usize = 3;
@@ -345,6 +375,7 @@ struct S {
     open_at: f64,
     close_at: f64,
     last_frame: f64,
+    frame_active: bool,
     s: ui::GpuSurface,
     tf: Option<[IDWriteTextFormat; 7]>,
     query: String,
@@ -443,6 +474,7 @@ fn s() -> &'static mut S {
         open_at: 0.0,
         close_at: 0.0,
         last_frame: 0.0,
+        frame_active: false,
         s: ui::GpuSurface::default(),
         tf: None,
         query: String::new(),
@@ -1296,7 +1328,9 @@ fn icon_key(r: &Res) -> String {
 }
 /// moldura do Windows em volta de um ícone pequeno ampliado (borda opaca, faixa transparente por dentro)
 fn framed(sz: u32, px: &[u8]) -> bool {
-    if sz < 40 {
+    // ícone que não é quadrado (largura sz, altura maior ou menor): o índice passava do fim do buffer e o Shell caía
+    // no meio da indexação (issues #575, #551, #541; "len 263168, index 263179" num ícone 256x257)
+    if sz < 40 || px.len() < (sz as usize) * (sz as usize) * 4 {
         return false;
     }
     let a = |x: u32, y: u32| px[((y * sz + x) * 4 + 3) as usize];
@@ -2822,6 +2856,7 @@ pub fn paint() {
         paint_leopard();
         return;
     }
+    *LAST_GLASS_PAINT.get() = anim::now();
     let k = sc();
     let (wpx, hpx) = ((st.w * k).round() as i32, (st.win_h * k).round() as i32);
     // desenho dentro do vidro (mesmo quadro que ele); a janela de cima fica vazia, só para o mouse e o teclado
@@ -2848,6 +2883,9 @@ pub fn paint() {
     }
     if in_glass {
         backdrop::content_end(st.back);
+        COMMIT_PENDENTE.store(true, Ordering::Release);
+        *COMMIT_AT.get() = anim::now();
+        backdrop::after_commit(st.wnd, WM_SP_COMMIT);
     } else {
         ui::gpu_end(&mut st.s);
     }
@@ -2901,7 +2939,11 @@ pub fn paint() {
         backdrop::set(st.back, pw * k, h * k, spot_r(h) * k, tint);
     }
     let _ = pieces;
-    backdrop::fade(st.back, fade, scale, st.w * k / 2.0, st.field_h * k / 2.0);
+    let fkey = (fade, scale, st.w * k / 2.0, st.field_h * k / 2.0);
+    if *LAST_FADE.get() != fkey {
+        *LAST_FADE.get() = fkey;
+        backdrop::fade(st.back, fade, scale, fkey.2, fkey.3);
+    }
 }
 #[allow(clippy::too_many_lines)]
 unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f32, k_: f32, _pieces: &mut Vec<backdrop::Piece>) {
@@ -3280,10 +3322,12 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, in_glass: bool, fade: f32, scale: f3
                 if st.dragging && i as i32 == st.press {
                     continue;
                 }
-                if let Some(at) = st.cell_at.get(&rs.target) {
-                    r = rf(at.x, at.y + oy, at.x + (rw.r.right - rw.r.left), at.y + oy + (rw.r.bottom - rw.r.top));
+                if rw.sect != 7 {
+                    if let Some(at) = st.cell_at.get(&rs.target) {
+                        r = rf(at.x, at.y + oy, at.x + (rw.r.right - rw.r.left), at.y + oy + (rw.r.bottom - rw.r.top));
+                    }
                 }
-                let edit = st.edit && can_arrange();
+                let edit = st.edit && can_arrange() && rw.sect != 7;
                 if sel && !edit && (!gg || st.key_nav) {
                     br.SetColor(&p.hi);
                     dc.FillRoundedRectangle(&comum::rr(rf(r.left + 6.0, r.top + 4.0, r.right - 6.0, r.bottom - 4.0), 16.0, 16.0), &br);
@@ -3463,7 +3507,7 @@ fn place_rect() -> RECT {
         let (mut x, mut y) = (m.left + (m.right - m.left - wpx) / 2, m.top + ((m.bottom - m.top) as f32 * if liquid::on() { 0.30 } else { 0.22 }) as i32);
         if liquid::leopard() {
             x = m.right - wpx - 2;
-            y = m.top + menubar::height();
+            y = m.top + menubar::top_inset_on(hm);
         } else {
             // issue #88: a 125 % (1080p) o painel Apps passava da área livre e caía em cima do Dock: sobe o que faltar
             let wk = mi.rcWork;
@@ -3556,15 +3600,20 @@ fn step() -> bool {
     }
     layout();
     if st.edit || !st.cell_at.is_empty() {
-        for rw in st.rows.clone().iter().filter(|r| r.ty == RowType::App && r.res >= 0) {
-            let t = st.res[rw.res as usize].target.clone();
-            match st.cell_at.get_mut(&t) {
+        for i in 0..st.rows.len() {
+            let rw = &st.rows[i];
+            if rw.ty != RowType::App || rw.res < 0 || rw.sect == 7 {
+                continue;
+            }
+            let (rl, rt_) = (rw.r.left, rw.r.top);
+            let t = &st.res[rw.res as usize].target;
+            match st.cell_at.get_mut(t) {
                 None => {
-                    st.cell_at.insert(t, pt(rw.r.left, rw.r.top));
+                    st.cell_at.insert(t.clone(), pt(rl, rt_));
                 }
                 Some(at) => {
-                    moving |= ease(&mut at.x, rw.r.left, 0.07);
-                    moving |= ease(&mut at.y, rw.r.top, 0.07);
+                    moving |= ease(&mut at.x, rl, 0.07);
+                    moving |= ease(&mut at.y, rt_, 0.07);
                 }
             }
         }
@@ -3650,8 +3699,42 @@ fn step() -> bool {
 }
 fn animate() {
     let st = s();
+    if st.frame_active {
+        return;
+    }
+    st.frame_active = true;
     st.last_frame = anim::now();
     ui::frame_clock(st.wnd, WM_SP_FRAME, true);
+}
+
+fn wheel_target(current: f32, pending: Option<f32>, delta: f32, max: f32) -> f32 {
+    // Ao inverter a roda, descarta a inércia na direção anterior.
+    let base = pending.filter(|target| (*target - current) * delta >= 0.0).unwrap_or(current);
+    (base + delta).clamp(0.0, max.max(0.0))
+}
+
+#[cfg(test)]
+mod scroll_tests {
+    use super::wheel_target;
+
+    #[test]
+    fn wheel_accumulates_without_losing_fractional_input() {
+        assert_eq!(wheel_target(40.0, Some(100.0), 72.0, 500.0), 172.0);
+        assert_eq!(wheel_target(40.0, None, 0.6, 500.0), 40.6);
+    }
+
+    #[test]
+    fn reversing_wheel_moves_back_from_visible_position() {
+        assert_eq!(wheel_target(40.0, Some(300.0), -36.0, 500.0), 4.0);
+        assert_eq!(wheel_target(200.0, Some(0.0), 36.0, 500.0), 236.0);
+    }
+
+    #[test]
+    fn wheel_stays_within_content_bounds() {
+        assert_eq!(wheel_target(20.0, None, -72.0, 500.0), 0.0);
+        assert_eq!(wheel_target(480.0, Some(500.0), 72.0, 500.0), 500.0);
+        assert_eq!(wheel_target(20.0, None, 72.0, 0.0), 0.0);
+    }
 }
 fn refresh() {
     rebuild();
@@ -3708,6 +3791,8 @@ fn close(restore: bool) {
     st.press = -1;
     st.cell_at.clear();
     st.falta.clear();
+    COMMIT_PENDENTE.store(false, Ordering::Release);
+    *LAST_FADE.get() = (-1.0, -1.0, -1.0, -1.0);
     unsafe {
         let _ = KillTimer(st.wnd, T_REGRAB);
         let _ = KillTimer(st.wnd, T_FRENTE);
@@ -3971,6 +4056,67 @@ fn lp_pt(l: LPARAM) -> Ponto {
     let k = sc();
     pt(get_x_lparam(l) as f32 / k, get_y_lparam(l) as f32 / k)
 }
+unsafe fn cursor_pt(h: HWND) -> Ponto {
+    let mut c = POINT::default();
+    let _ = GetCursorPos(&mut c);
+    let _ = ScreenToClient(h, &mut c);
+    let k = sc();
+    pt(c.x as f32 / k, c.y as f32 / k)
+}
+fn atualizar_arraste(h: HWND, p: Ponto, dt: f32) {
+    let st = s();
+    if !st.dragging {
+        if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
+            return;
+        }
+        st.dragging = true;
+        unsafe {
+            let _ = KillTimer(h, T_HOLD);
+        }
+        if !st.edit {
+            start_edit();
+        }
+    }
+    st.drag_pt = p;
+    let list_h = panel_h() - list_top();
+    let passo = (480.0 * dt).clamp(2.0, 24.0);
+    if p.y < list_top() + 24.0 {
+        st.scroll = (st.scroll - passo).max(0.0);
+    } else if p.y > list_top() + list_h - 24.0 {
+        st.scroll = (layout() - list_h).max(0.0).min(st.scroll + passo);
+    }
+    let y = p.y - list_top() + st.scroll;
+    let t = st
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.ty == RowType::App && r.sect != 7)
+        .min_by(|a, b| {
+            let da = (p.x - (a.1.r.left + a.1.r.right) / 2.0).powi(2) + (y - (a.1.r.top + a.1.r.bottom) / 2.0).powi(2);
+            let db = (p.x - (b.1.r.left + b.1.r.right) / 2.0).powi(2) + (y - (b.1.r.top + b.1.r.bottom) / 2.0).powi(2);
+            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|x| x.0 as i32);
+    if let Some(t) = t {
+        if t != st.press && (st.press as usize) < st.rows.len() {
+            let had_sep = st.rows.iter().any(|r| r.sect == 8);
+            let moved = st.rows.remove(st.press as usize);
+            st.rows.insert(t as usize, moved);
+            st.press = t;
+            if had_sep {
+                for r in st.rows.iter_mut() {
+                    if r.sect == 8 {
+                        r.sect = 0;
+                    }
+                }
+                if let Some(first) = st.rows.iter_mut().find(|r| r.ty == RowType::App && r.sect != 7) {
+                    first.sect = 8;
+                }
+            }
+            layout();
+        }
+    }
+}
 /// linha/miniatura embaixo do ponto (coordenadas da janela)
 fn row_at(p: Ponto) -> i32 {
     let st = s();
@@ -4190,17 +4336,45 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             return LRESULT(0);
         }
+        WM_SP_COMMIT => {
+            COMMIT_PENDENTE.store(false, Ordering::Release);
+            return LRESULT(0);
+        }
         WM_SP_FRAME => {
             ui::frame_ack(h, WM_SP_FRAME);
+            // mesma proteção do Launchpad (PR #518): mensagem postada passa na frente do clique e da tecla;
+            // em telas rápidas (144–240 Hz), o próximo quadro já pode estar na fila antes deste terminar
+            if (GetQueueStatus(QS_MOUSEBUTTON | QS_KEY) >> 16) != 0 {
+                return LRESULT(0);
+            }
+            if st.glass && st.no_vidro && st.open {
+                let now = anim::now();
+                if COMMIT_PENDENTE.load(Ordering::Acquire) && now - *COMMIT_AT.get() < 80.0 {
+                    return LRESULT(0);
+                }
+                if now - *LAST_GLASS_PAINT.get() < mon_period_ms(h) - 1.5 {
+                    return LRESULT(0);
+                }
+            }
+            if st.press >= 0 && (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+                let dt = ((anim::now() - st.last_frame) / 1000.0).clamp(0.001, 0.05) as f32;
+                let cp = cursor_pt(h);
+                atualizar_arraste(h, cp, dt);
+            }
             let mexia = st.mexeu;
             if !step() {
+                st.frame_active = false;
                 ui::frame_clock(h, WM_SP_FRAME, false);
             }
             // abrindo ou fechando com o conteúdo parado: o compositor só muda a escala e a opacidade (o quadro logo
             // depois de um movimento ainda é pintado, para o último passo aparecer)
             if st.no_vidro && st.glass && mode_panel() && st.visible && !st.mexeu && !mexia {
                 let (f, e) = transition();
-                backdrop::fade(st.back, f, e, st.w * sc() / 2.0, st.field_h * sc() / 2.0);
+                let fkey = (f, e, st.w * sc() / 2.0, st.field_h * sc() / 2.0);
+                if *LAST_FADE.get() != fkey {
+                    *LAST_FADE.get() = fkey;
+                    backdrop::fade(st.back, f, e, fkey.2, fkey.3);
+                }
                 return LRESULT(0);
             }
             paint();
@@ -4585,18 +4759,25 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             }
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             if st.rows[i as usize].ty == RowType::App && can_arrange() {
-                st.press = i;
-                st.dragging = false;
-                st.down_pt = p;
-                st.press_was_sel = i == st.sel;
-                SetCapture(h);
-                if st.edit {
+                if st.rows[i as usize].sect == 7 {
+                    if st.edit {
+                        end_edit();
+                        return LRESULT(0);
+                    }
+                } else {
+                    st.press = i;
+                    st.dragging = false;
+                    st.down_pt = p;
+                    st.press_was_sel = i == st.sel;
+                    SetCapture(h);
+                    if st.edit {
+                        return LRESULT(0);
+                    }
+                    SetTimer(h, T_HOLD, 550, None);
+                    st.sel = i;
+                    paint(); // o ícone escurece
                     return LRESULT(0);
                 }
-                SetTimer(h, T_HOLD, 550, None);
-                st.sel = i;
-                paint(); // o ícone escurece
-                return LRESULT(0);
             }
             let app = st.rows[i as usize].res >= 0 && st.res[st.rows[i as usize].res as usize].kind == Kind::App;
             if app || !row_path(i).is_empty() {
@@ -4665,44 +4846,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             if st.press < 0 || w.0 & 1 == 0 {
                 return LRESULT(0);
             }
-            if !st.dragging && (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
-                return LRESULT(0);
-            }
             if !st.dragging {
-                st.dragging = true;
-                let _ = KillTimer(h, T_HOLD);
-                if !st.edit {
-                    start_edit();
+                if (p.x - st.down_pt.x).hypot(p.y - st.down_pt.y) < 6.0 {
+                    return LRESULT(0);
                 }
+                atualizar_arraste(h, p, 0.016);
+            } else {
+                st.drag_pt = p;
             }
-            st.drag_pt = p;
-            let list_h = panel_h() - list_top();
-            if p.y < list_top() + 24.0 {
-                st.scroll = (st.scroll - 14.0).max(0.0);
-            } else if p.y > list_top() + list_h - 24.0 {
-                st.scroll = (layout() - list_h).max(0.0).min(st.scroll + 14.0);
-            }
-            let y = p.y - list_top() + st.scroll;
-            let t = st
-                .rows
-                .iter()
-                .enumerate()
-                .filter(|(_, r)| r.ty == RowType::App)
-                .min_by(|a, b| {
-                    let da = (p.x - (a.1.r.left + a.1.r.right) / 2.0).powi(2) + (y - (a.1.r.top + a.1.r.bottom) / 2.0).powi(2);
-                    let db = (p.x - (b.1.r.left + b.1.r.right) / 2.0).powi(2) + (y - (b.1.r.top + b.1.r.bottom) / 2.0).powi(2);
-                    da.partial_cmp(&db).unwrap()
-                })
-                .map(|x| x.0 as i32);
-            if let Some(t) = t {
-                if t != st.press && (st.press as usize) < st.rows.len() {
-                    let moved = st.rows.remove(st.press as usize);
-                    st.rows.insert(t as usize, moved);
-                    st.press = t;
-                }
-            }
-            animate();
-            paint();
+            ui::frame_clock(h, WM_SP_FRAME, true);
             return LRESULT(0);
         }
         WM_LBUTTONUP => {
@@ -4777,11 +4929,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, mut l: LPARAM) -> LR
             let dz = ((w.0 >> 16) as u16 as i16) as f32 / 120.0;
             let max = (layout() - list_h).max(0.0);
             // a roda acumula no alvo (vários cliques seguidos somam) e o passo anda até ele a cada quadro
-            let base = match st.rola {
-                Some((alvo, ult)) if ult == st.scroll => alvo,
-                _ => st.scroll,
-            };
-            let alvo = (base - dz * ROW_H * 2.0).clamp(0.0, max);
+            let pending = st.rola.filter(|(_, ult)| *ult == st.scroll).map(|(alvo, _)| alvo);
+            let alvo = wheel_target(st.scroll_now, pending, -dz * ROW_H * 2.0, max);
             if st.rola.is_none() {
                 st.scroll = st.scroll_now; // sai de onde a lista está na tela
             }
@@ -5022,6 +5171,10 @@ pub fn clicked_desktop() {
 }
 pub fn is_open() -> bool {
     s().open
+}
+pub(crate) fn apps_open() -> bool {
+    let st = s();
+    st.open && st.mode == 1
 }
 pub fn toggle() {
     let st = s();

@@ -345,15 +345,13 @@ fn layout() -> Layout {
     Layout { head, list, note, btn, sheet, s_cancel, s_ok }
 }
 fn button(r: RectF, label: &str, primary: bool, enabled: bool, hover: bool, p: &Pal) {
-    let h2 = (r.bottom - r.top) / 2.0;
-    let rad = if gg() || h2 < 7.0 { h2 } else { 6.0 };
-    if primary && enabled {
-        fill(r, if hover { rgb(20, 120, 245, 1.0) } else { rgb(0, 122, 255, 1.0) }, rad);
-    } else {
-        fill(r, p.btn, rad);
-        stroke_rect(rf(r.left + 0.5, r.top + 0.5, r.right - 0.5, r.bottom - 0.5), p.border, rad, 1.0);
+    use comum::kit::{Botao, Papel};
+    let papel = if primary && enabled { Papel::Principal } else { Papel::Cores { fundo: p.btn, texto: if enabled { p.btn_text } else { p.text2 } } };
+    let mut b = Botao::novo(r, label, papel).hover(hover);
+    if !(primary && enabled) {
+        b = b.borda(p.border);
     }
-    text(label, tf("btn"), r, if primary && enabled { rgb(255, 255, 255, 1.0) } else if enabled { p.btn_text } else { p.text2 });
+    b.desenhar();
 }
 fn visible() -> i32 {
     let l = layout();

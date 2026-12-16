@@ -137,9 +137,52 @@ pub static GERACAO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 pub fn geracao() -> u64 {
     GERACAO.load(std::sync::atomic::Ordering::Relaxed)
 }
+fn display_allowed(omit: &str, name: &str) -> bool {
+    name.is_empty() || !omit.split('|').any(|d| d.eq_ignore_ascii_case(name))
+}
+pub fn mirror_on(mon: HMONITOR, key: &str) -> bool {
+    use comum::windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFOEXW};
+    let omit = setting(key, "");
+    if omit.is_empty() {
+        return true;
+    }
+    let mut mi = MONITORINFOEXW::default();
+    mi.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+    if !unsafe { GetMonitorInfoW(mon, &mut mi.monitorInfo) }.as_bool() {
+        return true;
+    }
+    display_allowed(&omit, String::from_utf16_lossy(&mi.szDevice).trim_end_matches('\0'))
+}
+#[test]
+fn display_filter_matches_only_whole_device_names() {
+    let omit = r"\\.\DISPLAY2|\\.\DISPLAY12";
+    assert!(display_allowed(omit, r"\\.\DISPLAY1"));
+    assert!(!display_allowed(omit, r"\\.\display2"));
+    assert!(display_allowed("", r"\\.\display2"));
+    assert!(display_allowed(omit, ""));
+}
+
 pub fn setting(key: &str, def: &str) -> String {
     SETTINGS.read().unwrap().get(key).cloned().unwrap_or_else(|| def.to_string())
 }
+fn app_matches(list: &str, path: &str) -> bool {
+    let name = path.rsplit(['\\', '/']).next().unwrap_or("").to_lowercase();
+    !name.is_empty() && list.split('|').any(|item| item == name)
+}
+pub fn native_for(h: HWND, key: &str) -> bool {
+    let list = setting(key, "");
+    !list.is_empty() && app_matches(&list, &crate::apps::exe_of_window(h))
+}
+#[test]
+fn compatibility_matches_executable_not_substrings() {
+    let list = "editor.exe|áudio player.exe";
+    assert!(app_matches(list, r"C:\Apps\Editor.EXE"));
+    assert!(app_matches(list, "Áudio Player.exe"));
+    assert!(!app_matches(list, "myeditor.exe"));
+    assert!(!app_matches(list, r"C:\editor.exe\helper.exe"));
+    assert!(!app_matches("", ""));
+}
+
 fn settings_path() -> std::path::PathBuf {
     data_path("ajustes.txt")
 }
@@ -308,7 +351,7 @@ pub fn alheias_no_topo() -> Vec<HWND> {
     }
     v
 }
-/// devolve as alheias por cima, na mesma ordem
+/// põe as janelas do Shell abaixo das alheias sem mudar as janelas dos outros
 pub fn devolve_alheias(v: &[HWND]) {
     if v.is_empty() {
         return;
@@ -320,13 +363,32 @@ pub fn devolve_alheias(v: &[HWND]) {
         } else {
             HMONITOR::default()
         };
-        for w in v.iter().rev() {
-            if IsWindow(*w).as_bool() && IsWindowVisible(*w).as_bool() {
-                if !exclusive_monitor.is_invalid() && MonitorFromWindow(*w, MONITOR_DEFAULTTONULL) == exclusive_monitor {
-                    continue;
-                }
-                let _ = SetWindowPos(*w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
+        let no_topo = |w| IsWindowVisible(w).as_bool() && GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0;
+        let Some(&ancora) = v.iter().rev().find(|&&w| no_topo(w) && !nossa(w)
+            && (exclusive_monitor.is_invalid() || MonitorFromWindow(w, MONITOR_DEFAULTTONULL) != exclusive_monitor)) else { return };
+        // Reposiciona apenas as camadas do Shell. Uma janela que deixou de ser
+        // topmost entre a leitura e a atualização nunca deve ser fixada de novo.
+        let mut nossas = Vec::new();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        // A ordem pode mudar durante a enumeração. Não siga um ciclo de janelas.
+        let mut visitadas = std::collections::HashSet::new();
+        while w != ancora {
+            if w.0.is_null() || !visitadas.insert(w.0) || GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0 {
+                return;
             }
+            if nossa(w) && IsWindowVisible(w).as_bool() {
+                nossas.push(w);
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+        }
+        for w in nossas.into_iter().rev() {
+            if !no_topo(ancora) {
+                break;
+            }
+            if !no_topo(w) || !nossa(w) {
+                continue;
+            }
+            let _ = SetWindowPos(w, ancora, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
         }
     }
 }

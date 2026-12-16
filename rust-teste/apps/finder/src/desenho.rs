@@ -632,10 +632,8 @@ pub unsafe fn draw_lights(rt: &ID2D1RenderTarget, b: &ID2D1SolidColorBrush) {
         let lit = lit && !(k == 1 && s().pick.on);
         b.SetColor(&if lit {
             fill[k]
-        } else if dark {
-            col(0.24, 0.24, 0.25, 1.0)
         } else {
-            col(0.839, 0.839, 0.839, 1.0)
+            semaforo::apagado(dark)
         });
         rt.FillEllipse(&ell(c, 7.0, 7.0), b);
         semaforo::gloss(rt, c, 7.0, b);
@@ -1330,12 +1328,6 @@ unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
         draw_drive(rt, e.drive_type, ir, b);
         return;
     }
-    if !e.dir && !tahoe && crate::leopard_theme() {
-        let n = leopard::doc_icon(&e.name);
-        if !n.is_empty() && draw_leo_png(rt, n, ir) {
-            return;
-        }
-    }
     if e.dir && pastacor::draw(rt, &e.path, ir, tahoe) {
         return; // cor e símbolo escolhidos (Personalizar Pasta)
     }
@@ -1346,12 +1338,9 @@ unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
         draw_folder(rt, ir, e.emblem, b);
         return;
     }
-    if !s().show_thumbs && !is_app_file(e) {
-        draw_document(rt, ir, &e.name, b); // "Mostrar prévia do ícone" desligado
-        return;
-    }
     let icon = ir.right - ir.left;
-    let key = e.key();
+    // Desligar a prévia do conteúdo mantém o ícone associado ao tipo.
+    let key = if !s().show_thumbs && !is_app_file(e) { format!("{}|I", e.key()) } else { e.key() };
     if let Some(Some(bmp)) = crate::image_for(&key) {
         let sz = bmp.GetPixelSize();
         let k = (icon / sz.width as f32).min(icon / sz.height as f32);
@@ -1367,6 +1356,10 @@ unsafe fn draw_entry_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, ir: RectF, b: &
         if kd == thumbs::Kind::Folder {
             draw_folder(rt, ir, 0, b);
         } else {
+            if !tahoe && crate::leopard_theme() {
+                let n = leopard::doc_icon(&e.name);
+                if !n.is_empty() && draw_leo_png(rt, n, ir) { return; }
+            }
             draw_document(rt, ir, &e.name, b);
         }
     } else if !s().requested.contains(&key) {
@@ -1444,7 +1437,7 @@ pub unsafe fn draw_big_icon_raw(rt: &ID2D1RenderTarget, e: &Entry, bx: RectF, b:
         return;
     }
     draw_entry_icon_raw(rt, e, bx, b); // enquanto não chega (ou se não houver miniatura)
-    let doc = s().kinds.contains_key(&e.key()) || s().kinds.contains_key(&big);
+    let doc = matches!(s().kinds.get(&e.key()), Some(thumbs::Kind::Document | thumbs::Kind::Folder)) || s().kinds.contains_key(&big);
     if !doc && !s().requested.contains(&big) {
         s().requested.insert(big.clone());
         crate::request_thumb(&e.path, &big, (512.0 * s().scale).round() as i32);

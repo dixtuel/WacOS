@@ -688,6 +688,32 @@ fn hit_card(p: Ponto) -> i32 {
 
 // ---- botões das barras de ferramentas
 fn layout_buttons() {
+    layout_buttons0();
+    sem_sobrepor();
+}
+/// Discord (cà lem, 16/12): com a janela estreita, os botões da barra ficavam uns por cima dos outros (o escrever nota
+/// embaixo dos da direita, o campo de busca por cima deles). Na ordem de importância, cada botão só fica se não encostar
+/// num que já ficou
+fn sem_sobrepor() {
+    let ordem = [B::Sidebar, B::Folder, B::List, B::Gallery, B::Back, B::More, B::Trash, B::Compose, B::Search, B::Share, B::EdMore, B::Format, B::Check, B::Lock, B::Table, B::Collab, B::Audio, B::Attach, B::Media, B::Markup, B::Writing];
+    let mut ficam: Vec<RectF> = Vec::new();
+    if a().search_open {
+        ficam.push(a().search_rect);
+    }
+    let toca = |x: &RectF, y: &RectF| x.left < y.right - 1.0 && y.left < x.right - 1.0; // encostados (os do grupo ficam a 0,5 pt) não contam
+    for b in ordem {
+        if !btn(b).shown {
+            continue;
+        }
+        let r = btn(b).r;
+        if ficam.iter().any(|f| toca(&r, f)) {
+            btn(b).shown = false;
+        } else {
+            ficam.push(r);
+        }
+    }
+}
+fn layout_buttons0() {
     let (cw, _) = client_dip();
     // semaforos_direita=1: os três botões vão para o canto direito e a barra deixa essa faixa livre (o conteúdo
     // ancorado na direita sai de baixo deles)
@@ -2812,7 +2838,10 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 paint();
                 let _ = EndPaint(h, &ps);
             }
-            WM_WINDOWPOSCHANGED => sombra_update(),
+            WM_WINDOWPOSCHANGED => {
+                sombra_update();
+                return DefWindowProcW(h, m, w_, l); // WM_SIZE e WM_MOVE (sem isso, maximizada, o desenho ficava do tamanho antigo no canto)
+            }
             WM_ACTIVATE => {
                 a().active = loword(w_.0) != WA_INACTIVE;
                 if let Some(sh) = SOMBRA.get().as_mut() {

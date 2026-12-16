@@ -468,14 +468,9 @@ fn botao_app(p: &Produto, r: RectF, grande: bool) {
             glass_button(r, dark(), hot);
         }
         _ => {
-            let mut bg = if primario { c.azul } else { c.botao };
-            if hot {
-                bg.a = (bg.a + if primario { 0.0 } else { 0.06 }).min(1.0);
-                if primario {
-                    bg = col(bg.r * 0.9, bg.g * 0.9, bg.b * 0.9, 1.0);
-                }
-            }
-            fill(r, bg, rad);
+            // o fundo (e o realce ao passar o mouse) vêm do kit; o texto segue abaixo
+            let papel = if primario { comum::kit::Papel::Principal } else { comum::kit::Papel::Cores { fundo: c.botao, texto: c.azul } };
+            comum::kit::Botao::novo(r, "", papel).hover(hot).destaque(c.azul).raio(rad).tema(dark(), false).desenhar();
         }
     }
     let tc = if primario { rgb(255, 255, 255, 1.0) } else if e == EstadoBotao::Fila { c.cinza } else { c.azul };

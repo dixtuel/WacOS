@@ -1283,39 +1283,25 @@ fn label(text: &str, rect: RectF, color: Cor) {
     ui::text(text, &ui::fmt(13.0), rect, color);
 }
 fn button(text: &str, rect: RectF, action: Action, enabled: bool) {
+    use comum::kit::{Botao, Papel};
     let (dark, golden, liquid, leopard) = s().appearance;
     let hot = s().hot == Some(s().hits.len()) && enabled;
+    let texto = if enabled { ink() } else { subtle() };
     if liquid {
-        ui::glass_button(rect, dark, hot);
+        Botao::novo(rect, text, Papel::Normal).ativo(enabled).hover(hot).desenhar();
         if golden {
             unsafe {
                 comum::vidro::borda(ui::rt(), rect, 12.0, 1.0, dark, 0.5, false, 0.3, 0.0, 0.0);
             }
         }
     } else {
-        let color = if dark {
-            rgb(61, 61, 66, 1.0)
-        } else {
-            rgb(251, 251, 253, 1.0)
-        };
-        let radius = if leopard { 13.0 } else { 6.0 };
-        ui::fill(rect, color, radius);
-        ui::stroke_rect(rect, divider(), radius, 1.0);
-        if hot {
-            ui::fill(rect, divider(), radius);
-        }
+        let color = if dark { rgb(61, 61, 66, 1.0) } else { rgb(251, 251, 253, 1.0) };
+        Botao::novo(rect, text, Papel::Cores { fundo: color, texto })
+            .borda(divider())
+            .hover(hot)
+            .raio(if leopard { 13.0 } else { 6.0 })
+            .desenhar();
     }
-    let format = ui::fmt_wa(
-        13.0,
-        comum::windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT_MEDIUM,
-        comum::windows::Win32::Graphics::DirectWrite::DWRITE_TEXT_ALIGNMENT_CENTER,
-    );
-    ui::text(
-        text,
-        &format,
-        rf(rect.left + 5.0, rect.top, rect.right - 5.0, rect.bottom),
-        if enabled { ink() } else { subtle() },
-    );
     if enabled {
         s().hits.push((rect, action));
     }

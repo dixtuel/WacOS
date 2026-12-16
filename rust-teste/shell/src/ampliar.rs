@@ -9,6 +9,8 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::sync::{Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -25,9 +27,9 @@ use comum::*;
 use crate::{anim, dock, fotojanela, liquid, log, shell, ui};
 
 const T_CLEAN: usize = 1;
-const T_SHOW: usize = 2;
 const T_RETAKE: usize = 3;
 const T_FADE: usize = 4;
+const WM_AMPLIAR_SHOW: u32 = WM_APP + 197;
 /// a janela reaparece em ~0,31 s (timer da DLL); a foto fica parada por cima mais um pouco e some de uma vez
 const MOVE_S: f32 = 0.30;
 /// maximizar/restaurar (flags 4): mais rápido, como no Mac
@@ -88,6 +90,8 @@ struct St {
     target: Option<IDCompositionTarget>,
     root: Option<IDCompositionVisual>,
     show_for: HWND,
+    /// only the newest WM_AMPLIAR_SHOW counts
+    show_gen: u32,
     anims: Vec<Anim>,
 }
 static ST: Global<Option<St>> = Global::new(None);
@@ -274,6 +278,68 @@ fn layout_velho(an: &Anim, sig: &[u8]) -> bool {
     }
     n > 0 && mudou * 1000 / n <= 250
 }
+/// The window cloaks itself and only waits 1.5 s for this step. WM_TIMER is delivered only when the queue is otherwise
+/// empty, and the frame clocks (ui::frame_clock) keep it busy. A worker waits instead and posts WM_AMPLIAR_SHOW, which
+/// keeps its place in the queue.
+struct ShowJob {
+    wnd: isize,
+    gen: u32,
+    due: Instant,
+}
+/// One job is enough: a newer generation makes the older one stale.
+#[derive(Default)]
+struct ShowSlot {
+    job: Mutex<Option<ShowJob>>,
+    cv: Condvar,
+}
+impl ShowSlot {
+    fn put(&self, job: ShowJob) {
+        *self.job.lock().unwrap() = Some(job);
+        self.cv.notify_one();
+    }
+    fn take_due(&self) -> ShowJob {
+        let mut g = self.job.lock().unwrap();
+        loop {
+            let wait = g.as_ref().map(|j| j.due.saturating_duration_since(Instant::now()));
+            g = match wait {
+                None => self.cv.wait(g).unwrap(),
+                Some(Duration::ZERO) => return g.take().unwrap(),
+                Some(d) => self.cv.wait_timeout(g, d).unwrap().0,
+            };
+        }
+    }
+}
+fn post_show(job: &ShowJob) {
+    unsafe {
+        let _ = PostMessageW(HWND(job.wnd as *mut _), WM_AMPLIAR_SHOW, WPARAM(job.gen as usize), LPARAM(0));
+    }
+}
+/// another window still waiting to reappear would lose its turn (show_for holds only one)
+fn displaced(waiting: HWND, next: HWND) -> bool {
+    !waiting.0.is_null() && waiting != next
+}
+/// shows the real window under the photo after `delay_ms`
+fn schedule_show(h: HWND, delay_ms: u32) {
+    static SLOT: OnceLock<Option<&'static ShowSlot>> = OnceLock::new();
+    let st = s();
+    if displaced(st.show_for, h) {
+        unsafe {
+            let _ = PostMessageW(st.show_for, reg_msg("MacJanelaMostrar"), WPARAM(0), LPARAM(0));
+        }
+    }
+    st.show_for = h;
+    st.show_gen = st.show_gen.wrapping_add(1);
+    let job = ShowJob { wnd: st.wnd.0 as isize, gen: st.show_gen, due: Instant::now() + Duration::from_millis(delay_ms as u64) };
+    let slot = SLOT.get_or_init(|| {
+        let slot: &'static ShowSlot = Box::leak(Box::default());
+        std::thread::Builder::new().name("ampliar-show".into()).spawn(move || loop { post_show(&slot.take_due()) }).ok().map(|_| slot)
+    });
+    match slot {
+        Some(slot) => slot.put(job),
+        None => post_show(&job), // no worker: early is better than hidden
+    }
+}
+
 /// A janela de verdade (que reapareceu por baixo da foto) já está desenhada? O Chrome/Electron mostram primeiro a imagem
 /// velha e só depois pintam o tamanho novo (layout_velho, limite de 1,2 s); nos outros apps espera parar de mudar, com
 /// limite de 350 ms.
@@ -315,16 +381,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESUL
     match m {
         WM_NCHITTEST => return LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_AMPLIAR_SHOW => {
+            // a foto chegou: a janela de verdade aparece embaixo dela
+            if w.0 == s().show_gen as usize && !s().show_for.0.is_null() {
+                let _ = PostMessageW(s().show_for, reg_msg("MacJanelaMostrar"), WPARAM(0), LPARAM(0));
+                s().show_for = HWND::default();
+            }
+            return LRESULT(0);
+        }
         WM_TIMER => {
             match w.0 {
-                T_SHOW => {
-                    // a foto chegou: a janela de verdade aparece embaixo dela
-                    let _ = KillTimer(h, T_SHOW);
-                    if !s().show_for.0.is_null() {
-                        let _ = PostMessageW(s().show_for, reg_msg("MacJanelaMostrar"), WPARAM(0), LPARAM(0));
-                    }
-                    s().show_for = HWND::default();
-                }
                 T_RETAKE => retake(),
                 T_FADE => {
                     let now = tick();
@@ -802,7 +868,7 @@ fn under_dock() -> HWND {
 
 /// Foto da janela no retângulo `from` (tela) animando até `to`. true = a foto já está na tela (a DLL esconde a janela)
 pub fn start(h: HWND, from: RECT, to: RECT, flags: i32, bar: u32) -> bool {
-    if anim::reduce_motion() {
+    if anim::reduce_motion() || shell::native_for(h, "native_animation_apps") {
         return false; // Reduzir Movimento: muda de tamanho na hora
     }
     if !unsafe { IsWindow(h).as_bool() } || from.right <= from.left || to.right <= to.left || !ready() {
@@ -878,7 +944,7 @@ pub fn shown(h: HWND) {
 }
 /// Fechar como no Mac: a foto da janela (tirada agora, ela ainda na tela) encolhe uns 5 % e some (~0,18 s)
 pub fn fechar(h: HWND, bar: isize) -> bool {
-    if anim::reduce_motion() {
+    if anim::reduce_motion() || shell::native_for(h, "native_animation_apps") {
         return false; // Reduzir Movimento: fecha na hora
     }
     unsafe {
@@ -1033,7 +1099,6 @@ pub fn second_photo(h: HWND) {
                 let _ = DwmFlush(); // o fundo já está na tela quando a janela aparecer
             }
         }
-        s().show_for = h;
         let an = &mut s().anims[i];
         // restaurar (a janela nova cabe na foto o tempo todo): a janela já pode aparecer por baixo; maximizar: só no fim
         let x = RECT { left: an.from.left.max(an.to.left), top: an.from.top.max(an.to.top), right: an.from.right.min(an.to.right), bottom: an.from.bottom.min(an.to.bottom) };
@@ -1041,9 +1106,7 @@ pub fn second_photo(h: HWND) {
         an.show_at = tick() + if inside { 0 } else { (dur * 1000.0) as u32 };
         an.end = an.show_at + 2500;
         an.min_hold = tick() + (dur * 1000.0) as u32;
-        unsafe {
-            SetTimer(s().wnd, T_SHOW, if inside { 1 } else { (dur * 1000.0) as u32 - 30 }, None);
-        }
+        schedule_show(h, if inside { 0 } else { ((dur * 1000.0) as u32).saturating_sub(30) });
         return;
     }
     // Sem esticar e sem misturar as duas fotos: crescendo, a foto nova aparece pelo recorte que cresce; encolhendo, a foto
@@ -1078,10 +1141,7 @@ pub fn second_photo(h: HWND) {
         commit();
         an.show_at = tick() + (zoom_s() * 1000.0) as u32;
         an.end = an.show_at + 1500;
-        s().show_for = h;
-        unsafe {
-            SetTimer(s().wnd, T_SHOW, (zoom_s() * 1000.0) as u32, None);
-        }
+        schedule_show(h, (zoom_s() * 1000.0) as u32);
         return;
     }
     let mut lb = Layer::default();
@@ -1115,7 +1175,46 @@ pub fn second_photo(h: HWND) {
             an.retakes = 0;
             SetTimer(s().wnd, T_RETAKE, 20, None);
         }
-        s().show_for = h;
-        SetTimer(s().wnd, T_SHOW, (move_s() * 1000.0) as u32 + 10, None);
+    }
+    schedule_show(h, (move_s() * 1000.0) as u32 + 10);
+}
+
+#[cfg(test)]
+mod ampliar_tests {
+    use super::*;
+
+    fn show_job(gen: u32, delay_ms: u64) -> ShowJob {
+        ShowJob { wnd: 0, gen, due: Instant::now() + Duration::from_millis(delay_ms) }
+    }
+
+    #[test]
+    fn show_slot_holds_a_job_until_it_is_due() {
+        let slot = ShowSlot::default();
+        let job = show_job(1, 40);
+        let due = job.due;
+        slot.put(job);
+        assert_eq!(slot.take_due().gen, 1);
+        assert!(Instant::now() >= due);
+        assert!(slot.job.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn newer_show_job_wakes_the_worker_before_the_replaced_one() {
+        let slot = std::sync::Arc::new(ShowSlot::default());
+        slot.put(show_job(1, 60_000));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = slot.clone();
+        std::thread::spawn(move || tx.send(worker.take_due().gen));
+        std::thread::sleep(Duration::from_millis(30));
+        slot.put(show_job(2, 0));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(2));
+    }
+
+    #[test]
+    fn only_a_different_waiting_window_is_released_early() {
+        let (a, b) = (HWND(1 as *mut _), HWND(2 as *mut _));
+        assert!(!displaced(HWND::default(), a));
+        assert!(!displaced(a, a));
+        assert!(displaced(a, b));
     }
 }

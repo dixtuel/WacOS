@@ -378,20 +378,7 @@ pub fn glass_button_radius(r: RectF, dark: bool, hot: bool, radius: f32) {
             }
             return;
         }
-        for k in (1..=3).rev() {
-            let k = k as f32;
-            br().SetColor(&col(0.0, 0.0, 0.0, if dark { 0.10 } else { 0.035 }));
-            rt().FillRoundedRectangle(&rr(rf(r.left - k * 0.5, r.top + k * 0.6, r.right + k * 0.5, r.bottom + k * 1.1), rad + k, rad + k), br());
-        }
-        let v = if hot { 0.95 } else { 0.985 };
-        let mut c = if dark { col(0.24, 0.24, 0.245, 1.0) } else { col(v, v, v, 1.0) };
-        if dark && hot {
-            c = col(0.29, 0.29, 0.295, 1.0);
-        }
-        br().SetColor(&c);
-        rt().FillRoundedRectangle(&rr(r, rad, rad), br());
-        br().SetColor(&if dark { col(1.0, 1.0, 1.0, 0.13) } else { col(0.0, 0.0, 0.0, 0.09) });
-        rt().DrawRoundedRectangle(&rr(rf(r.left + 0.25, r.top + 0.25, r.right - 0.25, r.bottom - 0.25), rad - 0.25, rad - 0.25), br(), 0.5, None);
+        crate::kit::vidro_botao(rt(), br(), r, dark, hot, rad);
     }
 }
 pub fn glass_field(r: RectF, dark: bool) {

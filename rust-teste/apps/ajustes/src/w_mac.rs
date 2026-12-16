@@ -21,7 +21,7 @@ use comum::*;
 use crate::modelo::*;
 use crate::paginas::*;
 use crate::w_comum as wc;
-use crate::{rebuild, set_setting, setting};
+use crate::{rebuild, set_setting, setting, text, text_literal};
 
 fn flag_ajuste(label: &str, k: &'static str, def: &'static str, detail: &str) -> Row {
     toggle(label, move || setting(k, def) == "1", move |on| set_setting(k, if on { "1" } else { "0" }), detail)
@@ -147,6 +147,23 @@ fn mensagem() -> String {
     wc::sz(HKEY_LOCAL_MACHINE, POL, "legalnoticetext").unwrap_or_default()
 }
 const FONTES_BLOQ: [&str; 9] = ["", "SF Pro Display", "SF Pro Rounded", "Segoe UI", "Arial", "Bahnschrift", "Georgia", "Cambria", "Times New Roman"];
+const CLOCK_PRESETS: [&str; 6] = ["sans", "rounded", "condensed", "serif", "slab", "outline"];
+fn clock_family_for(preset: &str, own: &str) -> String {
+    if !own.is_empty() && app2d::has_font(own) {
+        return own.to_string();
+    }
+    let pick = |primary: &str, fallback: &str| -> String {
+        if app2d::has_font(primary) { primary.into() } else { fallback.into() }
+    };
+    match preset {
+        "rounded" => pick("SF Pro Rounded", "SF Pro Display"),
+        "sans" => pick("SF Pro Display", "Segoe UI"),
+        "condensed" => pick("Stencil", "Bahnschrift"),
+        "slab" => pick("Rockwell", "Cambria"),
+        "outline" => pick("SF Pro Display", "Segoe UI"),
+        _ => pick("New York", "Georgia"),
+    }
+}
 fn escolhe_imagem() -> Option<String> {
     use comum::windows::Win32::System::Com::*;
     use comum::windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
@@ -164,6 +181,7 @@ fn escolhe_imagem() -> Option<String> {
 }
 /// o visual da tela de bloqueio do WacOS (ajustes bloqueio_*, lidos pelo bloqueio.rs do Shell)
 fn visual_wacos() -> Vec<Row> {
+    use comum::windows::Win32::Graphics::DirectWrite::*;
     let fundo = setting("bloqueio_fundo", "");
     let mut f = button("Imagem de fundo", if fundo.is_empty() { "Escolher…" } else { "Trocar…" }, || {
         if let Some(c) = escolhe_imagem() {
@@ -175,14 +193,167 @@ fn visual_wacos() -> Vec<Row> {
         f.detail = fundo.rsplit('\\').next().unwrap_or("").to_string();
         f.literal_value = true;
     }
+
+    let wall_path = if !fundo.is_empty() { fundo.clone() } else { crate::sistema::wallpaper() };
+    let preview_card = on_click_at(custom(118.0, move |c: &Ctx, rr: RectF| unsafe {
+        let card_w = 178.0f32.min(((rr.right - rr.left) - 36.0) * 0.48).max(120.0);
+        let card_h = 98.0f32;
+        let x0 = rr.left + 14.0;
+        let y0 = rr.top + 10.0;
+        let card = rf(x0, y0, x0 + card_w, y0 + card_h);
+        let blur = setting("bloqueio_desfoque", "0") == "1";
+        let bmp_w = if blur { 32 } else { 360 };
+        if let Some(b) = crate::bitmap_from_file(&wall_path, bmp_w) {
+            crate::paginas3::draw_cover(c, &b, card, 10.0);
+            if blur {
+                fill_rr(c, card, 10.0, col(0.0, 0.0, 0.0, 0.14));
+            }
+        } else if let Some(gb) = gradient(c, &[(0.0, col(0.06, 0.12, 0.30, 1.0)), (0.55, col(0.13, 0.25, 0.56, 1.0)), (1.0, col(0.05, 0.09, 0.22, 1.0))], pt(card.left, card.top), pt(card.right, card.bottom)) {
+            c.rt.FillRoundedRectangle(&comum::rr(card, 10.0, 10.0), &gb);
+        } else {
+            fill_rr(c, card, 10.0, col(0.10, 0.18, 0.42, 1.0));
+        }
+        stroke_rr(c, card, 10.0, col(1.0, 1.0, 1.0, 0.18), 1.0);
+        let preset = setting("bloqueio_estilo_relogio", "serif");
+        let fam = clock_family_for(&preset, &setting("bloqueio_fonte", ""));
+        let wt = setting("bloqueio_peso", "700").parse::<i32>().unwrap_or(700).clamp(100, 900);
+        let sc = setting("bloqueio_tam", "100").parse::<f32>().unwrap_or(100.0).clamp(70.0, 140.0) / 100.0;
+        let glass = setting("bloqueio_vidro", "glass") != "solid";
+        if setting("bloqueio_relogio", "1") != "0" {
+            let eff_wt = if preset == "outline" { DWRITE_FONT_WEIGHT_THIN } else { DWRITE_FONT_WEIGHT(wt) };
+            let stretch = if preset == "condensed" && fam != "Stencil" { DWRITE_FONT_STRETCH_CONDENSED } else { DWRITE_FONT_STRETCH_NORMAL };
+            let clock_pt = (28.0 * sc).clamp(19.0, 36.0);
+            let (wf, wl) = (wz(&fam), wz("en-us"));
+            let tf_opt = app2d::dw().CreateTextFormat(pc(&wf), None, eff_wt, DWRITE_FONT_STYLE_NORMAL, stretch, clock_pt, pc(&wl)).ok()
+                .or_else(|| cjk::format(app2d::dw(), &fam, eff_wt, DWRITE_FONT_STYLE_NORMAL, clock_pt, "en-us"));
+            if let Some(tf_t) = tf_opt {
+                let _ = cjk::alinhar(&tf_t, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = tf_t.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                let op = if preset == "outline" { 0.65 } else if glass { 0.80 } else { 0.96 };
+                text_literal(c, "8:40", rf(card.left, card.top + 10.0, card.right, card.top + 52.0), &tf_t, col(0.92, 0.96, 1.0, op));
+            }
+        }
+        let cx = (card.left + card.right) / 2.0;
+        fill_ellipse(c, pt(cx, card.bottom - 20.0), 5.5, col(0.86, 0.90, 0.98, 0.82));
+        if setting("bloqueio_nome", "0") == "1" {
+            fill_rr(c, rf(cx - 14.0, card.bottom - 13.0, cx + 14.0, card.bottom - 10.5), 1.2, col(1.0, 1.0, 1.0, 0.65));
+        }
+        fill_rr(c, rf(cx - 18.0, card.bottom - 8.5, cx + 18.0, card.bottom - 4.0), 2.2, col(1.0, 1.0, 1.0, 0.36));
+
+        let info_x = card.right + 16.0;
+        let info_r = rr.right - 14.0;
+        if info_r > info_x + 80.0 {
+            let _ = c.bold.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            text(c, "Relógio da Tela Bloqueada", rf(info_x, y0 + 8.0, info_r, y0 + 28.0), &c.bold, c.text);
+            let preset_name = match preset.as_str() {
+                "rounded" => "Rounded",
+                "sans" => "Classic",
+                "condensed" => "Condensed",
+                "slab" => "Slab",
+                "outline" => "Outline",
+                _ => "Serif",
+            };
+            let tam_pct = (sc * 100.0).round() as i32;
+            let meta = format!("{preset_name} · {wt} · {tam_pct}%");
+            let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            text_literal(c, &meta, rf(info_x, y0 + 30.0, info_r, y0 + 48.0), &c.note, c.text2);
+            let _ = c.note.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            let btn_r = rf(info_x, y0 + 58.0, (info_x + 122.0).min(info_r), y0 + 84.0);
+            fill_rr(c, btn_r, 6.0, c.control);
+            stroke_rr(c, btn_r, 6.0, c.line, 1.0);
+            let _ = cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_CENTER);
+            let _ = c.body.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            text(c, "Abrir prévia", btn_r, &c.body, c.text);
+            let _ = cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }), |_, _| {
+        let exe = std::path::Path::new(&bin_dir()).join("WacOSShell.exe");
+        shell_open(&exe.to_string_lossy(), Some("--previa-bloqueio"));
+    });
+
+    let style_tiles = on_click_at(custom(64.0, |c: &Ctx, rr: RectF| unsafe {
+        let pad = 12.0f32;
+        let gap = 8.0f32;
+        let avail = (rr.right - rr.left - pad * 2.0 - gap * 5.0).max(120.0);
+        let tw = avail / 6.0;
+        let cy = (rr.top + rr.bottom) / 2.0;
+        let cur = setting("bloqueio_estilo_relogio", "serif");
+        for (i, preset) in CLOCK_PRESETS.iter().enumerate() {
+            let x0 = rr.left + pad + i as f32 * (tw + gap);
+            let cx = x0 + tw / 2.0;
+            let box_r = rf(x0, rr.top + 8.5, x0 + tw, rr.bottom - 3.5);
+            if cur == *preset {
+                let sel_r = rf(cx - 24.0, cy - 23.0, cx + 24.0, cy + 23.0);
+                fill_rr(c, sel_r, 8.0, col(c.accent.r, c.accent.g, c.accent.b, 0.12));
+                stroke_rr(c, sel_r, 8.0, c.accent, 2.0);
+            }
+            let fam = clock_family_for(preset, "");
+            let (tile_wt, stretch) = match *preset {
+                "condensed" => (DWRITE_FONT_WEIGHT_BOLD, if fam != "Stencil" { DWRITE_FONT_STRETCH_CONDENSED } else { DWRITE_FONT_STRETCH_NORMAL }),
+                "slab" => (DWRITE_FONT_WEIGHT_EXTRA_BOLD, DWRITE_FONT_STRETCH_NORMAL),
+                "outline" => (DWRITE_FONT_WEIGHT_THIN, DWRITE_FONT_STRETCH_NORMAL),
+                _ => (DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_STRETCH_NORMAL),
+            };
+            let (wf, wl) = (wz(&fam), wz("en-us"));
+            let tf_opt = app2d::dw().CreateTextFormat(pc(&wf), None, tile_wt, DWRITE_FONT_STYLE_NORMAL, stretch, 28.0, pc(&wl)).ok()
+                .or_else(|| cjk::format(app2d::dw(), &fam, tile_wt, DWRITE_FONT_STYLE_NORMAL, 28.0, "en-us"));
+            if let Some(tf) = tf_opt {
+                let _ = cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
+                let _ = tf.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                let tx_col = if *preset == "outline" { col(c.text.r, c.text.g, c.text.b, 0.72) } else { c.text };
+                text_literal(c, "12", box_r, &tf, tx_col);
+            }
+        }
+    }), |pt_click: Ponto, rr: RectF| {
+        let pad = 12.0f32;
+        let gap = 8.0f32;
+        let avail = (rr.right - rr.left - pad * 2.0 - gap * 5.0).max(120.0);
+        let tw = avail / 6.0;
+        let rel = pt_click.x - (rr.left + pad);
+        if rel >= 0.0 {
+            let idx = (rel / (tw + gap)) as usize;
+            if idx < CLOCK_PRESETS.len() {
+                set_setting("bloqueio_fonte", "");
+                set_setting("bloqueio_estilo_relogio", CLOCK_PRESETS[idx]);
+                rebuild();
+            }
+        }
+    });
+
+    let mut weight_slider = slider("Espessura do relógio", 100.0, 900.0, || {
+        setting("bloqueio_peso", "700").parse::<f32>().unwrap_or(700.0).clamp(100.0, 900.0)
+    }, |v| {
+        let snapped = ((v / 100.0).round() as i32 * 100).clamp(100, 900);
+        set_setting("bloqueio_peso", &snapped.to_string());
+        rebuild();
+    }, "", "");
+    weight_slider.has_def = true;
+    weight_slider.def = 700.0;
+
+    let mut size_slider = slider("Tamanho do relógio", 70.0, 140.0, || {
+        setting("bloqueio_tam", "100").parse::<f32>().unwrap_or(100.0).clamp(70.0, 140.0)
+    }, |v| {
+        let pct = (v.round() as i32).clamp(70, 140);
+        set_setting("bloqueio_tam", &pct.to_string());
+        rebuild();
+    }, "", "");
+    size_slider.has_def = true;
+    size_slider.def = 100.0;
+
     let mut rows = vec![
+        preview_card,
+        flag_ajuste("Mostrar relógio grande", "bloqueio_relogio", "1", "Exibe a data e o relógio na tela bloqueada"),
+        style_tiles,
+        weight_slider,
+        size_slider,
+        popup("Aparência do relógio", &["Liquid Glass", "Sólido"], || (setting("bloqueio_vidro", "glass") == "solid") as i32, |i| {
+            set_setting("bloqueio_vidro", if i == 1 { "solid" } else { "glass" });
+            rebuild();
+        }),
         popup("Estilo", &["macOS 26", "Clássico"], || (setting("bloqueio_estilo", "serifa") == "classico") as i32, |i| {
             set_setting("bloqueio_estilo", if i == 1 { "classico" } else { "serifa" });
+            rebuild();
         }),
-        popup("Fonte do relógio e da data", &["Automática (New York ou Georgia)", "SF Pro Display", "SF Pro Rounded", "Segoe UI", "Arial", "Bahnschrift", "Georgia", "Cambria", "Times New Roman"], || {
-            let a = setting("bloqueio_fonte", "");
-            FONTES_BLOQ.iter().position(|x| *x == a).unwrap_or(0) as i32
-        }, |i| set_setting("bloqueio_fonte", FONTES_BLOQ[i.clamp(0, FONTES_BLOQ.len() as i32 - 1) as usize])),
         f,
     ];
     if !fundo.is_empty() {
@@ -193,10 +364,10 @@ fn visual_wacos() -> Vec<Row> {
     }
     rows.push(flag_ajuste("Desfocar o papel de parede", "bloqueio_desfoque", "0", "Fundo borrado, como no Mac quando o papel de parede é movimentado"));
     rows.push(flag_ajuste("Mostrar a bateria sob o relógio", "bloqueio_bateria", "1", "Só aparece em computador com bateria"));
-    rows.push(button("Prévia ao vivo", "Abrir prévia", || {
-        let exe = std::path::Path::new(&bin_dir()).join("WacOSShell.exe");
-        shell_open(&exe.to_string_lossy(), Some("--previa-bloqueio"));
-    }, "Mostra a tela de bloqueio sem bloquear nem sair da sessão; Esc fecha"));
+    rows.push(flag_ajuste("Mostrar nome do usuário", "bloqueio_nome", "0", "Exibe o nome da conta abaixo da foto"));
+    // MR !133 trazia aqui "Aplicar na tela de login (AuthUX)": gravava chaves em HKLM\SOFTWARE\AuthUX que o AuthUX
+    // do pacote não lê (só "Idioma") e reinstalava o AuthUX sem ponto de restauração quando a DLL era outra. Tirado até o
+    // AuthUX ler o estilo do relógio
     rows
 }
 pub fn tela_bloqueada() -> Page {

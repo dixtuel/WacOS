@@ -2204,12 +2204,13 @@ fn active_monitor() -> HMONITOR {
 }
 fn place() {
     let st = n();
-    let k = sc();
     unsafe {
         let mon = active_monitor();
+        // a escala é a do monitor de destino: a da janela ainda é a do anterior (o 1º abrir saía cortado)
+        let k = if st.foto.is_some() { sc() } else { ui::scale_mon(mon) };
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
-        let tp = mi.rcMonitor.top + menubar::top_inset();
+        let tp = mi.rcMonitor.top + menubar::top_inset_on(mon);
         let (w_, h) = ((COL_W * k).round() as i32, 100.max(mi.rcWork.bottom - tp));
         let x = mi.rcMonitor.right - w_;
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, tp, w_, h, SWP_NOACTIVATE);
@@ -2890,11 +2891,12 @@ fn ban_any_in() -> bool {
 }
 fn banner_place() {
     let st = n();
-    let k = ui::scale(st.bwnd);
     unsafe {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        let _ = GetMonitorInfoW(active_monitor(), &mut mi);
-        let tp = mi.rcMonitor.top + menubar::top_inset();
+        let mon = active_monitor();
+        let _ = GetMonitorInfoW(mon, &mut mi);
+        let k = ui::scale_mon(mon);
+        let tp = mi.rcMonitor.top + menubar::top_inset_on(mon);
         let (w_, h) = ((COL_W * k).round() as i32, (banner_h() * k).round() as i32);
         let x = mi.rcMonitor.right - w_;
         st.bh_px = h;

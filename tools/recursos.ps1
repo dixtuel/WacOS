@@ -1,5 +1,5 @@
 ﻿# Gera os recursos de cada programa: ícone (.ico feito do PNG do pacote em icones\sequoia) e VERSIONINFO
-# com o nome em inglês que o Gerenciador de Tarefas mostra. Chamado pelo build.cmd; saída em bin\obj\res.
+# com o nome localizado que os docks de terceiros e o Gerenciador de Tarefas mostram.
 # Sem o pacote de ícones (pasta icones\sequoia), gera só a versão (o .exe fica com o ícone padrão).
 param([string]$Out = (Join-Path $PSScriptRoot '..\bin\obj\res'))
 $ErrorActionPreference = 'Stop'
@@ -44,6 +44,34 @@ $itens = @(
     'DialogoMac32|WacOS Open and Save Dialogs (32-bit)|'
 )
 
+# Usa os mesmos nomes e traduções do Shell. Cada idioma tem seu próprio VERSIONINFO:
+# leitores que consultam só a primeira Translation (MyDockFinder) recebem o idioma escolhido pelo Windows.
+$repo = Split-Path $PSScriptRoot -Parent
+$nomes = @{}
+$apps = [IO.File]::ReadAllText((Join-Path $repo 'rust-teste\shell\src\apps.rs'))
+foreach ($m in [regex]::Matches($apps, '\("(wacos[^"\r\n]+\.exe)", "([^"\r\n]+)", "([^"\r\n]+)"\)')) {
+    $nomes[$m.Groups[1].Value] = @($m.Groups[2].Value, $m.Groups[3].Value)
+}
+$idiomas = @(
+    @('en', 0x0409), @('pt', 0x0416), @('es', 0x0c0a), @('fr', 0x040c), @('de', 0x0407),
+    @('it', 0x0410), @('ja', 0x0411), @('zh', 0x0804), @('ko', 0x0412), @('ru', 0x0419),
+    @('pl', 0x0415), @('tr', 0x041f), @('vi', 0x042a), @('ar', 0x0c01), @('zh_tw', 0x0404)
+)
+$traducoes = @{}
+foreach ($idioma in $idiomas) {
+    $codigo = $idioma[0]
+    $d = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+    $arquivos = @("src\comum\idioma_$codigo.inc", "rust-teste\comum\idioma\idioma_$codigo.inc", "rust-teste\comum\idioma\instalador_$codigo.inc")
+    foreach ($arquivo in $arquivos) {
+        $path = Join-Path $repo $arquivo
+        if (!(Test-Path $path)) { continue }
+        foreach ($m in [regex]::Matches([IO.File]::ReadAllText($path), '\{\s*L"([^"\\]*)"\s*,\s*L"([^"\\]*)"\s*\}')) {
+            $d[$m.Groups[1].Value] = $m.Groups[2].Value
+        }
+    }
+    $traducoes[$codigo] = $d
+}
+
 # .ico com várias resoluções, cada uma guardada como PNG (aceito desde o Vista)
 function Make-Ico([string]$png, [string]$ico) {
     $src = [Drawing.Image]::FromFile($png)
@@ -87,7 +115,25 @@ foreach ($linha in $itens) {
     }
     $rc = @"
 #include <winver.h>
+#pragma code_page(65001)
 $iconLine
+"@
+    $nomeLocalizado = $nomes["$nome.exe"]
+    $variantes = $idiomas
+    if (!$nomeLocalizado) { $variantes = ,$idiomas[0] }
+    foreach ($idioma in $variantes) {
+        $codigo, $lang = $idioma
+        $descricao = $desc
+        if ($nomeLocalizado) {
+            $pt, $en = $nomeLocalizado
+            $d = $traducoes[$codigo]
+            $descricao = if ($codigo -eq 'pt') { $pt } elseif ($codigo -eq 'en') { $en } elseif ($d.ContainsKey("$pt|$en")) { $d["$pt|$en"] } elseif ($d.ContainsKey($pt)) { $d[$pt] } else { $en }
+        }
+        $descricao = $descricao.Replace('"', '\"')
+        $bloco = '{0:X4}04B0' -f $lang
+        $rc += @"
+
+LANGUAGE $($lang -band 0x3ff), $($lang -shr 10)
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 1,0,0,0
 PRODUCTVERSION 1,0,0,0
@@ -96,12 +142,12 @@ FILETYPE $(if ($ext -eq 'dll') { 'VFT_DLL' } else { 'VFT_APP' })
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
-    BLOCK "040904B0"
+    BLOCK "$bloco"
     BEGIN
       VALUE "CompanyName", "WacOS"
       VALUE "Comments", "https://github.com/renzyxx/WacOS"
       VALUE "LegalCopyright", "Copyright (c) 2026 renzyxx. All rights reserved."
-      VALUE "FileDescription", "$desc"
+      VALUE "FileDescription", "$descricao"
       VALUE "FileVersion", "1.0.0.0"
       VALUE "InternalName", "$nome"
       VALUE "OriginalFilename", "$nome.$ext"
@@ -111,10 +157,11 @@ BEGIN
   END
   BLOCK "VarFileInfo"
   BEGIN
-    VALUE "Translation", 0x409, 1200
+    VALUE "Translation", $lang, 1200
   END
 END
 "@
-    [IO.File]::WriteAllText((Join-Path $Out "$nome.rc"), $rc, [Text.Encoding]::ASCII)
+    }
+    [IO.File]::WriteAllText((Join-Path $Out "$nome.rc"), $rc, [Text.UTF8Encoding]::new($false))
 }
 Write-Host "recursos gerados em $Out"

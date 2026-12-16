@@ -6,7 +6,6 @@
 
 use std::ffi::c_void;
 
-use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
 use comum::windows::Win32::Storage::EnhancedStorage::{PKEY_Music_Artist, PKEY_Title};
@@ -157,6 +156,11 @@ pub fn ql_item() -> i32 {
     }
     s().items.iter().position(|e| e.sel).map(|x| x as i32).unwrap_or(-1)
 }
+static APP_NAMES: Global<Option<std::collections::HashMap<String, String>>> = Global::new(None);
+pub fn clear_app_names() {
+    *APP_NAMES.get() = None;
+}
+
 /// Nome do app padrão para o tipo ("Fotos", "Bloco de Notas"...), para o botão "Abrir com".
 pub fn default_app_name(e: &Entry) -> String {
     if e.dir {
@@ -164,30 +168,28 @@ pub fn default_app_name(e: &Entry) -> String {
     }
     // issue #117: o WM_MOUSEMOVE sobre o botão consultava o Registro a cada pixel movido; o app padrão não muda com o
     // Finder aberto, então o resultado é guardado por extensão
-    static CACHE: Global<Option<std::collections::HashMap<String, String>>> = Global::new(None);
     let chave = format!(".{}", ext_of(e));
-    let c = CACHE.get().get_or_insert_with(Default::default);
+    let c = APP_NAMES.get().get_or_insert_with(Default::default);
     if let Some(r) = c.get(&chave) {
         return r.clone();
     }
-    let ext = wz(&chave);
-    let mut name = [0u16; 256];
-    let mut n = 256u32;
-    let mut r = String::new();
-    unsafe {
-        if AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, pc(&ext), PCWSTR::null(), PWSTR(name.as_mut_ptr()), &mut n).is_ok() && name[0] != 0 {
-            r = from_w(&name);
-        }
-    }
+    let r = abrircom::consultar(&chave).nome;
     c.insert(chave, r.clone());
     r
 }
 /// miniatura grande, se já chegou (senão a pequena)
 pub fn ql_image(e: &Entry) -> Option<ID2D1Bitmap> {
-    if e.dir || !s().show_thumbs || s().kinds.contains_key(&e.key()) {
+    if e.dir || !s().show_thumbs {
         return None;
     }
-    for key in [format!("{}|G", e.key()), e.key()] {
+    // versão grande só para o Quick Look (~1600 px), pedida na primeira vez; a de 512 px aparece enquanto ela carrega
+    let ql = format!("{}|Q", e.key());
+    if !s().requested.contains(&ql) {
+        s().requested.insert(ql.clone());
+        crate::request_thumb(&e.path, &ql, (1600.0 * s().scale).round() as i32);
+    }
+    for key in [ql, format!("{}|G", e.key()), e.key()] {
+        if s().kinds.contains_key(&key) { continue; }
         if let Some(Some(b)) = crate::image_for(&key) {
             return Some(b);
         }
@@ -314,7 +316,7 @@ pub fn ql_panel() -> RectF {
             h = 430.0;
         } else if let Some(bmp) = ql_image(&e) {
             let sz = unsafe { bmp.GetPixelSize() };
-            let k = (max_w / sz.width as f32).min((max_h - th) / sz.height as f32).min(1.4); // a miniatura tem no máximo ~512 px
+            let k = (max_w / sz.width as f32).min((max_h - th) / sz.height as f32).min(1.4); // a imagem do Quick Look tem até ~1600 px (a miniatura, 512)
             w_ = 420f32.max(sz.width as f32 * k);
             h = sz.height as f32 * k + th;
         }

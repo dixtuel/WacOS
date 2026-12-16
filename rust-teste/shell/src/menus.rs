@@ -169,11 +169,24 @@ fn lum_atras(r: &RECT) -> f32 {
         lum
     }
 }
-fn clear_menu_tint(dark: bool) -> Cor {
-    if dark {
-        col(0.10, 0.10, 0.11, 0.24)
+/// A tinta do vidro dos menus ("Menus de vidro"): a cor segue sempre o tema, porque o texto do menu segue o tema.
+/// Antes a cor saía da luminância do que estava atrás: no modo claro, um menu sobre uma janela escura (VS Code)
+/// ganhava o vidro cinza-escuro com o texto preto do claro por cima. Agora a luminância (`lum`, 0-1, -1 = não deu
+/// para ler) só fecha o vidro quando o fundo é do tom oposto ao tema, para o vidro claro não sair estourado sobre o
+/// escuro (o "bloom" do Discord), nem o escuro sujo sobre o claro.
+fn clear_menu_tint(dark: bool, lum: f32) -> Cor {
+    // 0 com o fundo do mesmo tom do tema (ou sem leitura), 1 com o fundo no extremo oposto
+    let oposto = if lum < 0.0 {
+        0.0
+    } else if dark {
+        ((lum - 0.5) / 0.5).clamp(0.0, 1.0)
     } else {
-        col(0.98, 0.98, 0.99, 0.30)
+        ((0.5 - lum) / 0.5).clamp(0.0, 1.0)
+    };
+    if dark {
+        col(0.10, 0.10, 0.11, 0.24 + 0.30 * oposto)
+    } else {
+        col(0.98, 0.98, 0.99, 0.30 + 0.30 * oposto)
     }
 }
 fn golden_menus() -> bool {
@@ -916,8 +929,8 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
     let mut l = Box::new(Level { id: st.next_id, native, menu, wnd: HWND::default(), back: HWND::default(), s: ui::GpuSurface::default(), glass: false, clipped: false, items: Vec::new(), hover: -1, w: 0.0, h: 0.0, text_l: TEXTL, view: 0.0, scroll: 0.0, scale: 1.0 });
     read_items(&mut l);
     unsafe {
-        if l.items.is_empty() {
-            log!("menu: sem itens com texto ({} no nativo), fica o nativo", GetMenuItemCount(menu));
+        if l.items.is_empty() || shell::native_for(native, "native_menu_apps") {
+            log!("menu: usando o menu nativo ({} itens)", GetMenuItemCount(menu));
             let _ = SetPropW(native, w!("ShellMenuLivre"), HANDLE(1 as *mut _)); // antes de mover: a DLL não o manda de volta
             if let Some(p) = st.levels.last() {
                 // o pai está fora da tela: o nativo vem para perto do nosso
@@ -991,9 +1004,9 @@ fn open_level(native: HWND, menu: HMENU, nr: RECT) {
             // bem fosco e com tinta firme: o texto não pode disputar com o que está atrás
             let pcs = [backdrop::Piece { r: rf(0.0, 0.0, wpx as f32, hpx as f32), radius: menu_r() * l.scale, ..Default::default() }];
             if menu_glass_on() {
-                // a tinta pelo que esta atras: vidro claro sobre fundo escuro sai estourado (Discord: "bloom" no menu de contexto)
+                // a cor segue o tema (o texto segue o tema); o que esta atras so fecha o vidro: claro sobre escuro sai estourado (Discord: "bloom")
                 let lum = lum_atras(&RECT { left: x, top: y, right: x + wpx, bottom: y + hpx });
-                backdrop::set_menu(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(if lum < 0.0 { dark } else { lum < 0.5 }), 4.0);
+                backdrop::set_menu(l.back, wpx as f32, hpx as f32, &pcs, clear_menu_tint(dark, lum), 4.0);
             } else {
                 backdrop::set_menu(l.back, wpx as f32, hpx as f32, &pcs, if dark { col(0.13, 0.13, 0.14, 0.62) } else { col(0.97, 0.97, 0.98, 0.66) }, 18.0);
             }
@@ -1372,7 +1385,7 @@ pub fn vidro_msg(m: u32, w_: WPARAM, l: LPARAM) -> Option<LRESULT> {
             }
             return Some(LRESULT(0));
         }
-        if code != 1 || !menu_glass_on() || IsWindowVisible(menu).as_bool() {
+        if code != 1 || !menu_glass_on() || IsWindowVisible(menu).as_bool() || shell::native_for(menu, "native_menu_apps") {
             return Some(LRESULT(0)); // já visível: o pedido chegou atrasado (o menu ficou com o vidro dele)
         }
         if let Some(mut v) = st.mv.remove(&k) {
@@ -1403,7 +1416,7 @@ pub fn vidro_msg(m: u32, w_: WPARAM, l: LPARAM) -> Option<LRESULT> {
         let nc: u32 = 1;
         let _ = DwmSetWindowAttribute(v.back, DWMWINDOWATTRIBUTE(33), &nc as *const _ as *const _, 4); // sem o canto do DWM
         let lum = lum_atras(&r);
-        backdrop::set_menu(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(if lum < 0.0 { v.dark } else { lum < 0.5 }), 4.0);
+        backdrop::set_menu(v.back, v.w as f32, v.h as f32, &[backdrop::Piece { r: rf(0.0, 0.0, v.w as f32, v.h as f32), radius: v.radius as f32, ..Default::default() }], clear_menu_tint(v.dark, lum), 4.0);
         let _ = SetWindowPos(v.back, menu, r.left, r.top, v.w, v.h, SWP_NOACTIVATE | SWP_SHOWWINDOW); // logo atrás do menu
         st.mv.insert(k, v);
         if st.mv_timer == 0 {

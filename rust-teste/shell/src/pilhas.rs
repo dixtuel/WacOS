@@ -61,6 +61,7 @@ const H_NONE: i32 = -2;
 struct File {
     path: String,
     name: String,
+    app: String,
     img: Option<ui::Img>,
     bmp: Option<ID2D1Bitmap>,
     dir: bool,
@@ -71,6 +72,8 @@ struct Cache {
     len: u64,
     modi: std::time::SystemTime,
     img: ui::Img,
+    app: String,
+    when: std::time::Instant,
 }
 static CACHE: Mutex<Option<std::collections::HashMap<String, Cache>>> = Mutex::new(None);
 fn copia(i: &ui::Img) -> ui::Img {
@@ -79,19 +82,20 @@ fn copia(i: &ui::Img) -> ui::Img {
 fn assinatura(p: &str) -> (u64, std::time::SystemTime) {
     std::fs::metadata(p).map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH))).unwrap_or((0, std::time::UNIX_EPOCH))
 }
-fn cache_get(k: &str, p: &str) -> Option<ui::Img> {
+fn cache_get(k: &str, p: &str) -> Option<(ui::Img, String)> {
     let (len, modi) = assinatura(p);
     let c = CACHE.lock().unwrap();
-    c.as_ref()?.get(k).filter(|e| e.len == len && e.modi == modi).map(|e| copia(&e.img))
+    c.as_ref()?.get(k).filter(|e| e.len == len && e.modi == modi && e.when.elapsed().as_secs() < 60)
+        .map(|e| (copia(&e.img), e.app.clone()))
 }
-fn cache_put(k: String, p: &str, img: &ui::Img) {
+fn cache_put(k: String, p: &str, img: &ui::Img, app: &str) {
     let (len, modi) = assinatura(p);
     let mut c = CACHE.lock().unwrap();
     let m = c.get_or_insert_with(Default::default);
     if m.len() > 300 {
         m.clear();
     }
-    m.insert(k, Cache { len, modi, img: copia(img) });
+    m.insert(k, Cache { len, modi, img: copia(img), app: app.into(), when: std::time::Instant::now() });
 }
 #[derive(Default)]
 struct S {
@@ -341,6 +345,18 @@ unsafe fn arrow_shape(body: f32, rr_: f32, with_body: bool) -> Option<ID2D1PathG
 }
 /// Mac OS X Leopard: a Pilha em Grade do 10.5 — painel preto translúcido (sem desfoque) de cantos redondos com o fio
 /// claro em volta, o nome da pasta em branco, ícones com o nome em branco e o botão escuro "Abrir no Finder ›"
+fn grid_title() -> String {
+    let st = s();
+    if st.apps { return tr("Aplicativos"); }
+    if st.hover >= 0 {
+        let files = FILES.lock().unwrap();
+        if let Some(f) = files.get(st.hover as usize).filter(|f| !f.app.is_empty()) {
+            return format!("{}{}", tr("Abrir com "), f.app);
+        }
+    }
+    "Downloads".into()
+}
+
 unsafe fn paint_leopard_on(dc: &ID2D1DeviceContext) {
     let st = s();
     let tf = tfs();
@@ -353,7 +369,7 @@ unsafe fn paint_leopard_on(dc: &ID2D1DeviceContext) {
         dc.DrawGeometry(&shape, &br, 1.2, None);
     }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
-    txt(dc, &br, &if st.apps { tr("Aplicativos") } else { "Downloads".into() }, &tf[0], rf(0.0, 7.0, pw(), HEAD));
+    txt(dc, &br, &grid_title(), &tf[0], rf(0.0, 7.0, pw(), HEAD));
     let mut files = FILES.lock().unwrap();
     if files.is_empty() {
         br.SetColor(&col(1.0, 1.0, 1.0, 0.6));
@@ -417,7 +433,7 @@ unsafe fn paint_grid_on(dc: &ID2D1DeviceContext) {
     }
     let text = if dark { col(1.0, 1.0, 1.0, 0.92) } else { col(0.0, 0.0, 0.0, 0.85) };
     br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) }); // título pequeno, cinza, no meio
-    txt(dc, &br, "Downloads", &tf[0], rf(0.0, 7.0, pw(), HEAD));
+    txt(dc, &br, &grid_title(), &tf[0], rf(0.0, 7.0, pw(), HEAD));
     let mut files = FILES.lock().unwrap();
     if files.is_empty() {
         br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.5) } else { col(0.0, 0.0, 0.0, 0.45) });
@@ -522,6 +538,13 @@ fn fan_done() -> bool {
         anim::now() - st.open_at > 380.0 + n_files() as f64 * 22.0
     }
 }
+fn fan_name(file: &File, hot: bool) -> String {
+    if hot && !file.app.is_empty() {
+        format!("{} · {}", file.app, file.name)
+    } else {
+        file.name.clone()
+    }
+}
 fn fan_label(t: &str, c: Ponto) -> RectF {
     let tw = (ui::text_width(&tfs()[3], t) + 22.0).min(260.0);
     rf(c.x - FAN_ICON / 2.0 - 10.0 - tw, c.y - 11.0, c.x - FAN_ICON / 2.0 - 10.0, c.y + 11.0)
@@ -561,7 +584,7 @@ unsafe fn paint_fan_on(dc: &ID2D1DeviceContext) {
         } else {
             let f = &mut files[i];
             draw_icon(dc, f, c.x, c.y, FAN_ICON, ir);
-            f.name.clone()
+            fan_name(f, hot)
         };
         // etiqueta com o nome, à esquerda (escura e arredondada, como no Mac; azul com o mouse em cima)
         let lr = fan_label(&name, c);
@@ -591,7 +614,7 @@ fn hit_at(l: LPARAM) -> i32 {
         let n = files.len();
         for i in 0..=n {
             let c = fan_pos(i);
-            let name = if i == n { tr("Abrir no Finder") } else { files[i].name.clone() };
+            let name = if i == n { tr("Abrir no Finder") } else { fan_name(&files[i], st.hover == i as i32) };
             let lr = fan_label(&name, c);
             if y >= c.y - FAN_ITEM / 2.0 && y < c.y + FAN_ITEM / 2.0 && x >= lr.left && x < c.x + FAN_ICON / 2.0 {
                 return if i == n { H_BTN } else { i as i32 };
@@ -613,9 +636,22 @@ fn open_file(p: &str) {
         log!("pilha: {p} não existe mais (apagado ou renomeado com a pilha aberta)");
         return;
     }
-    if !p.is_empty() && !comum::nomes::abrir_no_app_mac(p) {
+    if p.is_empty() || shell::foto() { return; }
+    if std::path::Path::new(p).is_dir() || ui::doc_is_app(p) {
         shell::abrir(Some("open"), p, "", "", SW_SHOWNORMAL);
+        return;
     }
+    // A escolha do Finder tem precedência. Consultar e invocar o handler
+    // pode demorar, por isso fazemos ambos na mesma thread COM de fundo.
+    let path = p.to_owned();
+    std::thread::spawn(move || {
+        let ci = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+        let ext = format!(".{}", ui::doc_ext(&path));
+        if !comum::abrircom::abrir(HWND::default(), &path, &ext) && !comum::nomes::abrir_no_app_mac(&path) {
+            shell::abrir(None, &path, "", "", SW_SHOWNORMAL);
+        }
+        if ci.is_ok() { unsafe { CoUninitialize() }; }
+    });
 }
 fn path_at(i: i32) -> String {
     FILES.lock().unwrap().get(i.max(0) as usize).map(|f| f.path.clone()).filter(|_| i >= 0).unwrap_or_default()
@@ -972,7 +1008,8 @@ fn load_files(files: &[String], px: i32, manter: bool) {
     let gen = GEN.fetch_add(1, Ordering::Relaxed) + 1;
     let apps_icons = st.apps;
     let leo = liquid::leopard();
-    let chave = move |p: &str| format!("{p}|{px}|{}{}", leo as u8, apps_icons as u8);
+    let version = comum::abrircom::versao();
+    let chave = move |p: &str| format!("{p}|{px}|{version:?}|{}{}", leo as u8, apps_icons as u8);
     let mut falta: Vec<(usize, String)> = Vec::new();
     {
         let mut v = FILES.lock().unwrap();
@@ -990,9 +1027,10 @@ fn load_files(files: &[String], px: i32, manter: bool) {
             let dir = std::path::Path::new(p).is_dir();
             let mut f = File { path: p.clone(), name, dir, ..Default::default() };
             match cache_get(&chave(p), p) {
-                Some(img) => {
+                Some((img, app)) => {
+                    f.app = app;
                     // o mesmo arquivo, sem mudança: reaproveita o bitmap pronto; senão a imagem guardada
-                    match velhos.iter().position(|o| o.path == *p && o.bmp.is_some()) {
+                    match velhos.iter().position(|o| o.path == *p && o.app == f.app && o.bmp.is_some()) {
                         Some(j) => f.bmp = velhos.swap_remove(j).bmp,
                         None => f.img = Some(img),
                     }
@@ -1019,24 +1057,28 @@ fn load_files(files: &[String], px: i32, manter: bool) {
                     img = ui::load_png(&png);
                 }
             }
-            if img.is_none() && !apps_icons && leo {
-                // Leopard: pasta azul / documento do Aqua (fotos e vídeos: miniatura)
-                let nm = if std::path::Path::new(p).is_dir() { "folder default" } else { comum::leopard::doc_icon(p) };
-                let png = if nm.is_empty() { String::new() } else { ui::pack_icon(nm) };
-                if !png.is_empty() {
-                    img = ui::load_png(&png);
+            let mut app = String::new();
+            if img.is_none() {
+                if let Some((icon, name)) = ui::file_image_info(p, px) {
+                    app = name;
+                    img = Some(icon);
                 }
             }
-            if img.is_none() {
-                img = ui::file_image(p, px);
+            if !apps_icons && leo && app.is_empty() {
+                // Leopard: pasta azul ou documento do Aqua sem app associado.
+                let nm = if std::path::Path::new(p).is_dir() { "folder default" } else { comum::leopard::doc_icon(p) };
+                if !nm.is_empty() {
+                    img = ui::load_png(&ui::pack_icon(nm)).or(img);
+                }
             }
             let Some(img) = img else { continue };
-            cache_put(chave(p), p, &img);
+            cache_put(chave(p), p, &img, &app);
             {
                 let mut v = FILES.lock().unwrap();
                 if gen != GEN.load(Ordering::Relaxed) || i >= v.len() || v[i].path != *p {
                     break;
                 }
+                v[i].app = app;
                 v[i].img = Some(img);
                 v[i].bmp = None;
             }
@@ -1293,6 +1335,7 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
     let anchor = POINT { x: (tela_w * 0.86 * k) as i32, y: ((tela_h - 78.0) * k) as i32 };
     st.pedidos = if st.fan { FAN_MAX } else { st.maxn };
     let files = list(st.pedidos);
+    st.hover = shell::setting("pilha_hover_foto", "").parse().unwrap_or(H_NONE);
     load_files(&files, (ICON * k).round() as i32, false);
     // --ajuste=pilha_foto_x=0.97: o ícone perto da borda direita da tela (o arco fecha para caber)
     let fx = shell::setting("pilha_foto_x", "").parse::<f32>().ok();

@@ -76,7 +76,7 @@ $bin = Join-Path $dist 'bin'
 New-Item -ItemType Directory -Force $bin | Out-Null
 # fora da release (-Unica): o WacOSTroca (não há outra edição para trocar) e os apps que ainda não estão prontos.
 # O Safari (07/12/2026, decisão do usuário) fica fora até ficar pronto; para voltar, tire-o de $foraDaRelease.
-$foraDaRelease = @('WacOSTroca.exe', 'WacOSSafari.exe')
+$foraDaRelease = @('WacOSTroca.exe', 'WacOSSafari.exe', 'WacOSKitGallery.exe')
 Get-ChildItem $t64 -Filter 'WacOS*.exe' | Where-Object { -not ($Unica -and $foraDaRelease -contains $_.Name) } | Copy-Item -Destination $bin -Force
 if ($Unica) { foreach ($n in $foraDaRelease) { Remove-Item (Join-Path $bin $n) -Force -ErrorAction SilentlyContinue } }
 Copy-Item (Join-Path $d64 'WacOSWindow.dll') $bin -Force

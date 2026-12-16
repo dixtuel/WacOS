@@ -359,7 +359,7 @@ fn show() {
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(tela, &mut mi);
         let mon = mi.rcMonitor;
-        let k = if travado { ui::scale_mon(tela) } else { sc() };
+        let k = ui::scale_mon(tela); // a da janela ainda é a do monitor onde abriu da última vez
         st.k = 1f32.min((mon.right - mon.left) as f32 * 0.94 / k / panel_w()); // encolhe quando não cabe
         let (wpx, hpx) = ((panel_w() * st.k * k).round() as i32, (st.m.panel_h * st.k * k).round() as i32);
         let (x, y) = ((mon.left + mon.right - wpx) / 2, (mon.top + mon.bottom - hpx) / 2);

@@ -13,6 +13,7 @@ mod anim;
 mod apps;
 mod assistente;
 mod atalhos;
+mod bloqueio_midia;
 mod atualizacao;
 mod backdrop;
 mod barraicones;
@@ -68,6 +69,7 @@ mod mesas;
 mod migrar;
 mod missioncontrol;
 mod neve; // a neve da barra de menus e do Dock (neve=1)
+mod mydockfinder;
 mod mouse_atalhos;
 mod notarapida;
 mod notificacoes;
@@ -94,11 +96,13 @@ mod sentinela;
 mod shell;
 mod siri;
 mod sobre;
+mod siri_ondas; // o efeito visual da Siri: as ondas do Siri do iOS 27 (siri_efeito=classico volta ao brilho da borda)
 mod som;
 mod sombras;
 mod spot_cursor;
 mod spotlight;
 mod tempo;
+mod tempo_tela; // Tempo de Tela: mede o uso dos apps em segundo plano
 mod ui;
 mod verde;
 mod vidro;
@@ -210,6 +214,7 @@ fn main() {
         }
     }
     // o Shell de verdade (barras, ganchos, janelas); os módulos que faltam portar estão em pendente.rs (sem efeito)
+    tempo_tela::iniciar();
     std::process::exit(principal::rodar(&args));
 }
 

@@ -1,0 +1,14 @@
+[package]
+name = "wacos-kit-galeria"
+version = "0.1.0"
+edition = "2021"
+description = "Galeria do kit de componentes do WacOS (comum::kit): todos os controles no tema atual"
+publish = false
+build = "../../recursos/build.rs"
+
+[[bin]]
+name = "WacOSKitGallery"
+path = "src/main.rs"
+
+[dependencies]
+comum = { package = "wacos-comum", path = "../../comum" }

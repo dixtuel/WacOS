@@ -140,3 +140,45 @@ pub fn pagina() -> Page {
     }
     p
 }
+
+fn add_rule(exe: &str, key: &str) {
+    let exe = exe.trim().to_lowercase();
+    if !exe.ends_with(".exe") || exe.contains(['|', '\n', '\r']) {
+        return;
+    }
+    let mut items = rules(key);
+    if !items.contains(&exe) {
+        items.push(exe);
+        crate::set_setting(key, &items.join("|"));
+        rebuild();
+    }
+}
+
+fn rules(key: &str) -> Vec<String> {
+    crate::setting(key, "").split('|').filter(|s| !s.is_empty()).map(str::to_owned).collect()
+}
+
+pub fn compatibility() -> Page {
+    let mut p = Page::default();
+    for (key, label) in [("native_animation_apps", "Usar animações nativas"), ("native_menu_apps", "Usar menus nativos sem o vidro do WacOS")] {
+        let mut gr = g(vec![], label, "As exceções valem para todos os programas com o mesmo nome de arquivo. Os botões do Mac têm uma lista separada.");
+        for exe in rules(key) {
+            let item = exe.clone();
+            gr.rows.push(button(&exe, "Remover", move || {
+                let mut items = rules(key);
+                items.retain(|s| s != &item);
+                crate::set_setting(key, &items.join("|"));
+                rebuild();
+            }, ""));
+        }
+        gr.rows.push(button(label, "Escolher Programa…", move || {
+            if let Some(path) = app2d::pick_file(false, &[("Programas", "*.exe")], None, None) {
+                if let Some(name) = std::path::Path::new(&path).file_name().and_then(|s| s.to_str()) {
+                    add_rule(name, key);
+                }
+            }
+        }, ""));
+        p.groups.push(gr);
+    }
+    p
+}

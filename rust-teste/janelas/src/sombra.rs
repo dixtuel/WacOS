@@ -107,7 +107,9 @@ impl Sombra {
         }
         unsafe {
             let o = self.owner;
-            if !IsWindow(o).as_bool() || !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || IsZoomed(o).as_bool() {
+            let mut cloaked = 0i32;
+            let cl = DwmGetWindowAttribute(o, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0;
+            if !IsWindow(o).as_bool() || !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || IsZoomed(o).as_bool() || cl {
                 let _ = ShowWindow(self.wnd, SW_HIDE);
                 return;
             }

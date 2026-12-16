@@ -9,7 +9,7 @@ use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, PAINTSTRUCT};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -656,9 +656,9 @@ pub fn toggle(icone: RECT) {
     st.sobre_link = false;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
-    let k = ui::scale(menubar::hwnd());
+    let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icone.left, y: icone.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((LARGURA * k).round() as i32, (st.altura * k).round() as i32);
     let x = icone.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icone.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;

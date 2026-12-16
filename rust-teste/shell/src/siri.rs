@@ -20,7 +20,7 @@ use comum::windows::Win32::UI::Input::KeyboardAndMouse::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
-use crate::{anim, apps, backdrop, liquid, log, shell, spotlight, ui, voz};
+use crate::{anim, apps, backdrop, liquid, log, shell, siri_ondas, spotlight, ui, voz};
 
 const WM_SIRI_FIM: u32 = WM_APP + 70;
 const WM_SIRI_FRAME: u32 = WM_APP + 71;
@@ -31,6 +31,8 @@ const T_TESTE: usize = 9;
 const PAD: f32 = 20.0;
 const ORB: f32 = 30.0;
 const R: f32 = 22.0;
+/// o raio dos cantos do painel quando vira o corpo preto da Siri (siri_ondas.rs)
+const R_PRETO: f32 = 34.0;
 /// folga em volta do painel para o brilho (os cliques nela atravessam)
 const M: f32 = 28.0;
 
@@ -614,6 +616,8 @@ struct S {
     /// campo de digitar (aberta pelo ícone da barra, ou digitando depois de uma resposta)
     entrada: bool,
     texto: String,
+    /// Ctrl+A: o texto todo selecionado; a próxima tecla escrita substitui-o
+    sel: bool,
     cursor_on: bool,
     mic: RectF,
     w: f32,
@@ -621,6 +625,11 @@ struct S {
     hpx: i32,
     hh: f32,
     pecas: (i32, i32, bool, f64),
+    /// o corpo de vidro da Siri (siri_ondas.rs): aberto agora e desde quando
+    onda_on: bool,
+    onda_ini: f64,
+    /// o raio dos cantos que o vidro (backdrop) recebeu por último, em pixels
+    pecas_r: i32,
     tf: Option<(IDWriteTextFormat, IDWriteTextFormat)>,
     round: Option<ID2D1StrokeStyle>,
 }
@@ -820,6 +829,29 @@ fn forca_brilho(now: f64) -> f32 {
         (1.0 - k) * (1.0 - k)
     }
 }
+/// o corpo de vidro da Siri (siri_ondas.rs) deve estar aberto? Quando ela pensa, quando escuta o microfone e quando há uma
+/// pergunta sendo digitada. Marca quando abriu, para a entrada em sequência das ondas
+fn corpo_aberto(now: f64) -> bool {
+    let st = s();
+    let a = st.busy || (st.entrada && (voz::ouvindo() || !st.texto.is_empty()));
+    if a && !st.onda_on {
+        st.onda_ini = now;
+    }
+    st.onda_on = a;
+    a
+}
+/// o efeito da Siri neste quadro: as ondas no corpo preto (siri_ondas.rs) ou, com siri_efeito=classico, o brilho colorido
+/// da borda
+unsafe fn efeito(dc: &ID2D1DeviceContext, bx: RectF, rad: f32, now: f64) {
+    let st = s();
+    if siri_ondas::ativo() {
+        let aberto = corpo_aberto(now); // antes do tempo: é ela que marca quando abriu (onda_ini)
+        let p = siri_ondas::passo(aberto, now);
+        siri_ondas::desenha(dc, bx, now - st.onda_ini, p, sc());
+    } else {
+        brilho(dc, bx, rad, now - st.open_at, forca_brilho(now));
+    }
+}
 fn digitar_ms() -> f64 {
     let n = s().a.chars().count() as f64;
     n / 110.0f64.max(n / 2.2) * 1000.0
@@ -829,7 +861,11 @@ fn animando(now: f64) -> bool {
     if st.entrada && voz::ouvindo() {
         return true;
     }
-    st.closing || st.busy || !anim::panel_in(now - st.open_at).done || now - st.answer_at < 950.0f64.max(digitar_ms() + 50.0)
+    st.closing
+        || st.busy
+        || !anim::panel_in(now - st.open_at).done
+        || now - st.answer_at < 950.0f64.max(digitar_ms() + 50.0)
+        || (siri_ondas::ativo() && (st.onda_on || siri_ondas::andando(false))) // o corpo preto abrindo, fechando ou com as ondas
 }
 fn tfs() -> (IDWriteTextFormat, IDWriteTextFormat) {
     s().tf
@@ -859,6 +895,14 @@ fn paint() {
     let k = sc();
     let dark = ui::dark();
     let (tf_q, tf_a) = tfs();
+    let ondas = siri_ondas::ativo();
+    // pensando, escutando ou com uma pergunta sendo digitada, o painel vira o corpo preto do demo: a mola (pz) o deixa mais
+    // alto (a faixa das ondas embaixo), mais redondo e preto, e o texto vira claro por cima
+    let aberto = ondas && corpo_aberto(now);
+    let pz = if ondas { siri_ondas::passo(aberto, now).clamp(0.0, 1.1) } else { 0.0 };
+    let zona = siri_ondas::ZONA * pz;
+    let rb = R + (R_PRETO - R) * pz.min(1.0);
+    let tdark = dark || pz > 0.4;
     let ww = st.w;
     let mut text_w = ww - PAD * 2.0 - ORB - 14.0;
     let mut a = if st.busy { format!("{}{}", tr("Pensando"), ".".repeat((st.pontos % 3 + 1) as usize)) } else { st.a.clone() };
@@ -879,6 +923,7 @@ fn paint() {
         ah = altura_texto(if st.texto.is_empty() { "M" } else { &st.texto }, &tf_a, text_w).max(20.0);
         st.content_h = (ORB + PAD * 2.0).max(PAD + ah + PAD + 4.0);
     }
+    st.content_h += zona;
     let _ = qh;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
@@ -902,9 +947,10 @@ fn paint() {
     st.wpx = wpx;
     st.hpx = hpx;
     st.hh = h;
-    if st.glass && (wpx != st.pecas.0 || hpx != st.pecas.1 || dark != st.pecas.2 || now - st.pecas.3 > 250.0) {
+    if st.glass && (wpx != st.pecas.0 || hpx != st.pecas.1 || dark != st.pecas.2 || now - st.pecas.3 > 250.0 || (rb * k).round() as i32 != st.pecas_r) {
         st.pecas = (wpx, hpx, dark, now);
-        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(mpx, mpx, wpx as f32 - mpx, hpx as f32 - mpx), radius: R * k, ..Default::default() }], if dark { col(0.13, 0.13, 0.14, 0.55) } else { col(0.96, 0.96, 0.97, 0.50) }, 24.0);
+        st.pecas_r = (rb * k).round() as i32;
+        backdrop::set_pieces(st.back, wpx as f32, hpx as f32, &[backdrop::Piece { r: rf(mpx, mpx, wpx as f32 - mpx, hpx as f32 - mpx), radius: rb * k, ..Default::default() }], if dark { col(0.13, 0.13, 0.14, 0.55) } else { col(0.96, 0.96, 0.97, 0.50) }, 24.0);
     }
     let gdc = if st.glass { backdrop::content_begin(st.back, wpx, hpx, k) } else { None };
     st.in_glass = gdc.is_some();
@@ -924,18 +970,26 @@ fn paint() {
         if let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) {
             let rt: ID2D1RenderTarget = dc.cast().unwrap();
             let bx = rf(0.0, 0.0, ww, h);
-            if !st.in_glass {
+            if !st.in_glass && !ondas {
                 brilho(&dc, rf(-1.0, -1.0, ww + 1.0, h + 1.0), R + 1.0, now - st.open_at, forca_brilho(now));
             }
             if !st.glass {
                 br.SetColor(&if dark { col(0.16, 0.16, 0.17, 0.95) } else { col(0.96, 0.96, 0.97, 0.95) });
                 dc.FillRoundedRectangle(&rr(bx, R, R), &br);
             }
+            if pz > 0.002 {
+                // o corpo preto do demo, por cima do vidro
+                br.SetColor(&col(0.0, 0.0, 0.0, 0.96 * pz.min(1.0)));
+                dc.FillRoundedRectangle(&rr(bx, rb, rb), &br);
+            }
             if liquid::on() {
-                liquid::rim0(&rt, bx, R, dark);
+                liquid::rim0(&rt, bx, rb, dark || pz > 0.5);
             } else {
-                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.12) });
-                dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, ww - 0.5, h - 0.5), R, R), &br, 1.0, None);
+                br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.14) } else { col(0.0, 0.0, 0.0, 0.12) });
+                dc.DrawRoundedRectangle(&rr(rf(0.5, 0.5, ww - 0.5, h - 0.5), rb, rb), &br, 1.0, None);
+            }
+            if !st.in_glass && ondas {
+                efeito(&dc, rf(-1.0, -1.0, ww + 1.0, h + 1.0), R + 1.0, now); // sem vidro, as ondas vão depois do fundo
             }
             if !st.in_glass {
                 orbe(&dc, pt(PAD + ORB / 2.0, PAD + ORB / 2.0), ORB / 2.0, now - st.open_at);
@@ -943,11 +997,11 @@ fn paint() {
             let x = PAD + ORB + 14.0;
             if st.entrada {
                 // o campo: o texto digitado (ou o convite em cinza), o cursor piscando e o microfone à direita
-                let y0 = (h - ah) / 2.0;
+                let y0 = (h - zona - ah) / 2.0;
                 let ouvindo = voz::ouvindo();
                 let vazio = st.texto.is_empty();
                 let t = if vazio { tr(if ouvindo { "Ouvindo…" } else { "Pergunte à Siri…" }) } else { st.texto.clone() };
-                let (mx, my) = (ww - PAD - 14.0, h / 2.0);
+                let (mx, my) = (ww - PAD - 14.0, (h - zona) / 2.0);
                 st.mic = rf(mx - 16.0, my - 16.0, mx + 16.0, my + 16.0);
                 if ouvindo {
                     let kk = 0.5 + 0.5 * (now / 220.0).sin() as f32;
@@ -956,7 +1010,7 @@ fn paint() {
                 }
                 br.SetColor(&if ouvindo {
                     col(1.0, 0.27, 0.23, 1.0)
-                } else if dark {
+                } else if tdark {
                     col(1.0, 1.0, 1.0, 0.75)
                 } else {
                     col(0.0, 0.0, 0.0, 0.6)
@@ -966,7 +1020,19 @@ fn paint() {
                     dc.DrawLine(pt(mx, my + 6.0), pt(mx, my + 10.0), &br, 1.6, None);
                 }
                 text_w -= 34.0;
-                br.SetColor(&match (vazio, dark) {
+                if st.sel && !vazio {
+                    // Ctrl+A: pinta o texto todo selecionado, como nos outros campos
+                    let mut wsel = text_w;
+                    if let Ok(lay) = ui::dw().CreateTextLayout(&w(&st.texto), &tf_a, text_w, 10000.0) {
+                        let mut mt = DWRITE_TEXT_METRICS::default();
+                        if lay.GetMetrics(&mut mt).is_ok() {
+                            wsel = mt.widthIncludingTrailingWhitespace.min(text_w);
+                        }
+                    }
+                    br.SetColor(&col(0.40, 0.52, 1.0, 0.35));
+                    dc.FillRoundedRectangle(&rr(rf(x - 2.0, y0 - 1.0, x + wsel + 2.0, y0 + ah + 1.0), 3.0, 3.0), &br);
+                }
+                br.SetColor(&match (vazio, tdark) {
                     (true, true) => col(1.0, 1.0, 1.0, 0.38),
                     (true, false) => col(0.0, 0.0, 0.0, 0.35),
                     (false, true) => col(1.0, 1.0, 1.0, 0.95),
@@ -995,7 +1061,7 @@ fn paint() {
                 dc.PushAxisAlignedClip(&rf(x - 2.0, 8.0, ww - PAD + 2.0, h - 8.0), D2D1_ANTIALIAS_MODE_ALIASED);
                 let mut y = PAD - st.scroll;
                 let qh = altura_texto(&st.q, &tf_q, text_w);
-                br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
+                br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.55) } else { col(0.0, 0.0, 0.0, 0.5) });
                 txt(&dc, &br, &st.q, &tf_q, rf(x, y, x + text_w, y + qh + 4.0));
                 y += qh + 8.0;
                 // a resposta entra subindo um pouco e aparecendo (0,35 s)
@@ -1003,7 +1069,7 @@ fn paint() {
                 let e = 1.0 - (1.0 - kk).powi(3);
                 let mut tc = if st.erro {
                     col(1.0, 0.42, 0.38, 1.0)
-                } else if dark {
+                } else if tdark {
                     col(1.0, 1.0, 1.0, 0.95)
                 } else {
                     col(0.0, 0.0, 0.0, 0.88)
@@ -1017,7 +1083,7 @@ fn paint() {
                     // barrinha de rolagem fina
                     let bh = 24.0f32.max(h * h / st.content_h);
                     let by = 6.0 + (h - 12.0 - bh) * (st.scroll / (st.content_h - h));
-                    br.SetColor(&if dark { col(1.0, 1.0, 1.0, 0.3) } else { col(0.0, 0.0, 0.0, 0.25) });
+                    br.SetColor(&if tdark { col(1.0, 1.0, 1.0, 0.3) } else { col(0.0, 0.0, 0.0, 0.25) });
                     dc.FillRoundedRectangle(&rr(rf(ww - 8.0, by, ww - 4.0, by + bh), 2.0, 2.0), &br);
                 }
             }
@@ -1045,7 +1111,7 @@ fn paint_frente() {
         let mut b2 = mat::ident();
         gd.GetTransform(&mut b2);
         gd.SetTransform(&mat::mul(&mat::trans(M, M), &b2));
-        brilho(&gd, rf(-1.0, -1.0, st.w + 1.0, st.hh + 1.0), R + 1.0, now - st.open_at, forca_brilho(now));
+        efeito(&gd, rf(-1.0, -1.0, st.w + 1.0, st.hh + 1.0), R + 1.0, now);
         orbe(&gd, pt(PAD + ORB / 2.0, PAD + ORB / 2.0), ORB / 2.0, now - st.open_at);
         gd.SetTransform(&b2);
     }
@@ -1056,6 +1122,9 @@ fn conteudo_mexe(now: f64) -> bool {
     let st = s();
     if !st.in_glass {
         return true;
+    }
+    if siri_ondas::ativo() && siri_ondas::andando(st.onda_on) {
+        return true; // o painel está mudando de altura e de cor (a mola)
     }
     if st.entrada {
         return voz::ouvindo(); // o microfone pulsando
@@ -1133,6 +1202,7 @@ fn nova_entrada() {
     let st = s();
     st.entrada = true;
     st.texto.clear();
+    st.sel = false;
     st.q.clear();
     st.a.clear();
     st.scroll = 0.0;
@@ -1177,6 +1247,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             match voz::Tipo::de(w_) {
                 voz::Tipo::Parcial => {
                     st.texto = t;
+                    st.sel = false;
                     paint();
                 }
                 voz::Tipo::Final => {
@@ -1271,9 +1342,15 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 return LRESULT(0);
             }
             if ch == 8 {
-                if st.entrada && st.texto.pop().is_some() {
+                if st.entrada && st.sel {
+                    st.texto.clear();
+                    st.sel = false;
                     st.cursor_on = true;
                     paint();
+                } else if st.entrada && st.texto.pop().is_some() {
+                    st.cursor_on = true;
+                    paint();
+                    ui::frame_clock(h, WM_SIRI_FRAME, true); // apagou tudo: o corpo de vidro fecha
                 }
                 return LRESULT(0);
             }
@@ -1281,6 +1358,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if ch >= 32 && ch != 127 && !ctrl_sem_alt {
                 if !st.entrada {
                     nova_entrada(); // digitou depois da resposta: outra pergunta
+                }
+                if st.sel {
+                    st.texto.clear();
+                    st.sel = false;
                 }
                 if st.texto.chars().count() < 2000 {
                     if let Some(c_) = char::from_u32(ch) {
@@ -1290,6 +1371,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.cursor_on = true;
                 SetTimer(h, T_CURSOR, 530, None);
                 paint();
+                ui::frame_clock(h, WM_SIRI_FRAME, true); // o corpo de vidro abre enquanto digita
             }
             LRESULT(0)
         }
@@ -1303,10 +1385,24 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                     if !st.entrada {
                         nova_entrada();
                     }
+                    if st.sel {
+                        st.texto.clear();
+                        st.sel = false;
+                    }
                     let livre = 2000usize.saturating_sub(st.texto.chars().count());
                     st.texto.extend(t.chars().take(livre));
                 }
                 paint();
+                ui::frame_clock(h, WM_SIRI_FRAME, true);
+                return LRESULT(0);
+            }
+            if vk.0 == b'A' as u16 && ctrl {
+                // Ctrl+A: seleciona o texto todo, como nos outros campos
+                if !st.texto.is_empty() {
+                    st.sel = true;
+                    st.cursor_on = true;
+                    paint();
+                }
                 return LRESULT(0);
             }
             if vk == VK_ESCAPE {
@@ -1407,10 +1503,11 @@ fn mostra_painel(teste: bool) {
         return;
     }
     // alinhada ao Spotlight: o mesmo monitor (o do ponteiro), o mesmo centro e o topo do painel na altura do campo dele
-    let k = ui::scale(st.wnd);
     st.w = spotlight::largura_campo();
-    let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((ORB + PAD * 2.0 + 2.0 * M) * k).round() as i32);
     let sp = spotlight::lugar();
+    // a escala é a do monitor de destino: a da janela ainda é a do monitor onde abriu da última vez
+    let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: (sp.left + sp.right) / 2, y: sp.top }, MONITOR_DEFAULTTOPRIMARY) });
+    let (wpx, hpx) = (((st.w + 2.0 * M) * k).round() as i32, ((ORB + PAD * 2.0 + 2.0 * M) * k).round() as i32);
     let (x, y) = ((sp.left + sp.right - wpx) / 2, sp.top - (M * k).round() as i32);
     unsafe {
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
@@ -1422,6 +1519,8 @@ fn mostra_painel(teste: bool) {
     st.closing = false;
     st.open_at = anim::now();
     st.answer_at = 0.0;
+    st.onda_on = false; // o painel recomeça de vidro
+    siri_ondas::reinicia();
     st.pecas.0 = -1;
     if st.glass {
         backdrop::fade(st.back, 0.0, 0.94, wpx as f32 / 2.0, hpx as f32 / 2.0); // nasce invisível e um pouco menor
@@ -1486,6 +1585,7 @@ pub fn perguntar_com(q: &str, teste: bool) {
     }
     st.entrada = false;
     st.texto.clear();
+    st.sel = false;
     unsafe {
         let _ = KillTimer(st.wnd, T_CURSOR);
     }
@@ -1583,7 +1683,10 @@ fn foto_conteudo(h: f32) {
         dc.SetTransform(&mat::mul(&mat::trans(M, M), &base));
         let dark = ui::dark();
         let rt: ID2D1RenderTarget = dc.cast().unwrap();
-        brilho(&dc, rf(-1.0, -1.0, st.w + 1.0, h + 1.0), R + 1.0, 1800.0, 0.9);
+        let ondas = siri_ondas::ativo();
+        if !ondas {
+            brilho(&dc, rf(-1.0, -1.0, st.w + 1.0, h + 1.0), R + 1.0, 1800.0, 0.9);
+        }
         if liquid::on() {
             liquid::rim0(&rt, rf(0.0, 0.0, st.w, h), R, dark);
         }

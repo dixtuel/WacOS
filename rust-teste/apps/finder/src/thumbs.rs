@@ -16,6 +16,8 @@ use comum::{pc, wz};
 #[derive(Clone, Copy, PartialEq)]
 pub enum Kind {
     Image,
+    /// Ícone associado, não é uma prévia do conteúdo.
+    Associated,
     /// documento sem miniatura
     Document,
     /// atalho para pasta
@@ -26,7 +28,7 @@ pub struct Resultado {
     pub key: String,
     pub w: u32,
     pub h: u32,
-    /// BGRA pré-multiplicado, de cima para baixo (só Image)
+    /// BGRA pré-multiplicado, de cima para baixo (Image e Associated)
     pub bgra: Vec<u8>,
     pub kind: Kind,
 }
@@ -86,10 +88,34 @@ pub fn render(gen: u32, path: &str, key: &str, px: i32) -> Option<Resultado> {
     let app = ["exe", "msi", "lnk", "url", "appref-ms", "scr", "com"].contains(&e.as_str());
     unsafe {
         let p = wz(path);
-        let f: IShellItemImageFactory = SHCreateItemFromParsingName(pc(&p), None).ok()?;
-        let hb = match f.GetImage(SIZE { cx: px, cy: px }, SIIGBF_RESIZETOFIT | if app { SIIGBF_ICONONLY } else { SIIGBF_THUMBNAILONLY }) {
-            Ok(h) if !h.is_invalid() => h,
-            _ => return Some(Resultado { gen, key: key.into(), w: 0, h: 0, bgra: Vec::new(), kind: Kind::Document }),
+        let f = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(pc(&p), None).ok();
+        let large = key.ends_with("|Q") || key.ends_with("|G");
+        let size = SIZE { cx: px, cy: px };
+        let preview = || {
+            if app || key.ends_with("|I") { return None; }
+            f.as_ref()?.GetImage(size, SIIGBF_RESIZETOFIT | SIIGBF_THUMBNAILONLY).ok().filter(|h| !h.is_invalid())
+                .map(|h| (h, Kind::Image))
+        };
+        let icon = || {
+            if large && !app { return None; }
+            let flags = SIIGBF_RESIZETOFIT | SIIGBF_ICONONLY;
+            if !app {
+                let assoc = comum::abrircom::consultar(&format!(".{e}"));
+                if let Some(target) = assoc.icone {
+                    if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItemImageFactory>(pc(&wz(&target)), None) {
+                        if let Ok(h) = item.GetImage(size, flags) {
+                            if !h.is_invalid() { return Some((h, Kind::Associated)); }
+                        }
+                    }
+                }
+                if assoc.nome.is_empty() { return None; }
+            }
+            f.as_ref()?.GetImage(size, flags).ok().filter(|h| !h.is_invalid())
+                .map(|h| (h, if app { Kind::Image } else { Kind::Associated }))
+        };
+        let result = if comum::abrircom::icone_primeiro(&e) { icon().or_else(preview) } else { preview().or_else(icon) };
+        let Some((hb, kind)) = result else {
+            return Some(Resultado { gen, key: key.into(), w: 0, h: 0, bgra: Vec::new(), kind: Kind::Document });
         };
         let mut bm = BITMAP::default();
         GetObjectW(hb, std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
@@ -105,7 +131,7 @@ pub fn render(gen: u32, path: &str, key: &str, px: i32) -> Option<Resultado> {
         if !px_.iter().skip(3).step_by(4).any(|&a| a != 0) {
             px_.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
         }
-        Some(Resultado { gen, key: key.into(), w: w_, h: h_, bgra: px_, kind: Kind::Image })
+        Some(Resultado { gen, key: key.into(), w: w_, h: h_, bgra: px_, kind })
     }
 }
 /// a foto inteira, decodificada pelo WIC, girada conforme o EXIF e reduzida (Fant) para caber em `max` px

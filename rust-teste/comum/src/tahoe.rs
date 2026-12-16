@@ -28,9 +28,11 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::*;
+use windows::Win32::System::Threading::{GetCurrentProcessId, GetCurrentThreadId};
 use windows::Win32::System::WinRT::Composition::*;
 use windows::Win32::System::WinRT::Graphics::Direct2D::*;
 use windows::Win32::System::WinRT::*;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
@@ -736,6 +738,27 @@ unsafe extern "system" fn sombra_proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
     }
     DefWindowProcW(h, m, w, l)
 }
+thread_local! {
+    static SHADOW_BY_OWNER: RefCell<HashMap<isize, isize>> = RefCell::new(HashMap::new());
+}
+unsafe extern "system" fn shadow_cloak_proc(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
+    if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || h.0.is_null() {
+        return;
+    }
+    let wnd = SHADOW_BY_OWNER.with(|m| m.borrow().get(&(h.0 as isize)).copied().map(|p| HWND(p as *mut _)));
+    let Some(wnd) = wnd.filter(|w| !w.0.is_null() && IsWindow(*w).as_bool()) else {
+        return;
+    };
+    if ev == EVENT_OBJECT_CLOAKED {
+        let _ = ShowWindow(wnd, SW_HIDE);
+    } else if ev == EVENT_OBJECT_UNCLOAKED {
+        let mut cloaked = 0i32;
+        let cl = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4).is_ok() && cloaked != 0;
+        if IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() && !IsZoomed(h).as_bool() && !cl {
+            let _ = SetWindowPos(wnd, h, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+}
 pub struct Shadow {
     owner: HWND,
     wnd: HWND,
@@ -747,6 +770,7 @@ pub struct Shadow {
     mem: HDC,
     dib: HBITMAP,
     bits: *mut u32,
+    cloak_hook: HWINEVENTHOOK,
 }
 impl Shadow {
     pub fn create(main: HWND) -> Shadow {
@@ -755,10 +779,15 @@ impl Shadow {
             let wc = WNDCLASSEXW { cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32, lpfnWndProc: Some(sombra_proc), hInstance: inst.into(), lpszClassName: w!("ArquivosSombra"), ..Default::default() };
             RegisterClassExW(&wc);
             let wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("ArquivosSombra"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, inst, None).unwrap_or_default();
+            let mut cloak_hook = HWINEVENTHOOK::default();
             if wnd.0.is_null() {
                 log(&format!("erro: janela de sombra ({})", GetLastError().0));
+            } else {
+                let _ = SetPropW(wnd, w!("MacSombraDono"), HANDLE(main.0));
+                SHADOW_BY_OWNER.with(|m| m.borrow_mut().insert(main.0 as isize, wnd.0 as isize));
+                cloak_hook = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(shadow_cloak_proc), GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_OUTOFCONTEXT);
             }
-            Shadow { owner: main, wnd, active: true, last_size: SIZE::default(), last_active: true, radius_dip: 0.0, last_radius: 0.0, mem: HDC::default(), dib: HBITMAP::default(), bits: std::ptr::null_mut() }
+            Shadow { owner: main, wnd, active: true, last_size: SIZE::default(), last_active: true, radius_dip: 0.0, last_radius: 0.0, mem: HDC::default(), dib: HBITMAP::default(), bits: std::ptr::null_mut(), cloak_hook }
         }
     }
     pub fn set_active(&mut self, a: bool) {
@@ -888,7 +917,13 @@ impl Shadow {
         }
     }
     pub fn destroy(&mut self) {
+        SHADOW_BY_OWNER.with(|m| {
+            m.borrow_mut().remove(&(self.owner.0 as isize));
+        });
         unsafe {
+            if !self.cloak_hook.is_invalid() {
+                let _ = UnhookWinEvent(self.cloak_hook);
+            }
             if !self.wnd.0.is_null() {
                 let _ = DestroyWindow(self.wnd);
             }
@@ -899,6 +934,7 @@ impl Shadow {
                 let _ = DeleteDC(self.mem);
             }
         }
+        self.cloak_hook = HWINEVENTHOOK::default();
         self.wnd = HWND::default();
         self.dib = HBITMAP::default();
         self.mem = HDC::default();

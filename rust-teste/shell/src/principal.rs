@@ -16,6 +16,7 @@ use comum::windows::Win32::System::Diagnostics::Debug::*;
 use comum::windows::Win32::System::LibraryLoader::*;
 use comum::windows::Win32::System::Ole::OleInitialize;
 use comum::windows::Win32::System::Registry::*;
+use comum::windows::Win32::System::RemoteDesktop::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::System::Threading::*;
 use comum::windows::Win32::UI::Accessibility::*;
@@ -38,6 +39,7 @@ const KEY_MARK: usize = 0x5348_4C4C; // teclas que nós mesmos injetamos
 const WM_APP_LAUNCHPAD: u32 = WM_APP + 30;
 const WM_APP_SETTINGS: u32 = WM_APP + 31;
 const WM_APP_MISSION: u32 = WM_APP + 32;
+const WM_WORKSPACE_ARROW: u32 = WM_APP + 0x478;
 const WM_APP_SNAP: u32 = WM_APP + 33;
 const WM_APP_SPOTLIGHT: u32 = WM_APP + 34;
 const WM_APP_MONITOR: u32 = WM_APP + 35;
@@ -66,10 +68,18 @@ static QUITTING: AtomicBool = AtomicBool::new(false);
 static CRASHED: AtomicBool = AtomicBool::new(false);
 static SESSION_ENDING: AtomicBool = AtomicBool::new(false);
 static ORIG_WORK: Mutex<RECT> = Mutex::new(RECT { left: 0, top: 0, right: 0, bottom: 0 });
+/// Última área de trabalho estável por monitor. Ao bloquear/desbloquear, o MyDockFinder remove e
+/// registra o AppBar de novo e passa valores de animação (ex.: 1422) antes do rc final (1493).
+/// Manter a área já estável evita que esse valor temporário abra um espaço entre a janela e o Dock.
+static LAST_WORK: Global<Vec<(isize, RECT)>> = Global::new(Vec::new());
+/// Até quando GetTickCount() + 15000 os AppBars estão em re-registro depois da sessão/acordar.
+static SESSION_REFRESH_UNTIL: AtomicU32 = AtomicU32::new(0);
 static HIDDEN_BARS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 static WM_SHELLHOOK: AtomicU32 = AtomicU32::new(0);
 // estado do gancho do teclado (só a thread do gancho mexe)
 static ALT_TAB: AtomicBool = AtomicBool::new(false);
+/// o Alt+Tab deste aperto do Alt ficou com o seletor do Windows
+static ALT_TAB_WIN: AtomicBool = AtomicBool::new(false);
 static KB_HOOK: AtomicIsize = AtomicIsize::new(0);
 static MAC_KEYS: AtomicBool = AtomicBool::new(true);
 static WIN_H_VOZ: AtomicBool = AtomicBool::new(false);
@@ -327,6 +337,7 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     // e o Windows nunca recebe um Win de verdade (sem Iniciar); combinações do Windows ganham um Win injetado
     let vk = if k.vkCode == 0x7C && TECLA_F13.load(Ordering::Relaxed) { VK_LWIN.0 as u32 } else { k.vkCode };
     let down = w.0 == WM_KEYDOWN as usize || w.0 == WM_SYSKEYDOWN as usize;
+    if k.dwExtraInfo == crate::espaco_slide::KEY_MARK { return next(); }
     let ours = k.dwExtraInfo == KEY_MARK;
     if down && !ours && vk == VK_TAB.0 as u32 {
         let alt = k.flags.0 & LLKHF_ALTDOWN.0 != 0 || down_now(VK_MENU);
@@ -563,7 +574,6 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
     // issue #360: com um jogo na frente (modo jogo), o Alt+Tab fica com o Windows, que sabe tirar o jogo da tela cheia.
     // issue #474: e fica com ele até soltar o Alt. O seletor do Windows vira a janela da frente, o jogo "sai da frente" e,
     // no Tab seguinte, o nosso abria também (os dois juntos)
-    static ALT_TAB_WIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     // o Alt solto, ou um Alt novo apertado (o soltar pode ter ido para outra área de trabalho, como a do UAC): de novo nosso
     static ALT_SEGURO: AtomicBool = AtomicBool::new(false);
     if is(VK_LMENU) || is(VK_RMENU) || is(VK_MENU) {
@@ -571,6 +581,10 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             ALT_TAB_WIN.store(false, Ordering::Relaxed);
         }
         ALT_SEGURO.store(down, Ordering::Relaxed);
+    }
+    // seletor do Mac desligado: todo Alt+Tab é do Windows, e a janela dele não é a Visão de Tarefas
+    if !SELETOR_MAC.load(Ordering::Relaxed) && is(VK_TAB) && down && alt {
+        ALT_TAB_WIN.store(true, Ordering::Relaxed);
     }
     if SELETOR_MAC.load(Ordering::Relaxed) && is(VK_TAB) && down && !st.win_down && alt && !ctrl && !ALT_TAB.load(Ordering::Relaxed) && (ALT_TAB_WIN.load(Ordering::Relaxed) || alt_tab_do_windows_no_jogo()) {
         if !ALT_TAB_WIN.swap(true, Ordering::Relaxed) {
@@ -684,6 +698,14 @@ unsafe extern "system" fn key_hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let open_panel = RegisterWindowMessageW(w!("ShellAbrirPainel"));
             post(open_panel, if vk == 'A' as u32 { 9 } else { 10 }, 0);
         }
+        eat(st);
+        return LRESULT(1);
+    }
+    if (anim::workspace_anims() || missioncontrol::is_open()) && st.win_down && ctrl && !shift && !alt && (is(VK_LEFT) || is(VK_RIGHT)) {
+        if down && st.mac_key_vk != vk {
+            post(WM_WORKSPACE_ARROW, usize::from(is(VK_RIGHT)), 0);
+        }
+        st.mac_key_vk = if down { vk } else { 0 };
         eat(st);
         return LRESULT(1);
     }
@@ -1001,7 +1023,8 @@ unsafe extern "system" fn iniciar_evento(_: HWINEVENTHOOK, _ev: u32, h: HWND, ob
     }
     // Visão de Tarefas do Windows (Win+Tab / gesto de 3 dedos para cima): XamlExplorerHostIslandWindow em tela inteira.
     // Fecha ela imediatamente e abre o Mission Control do WacOS (evita sobreposição e engasgo do fundo)
-    if shell::class_name(h) == "XamlExplorerHostIslandWindow" && !crate::jogo::na_frente() {
+    // O Alt+Tab do Windows usa a mesma janela: com ele em uso (voltando para um jogo) não é a Visão de Tarefas
+    if shell::class_name(h) == "XamlExplorerHostIslandWindow" && !crate::jogo::na_frente() && !ALT_TAB_WIN.load(Ordering::Relaxed) {
         let mut wr = RECT::default();
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if GetWindowRect(h, &mut wr).is_ok()
@@ -1571,9 +1594,54 @@ fn secondary_taskbars_restore() {
     log!("registro: MMTaskbarEnabled devolvido ({before})");
     tell_explorer_tray();
 }
+fn session_refresh_active() -> bool {
+    refresh_pending(SESSION_REFRESH_UNTIL.load(Ordering::Relaxed), unsafe { GetTickCount() })
+}
+fn refresh_pending(until: u32, now: u32) -> bool {
+    until != 0 && until.wrapping_sub(now) as i32 > 0
+}
+
+fn remember_work(hm: HMONITOR, r: RECT) {
+    let v = LAST_WORK.get();
+    if let Some(i) = v.iter().position(|a| a.0 == hm.0 as isize) {
+        v[i].1 = r;
+    } else {
+        v.push((hm.0 as isize, r));
+    }
+}
+
+/// Chamado nas notificações WTS_SESSION_LOCK/UNLOCK e ao acordar. O Dock pode levar alguns segundos
+/// para se registrar novamente; durante esse intervalo a última área estável vale mais que o rc de animação.
+pub fn refresh_after_session_change() {
+    SESSION_REFRESH_UNTIL.store(unsafe { GetTickCount().wrapping_add(15_000) }, Ordering::Relaxed);
+    log!("área de trabalho: aguardando o Dock se registrar de novo (15 s)");
+    apply_work_area();
+    unsafe extern "system" fn fim(h: HWND, _: u32, id: usize, _: u32) {
+        let _ = KillTimer(h, id);
+        if session_refresh_active() {
+            SetTimer(h, id, 500, Some(fim));
+        } else {
+            // O Dock já teve tempo para terminar o registro e a animação. Recalcular agora aplica
+            // a última faixa recebida e evita deixar a posição anterior presa indefinidamente.
+            log!("área de trabalho: fim da espera do Dock; aplicando a faixa atual");
+            apply_work_area();
+        }
+    }
+    let h = msg();
+    if !h.0.is_null() {
+        unsafe { SetTimer(h, 0x181, 500, Some(fim)); }
+    }
+}
+
 /// a área de trabalho de um monitor: a barra de menus em cima e o Dock na borda dele
 pub fn work_area_for(hm: HMONITOR) -> RECT {
     unsafe {
+        let mydock = crate::mydockfinder::running();
+        if session_refresh_active() && !mydock {
+            if let Some((_, r)) = LAST_WORK.get().iter().find(|a| a.0 == hm.0 as isize) {
+                return *r;
+            }
+        }
         let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !GetMonitorInfoW(hm, &mut mi).as_bool() {
             return RECT::default();
@@ -1606,18 +1674,86 @@ pub fn work_area_for(hm: HMONITOR) -> RECT {
             }
         }
         // issue #384: a borda que outro programa reservou (AppBar, como o SideDesk) continua dele
-        for (hw, edge) in crate::tray::app_bars() {
+        for (hw, edge, pedido) in crate::tray::app_bars() {
+            if shell::class_name(hw) == "MyDockAPP" {
+                // O pacote é o pedido ANTES de o Explorador negociar o AppBar. Durante o reinício
+                // contém faixas vazias ou de animação. Reaplicá-las impede o Dock de concluir a troca.
+                // A reserva efetiva dele já está em mi.rcWork, atualizada pelo próprio Windows.
+                continue;
+            }
             let mut r = RECT::default();
             if !IsWindowVisible(hw).as_bool() || GetWindowRect(hw, &mut r).is_err() || MonitorFromWindow(hw, MONITOR_DEFAULTTONULL) != hm {
                 continue;
             }
             let m = mi.rcMonitor;
+            // issue #319: o MyDockFinder usa uma janela bem maior que a faixa visível do Dock (espaço
+            // transparente para ampliação/sombra). O que o Windows reserva é o rc pedido no ABM_SETPOS,
+            // não o GetWindowRect inteiro: usar a janela inteira deixava ~165 px de desktop entre a
+            // janela maximizada e o Dock. Usa o rc pedido quando ele é uma faixa plausível nesta borda;
+            // senão cai para o retângulo da janela, como antes.
+            // O rc NÃO precisa encostar no fim do monitor: num monitor de 2560x1600 o MyDockFinder pede
+            // 0,1493-2560,1528 (faixa do Dock, com a barra do Windows logo abaixo). Exigir
+            // pedido.bottom >= m.bottom fazia cair para o GetWindowRect (topo 1324), o que reabria o
+            // espaço de ~165 px. O Windows, por isso, calculava a área de trabalho até 1493 enquanto o
+            // WacOS punha 1324.
+            let (mw, mh) = (m.right - m.left, m.bottom - m.top);
+            let na_borda = match edge {
+                0 => pedido.left <= m.left + 2 && pedido.right > pedido.left
+                    && pedido.right - pedido.left < mw / 2
+                    && pedido.top >= m.top - 2 && pedido.bottom <= m.bottom + 2,
+                1 => pedido.top <= m.top + 2 && pedido.bottom > pedido.top
+                    && pedido.bottom - pedido.top < mh / 2
+                    && pedido.left >= m.left - 2 && pedido.right <= m.right + 2,
+                2 => pedido.right >= m.right - 2 && pedido.right > pedido.left
+                    && pedido.right - pedido.left < mw / 2
+                    && pedido.top >= m.top - 2 && pedido.bottom <= m.bottom + 2,
+                3 => pedido.bottom <= m.bottom + 2 && pedido.top > m.top
+                    && pedido.top >= m.top + mh / 2
+                    && pedido.right - pedido.left >= mw / 2
+                    && pedido.left <= m.left + 2 && pedido.right >= m.right - 2,
+                _ => false,
+            };
+            let ped = if na_borda
+                && pedido.right > pedido.left
+                && pedido.bottom > pedido.top
+                && pedido.left >= m.left - 2
+                && pedido.right <= m.right + 2
+                && pedido.top >= m.top - 2
+                && pedido.bottom <= m.bottom + 2
+            {
+                pedido
+            } else {
+                r
+            };
             match edge {
-                0 if r.left <= m.left + 2 => want.left = want.left.max(r.right),
-                2 if r.right >= m.right - 2 => want.right = want.right.min(r.left),
-                1 if r.top <= m.top + 2 => want.top = want.top.max(r.bottom),
-                3 if r.bottom >= m.bottom - 2 => want.bottom = want.bottom.min(r.top),
+                0 if r.left <= m.left + 2 => want.left = want.left.max(ped.right),
+                2 if r.right >= m.right - 2 => want.right = want.right.min(ped.left),
+                1 if r.top <= m.top + 2 => want.top = want.top.max(ped.bottom),
+                3 if r.bottom >= m.bottom - 2 => want.bottom = want.bottom.min(ped.top),
                 _ => {}
+            }
+        }
+        // issue #319 (boot): o MyDockFinder registra o AppBar antes de o Shell começar, então a
+        // primeira mensagem ABM_SETPOS já passou quando o WacOS arranca e APPBARS ainda está vazio.
+        // O Windows já tinha calculado a área de trabalho correta (mi.rcWork, ex.: bottom 1493),
+        // mas o WacOS recalculava a partir do monitor inteiro (1600) e maximizava a janela por cima
+        // do Dock; quando a mensagem do Dock chegava, a janela saltava. Enquanto não há nenhum
+        // AppBar registrado, manter a borda que o Windows já calculou evita esse salto no arranque.
+        // Só se aplica quando a diferença é uma reserva de borda plausível (não uma área inválida).
+        if mydock || crate::tray::app_bars().is_empty() {
+            let cur = mi.rcWork;
+            let m = mi.rcMonitor;
+            if cur.bottom < m.bottom && cur.bottom > m.top + 200 {
+                want.bottom = want.bottom.min(cur.bottom);
+            }
+            if cur.top > m.top && cur.top < m.bottom - 200 {
+                want.top = want.top.max(cur.top);
+            }
+            if cur.right < m.right && cur.right > m.left + 200 {
+                want.right = want.right.min(cur.right);
+            }
+            if cur.left > m.left && cur.left < m.right - 200 {
+                want.left = want.left.max(cur.left);
             }
         }
         if want.right - want.left < 200 || want.bottom - want.top < 200 {
@@ -1639,7 +1775,11 @@ pub fn apply_work_area() {
         }
         let mut want = work_area_for(hm);
         let cur = mi.rcWork;
+        let stable = !session_refresh_active();
         if want == cur {
+            if stable {
+                remember_work(hm, want);
+            }
             return TRUE;
         }
         log!(
@@ -1654,8 +1794,13 @@ pub fn apply_work_area() {
             want.bottom
         );
         // sem SPIF_SENDCHANGE: o aviso geral fazia o Explorador recalcular e desfazer
-        let _ = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut want as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
-        *(l.0 as *mut bool) = true;
+        let ok = SystemParametersInfoW(SPI_SETWORKAREA, 0, Some(&mut want as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        if ok.is_ok() {
+            if stable {
+                remember_work(hm, want);
+            }
+            *(l.0 as *mut bool) = true;
+        }
         TRUE
     }
     unsafe {
@@ -1674,7 +1819,7 @@ pub fn apply_work_area() {
             return TRUE;
         }
         if IsZoomed(h).as_bool() && !palco::estacionada(h) {
-            let _ = SendMessageTimeoutW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0), SMTO_ABORTIFHUNG, 200, None);
+            let _ = PostMessageW(h, WM_SETTINGCHANGE, WPARAM(SPI_SETWORKAREA.0 as usize), LPARAM(0));
         }
         TRUE
     }
@@ -1700,6 +1845,7 @@ fn restore() {
     crate::paineis::stop();
     progresso::stop();
     bloqueio::stop();
+    crate::bloqueio_midia::stop();
     mesa::stop(!CRASHED.load(Ordering::Relaxed) && !SESSION_ENDING.load(Ordering::Relaxed)); // sem Explorador: ele volta
     revelar::stop();
     ponteiro::stop();
@@ -1932,10 +2078,12 @@ pub(crate) fn is_fullscreen(mut fg: HWND) -> bool {
             let moldura = GetWindowLongW(fg, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0;
             let quase = !com_titulo
                 && GetWindowRect(fg, &mut w).is_ok()
-                && w.left <= m.left
-                && w.top <= m.top
-                && w.right >= m.right
-                && w.bottom >= m.bottom
+                // 2 px de folga: com a escala em 150% o jogo sem borda sem noção de DPI (Terraria) fica com 2559x1599 numa tela
+                // 2560x1600, e a barra de menus, o Dock e a Ilha ficavam por cima dele
+                && w.left <= m.left + 2
+                && w.top <= m.top + 2
+                && w.right >= m.right - 2
+                && w.bottom >= m.bottom - 2
                 && (moldura || (folga(r.left, m.left) && folga(r.top, m.top) && folga(r.right, m.right) && folga(r.bottom, m.bottom)));
             if !quase {
                 return false;
@@ -1967,42 +2115,73 @@ pub fn nao_incomodar(mon: HMONITOR) -> bool {
 /// issue #126 (PR #177): a janela em tela cheia continua em tela cheia quando o usuário clica num app de outro
 /// monitor; o monitor dela fica sem a barra (e sem o Dock, se ele estiver lá) até algo nele vir para a frente
 static FS_JANELA: AtomicIsize = AtomicIsize::new(0);
+/// uma tela cheia lembrada por monitor, a mais recente no fim: entrar em tela cheia num monitor não devolve a barra
+/// ao app que continua em tela cheia no outro
+static FS_JANELAS: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+fn telas_cheias_lembradas() -> Vec<isize> {
+    FS_JANELAS.lock().map(|l| l.clone()).unwrap_or_default()
+}
+/// atualiza a lista com a janela da frente (`fg`, 0 = nenhuma). Sai quem deixou a tela cheia e quem tinha a tela cheia
+/// no monitor onde outra janela veio para a frente
+fn telas_cheias(lista: &mut Vec<isize>, fg: isize, cheia: impl Fn(isize) -> bool, mon: impl Fn(isize) -> isize) {
+    let mut ocupados: Vec<isize> = if fg != 0 { vec![mon(fg)] } else { Vec::new() };
+    let mut fica = Vec::new();
+    for &h in lista.iter().rev() {
+        if h != fg && cheia(h) && !ocupados.contains(&mon(h)) {
+            ocupados.push(mon(h));
+            fica.push(h);
+        }
+    }
+    fica.reverse();
+    if fg != 0 && cheia(fg) {
+        fica.push(fg);
+    }
+    *lista = fica;
+}
+fn janela(h: isize) -> HWND {
+    HWND(h as *mut _)
+}
+fn monitor_de(h: isize) -> isize {
+    unsafe { MonitorFromWindow(janela(h), MONITOR_DEFAULTTONEAREST).0 as isize }
+}
+fn ainda_cheia(h: isize) -> bool {
+    unsafe { IsWindow(janela(h)).as_bool() && is_fullscreen(janela(h)) }
+}
 /// um app em tela cheia na frente (em algum monitor)
 pub fn tela_cheia() -> bool {
     FS_JANELA.load(Ordering::Relaxed) != 0
 }
 /// a janela em tela cheia no monitor `mon`, conferida de novo (a Ilha pergunta também fora dos eventos de janela)
 pub fn janela_cheia(mon: HMONITOR) -> Option<HWND> {
-    let h = HWND(FS_JANELA.load(Ordering::Relaxed) as *mut _);
-    (!h.0.is_null() && unsafe { IsWindow(h).as_bool() && MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) == mon } && is_fullscreen(h)).then_some(h)
+    telas_cheias_lembradas().into_iter().rev().find(|&h| monitor_de(h) == mon.0 as isize && ainda_cheia(h)).map(janela)
 }
 pub(crate) fn check_fullscreen() {
     static VISTO: AtomicIsize = AtomicIsize::new(0);
     unsafe {
-        let mut fg = GetForegroundWindow();
+        let fg = GetForegroundWindow();
         let locked = bloqueio::active();
-        let mut fs = !locked && is_fullscreen(fg);
-        let fsj = HWND(FS_JANELA.load(Ordering::Relaxed) as *mut _);
-        if fs {
-            FS_JANELA.store(fg.0 as isize, Ordering::Relaxed);
-        } else if !locked && !fsj.0.is_null() && fg != fsj && IsWindow(fsj).as_bool() && is_fullscreen(fsj) && (fg.0.is_null() || MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) != MonitorFromWindow(fsj, MONITOR_DEFAULTTONEAREST)) {
-            fg = fsj; // a janela da frente está em outro monitor: o app em tela cheia continua lá
-            fs = true;
+        let mut lista = telas_cheias_lembradas();
+        if locked {
+            lista.clear(); // a lista guardada fica: a do outro monitor continua lembrada depois de destravar
         } else {
-            FS_JANELA.store(0, Ordering::Relaxed);
+            telas_cheias(&mut lista, fg.0 as isize, ainda_cheia, monitor_de);
+            if let Ok(mut l) = FS_JANELAS.lock() {
+                l.clone_from(&lista);
+            }
         }
-        let fm = if fs { MonitorFromWindow(fg, MONITOR_DEFAULTTONEAREST) } else { HMONITOR::default() };
-        if fs && VISTO.load(Ordering::Relaxed) != fg.0 as isize {
-            log!(
-                "tela cheia: janela {:?} classe '{}' título '{}'",
-                fg.0,
-                shell::class_name(fg),
-                shell::window_text(fg)
-            );
+        // a ativa é a última da lista: a da frente, ou a que continua em outro monitor
+        let ativa = janela(lista.last().copied().unwrap_or(0));
+        let fs = !ativa.0.is_null();
+        FS_JANELA.store(ativa.0 as isize, Ordering::Relaxed);
+        let fm = if fs { MonitorFromWindow(ativa, MONITOR_DEFAULTTONEAREST) } else { HMONITOR::default() };
+        if fs && VISTO.load(Ordering::Relaxed) != ativa.0 as isize {
+            log!("tela cheia: janela {:?} classe '{}' título '{}'", ativa.0, shell::class_name(ativa), shell::window_text(ativa));
         }
-        VISTO.store(if fs { fg.0 as isize } else { 0 }, Ordering::Relaxed);
-        dock::set_fullscreen_mon(locked, fs, fm); // PR #355: some só o Dock do monitor da tela cheia
-        menubar::set_fullscreen(locked || fs, fm, if fs { fg } else { HWND::default() });
+        VISTO.store(ativa.0 as isize, Ordering::Relaxed);
+        let cheios: Vec<HMONITOR> = lista.iter().map(|&h| HMONITOR(monitor_de(h) as *mut _)).collect();
+        dock::set_fullscreen_mon(locked, &cheios); // PR #355: some só o Dock dos monitores com tela cheia
+        menubar::set_outras_cheias(lista.iter().zip(&cheios).filter(|(_, &m)| m != fm).map(|(&h, &m)| (m, janela(h))).collect());
+        menubar::set_fullscreen(locked || fs, fm, ativa);
         menubar::set_maximizada(if locked { HWND::default() } else { GetForegroundWindow() }); // modo imersivo (Discord)
         ilha::set_fullscreen(locked);
     }
@@ -2012,7 +2191,7 @@ unsafe extern "system" fn on_win_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: 
     if ev == EVENT_OBJECT_LOCATIONCHANGE && obj == OBJID_WINDOW.0 && !h.0.is_null() && GetAncestor(h, GA_ROOT) == h {
         limites::maximizada(h);
     }
-    if ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW.0 || (h != GetForegroundWindow() && h.0 as isize != FS_JANELA.load(Ordering::Relaxed))) {
+    if ev == EVENT_OBJECT_LOCATIONCHANGE && (obj != OBJID_WINDOW.0 || (h != GetForegroundWindow() && !telas_cheias_lembradas().contains(&(h.0 as isize)))) {
         return;
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
@@ -2044,6 +2223,70 @@ pub(crate) fn dynamic_wallpaper() {
         }
         mesa::wallpaper_now(f);
         shell::set_setting("fundo_dyn_tema", &claro);
+    }
+}
+/// apresentação de slides: pasta escolhida na página Papel de Parede; troca a cada `fundo_slide_min` minutos
+pub(crate) fn slideshow_wallpaper() {
+    let dir = shell::setting("fundo_slideshow", "");
+    let dir = dir.trim().trim_end_matches(['\\', '/']);
+    if dir.is_empty() || !std::path::Path::new(dir).is_dir() {
+        return;
+    }
+    let mins: u64 = shell::setting("fundo_slide_min", "30").trim().parse::<u64>().unwrap_or(30).max(1);
+    let last: u64 = shell::setting("fundo_slide_at", "0").trim().parse().unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if now == 0 || (last > 0 && now.saturating_sub(last) < mins.saturating_mul(60)) {
+        return;
+    }
+    let mut imgs: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.path().is_file())
+                .map(|e| e.path())
+                .filter(|p| p.extension().map(|x| ["jpg", "jpeg", "png", "bmp", "webp"].contains(&x.to_string_lossy().to_lowercase().as_str())).unwrap_or(false))
+                .map(|p| p.to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    if imgs.is_empty() {
+        return;
+    }
+    imgs.sort();
+    let mut cur_buf = [0u16; 520];
+    let mut cur_cb = (cur_buf.len() * 2) as u32;
+    let cur = unsafe {
+        if RegGetValueW(HKEY_CURRENT_USER, w!("Control Panel\\Desktop"), w!("WallPaper"), RRF_RT_REG_SZ, None, Some(cur_buf.as_mut_ptr() as *mut _), Some(&mut cur_cb)) == ERROR_SUCCESS {
+            from_w(&cur_buf)
+        } else {
+            String::new()
+        }
+    };
+    let cur_idx = imgs.iter().position(|p| p.eq_ignore_ascii_case(&cur));
+    let rand = shell::setting("fundo_slide_rand", "1") != "0";
+    let next_idx = if imgs.len() == 1 {
+        0
+    } else if rand {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos() as u64).unwrap_or(0);
+        let seed = now.wrapping_mul(6364136223846793005).wrapping_add(nanos ^ (unsafe { GetTickCount() } as u64));
+        let mut idx = (seed as usize) % imgs.len();
+        if Some(idx) == cur_idx {
+            idx = (idx + 1) % imgs.len();
+        }
+        idx
+    } else {
+        match cur_idx {
+            Some(i) => (i + 1) % imgs.len(),
+            None => 0,
+        }
+    };
+    let next = &imgs[next_idx];
+    if std::path::Path::new(next).exists() {
+        let w = wz(next);
+        unsafe {
+            let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, Some(w.as_ptr() as *mut _), SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE);
+        }
+        mesa::wallpaper_now(next);
+        shell::set_setting("fundo_slide_at", &now.to_string());
     }
 }
 fn auto_appearance() {
@@ -2219,7 +2462,9 @@ fn ajustes_mudaram() {
     janelas::sincronizar_zen();
     backdrop::reload();
     anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
+    anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);
     ilha::reload();
+    crate::bloqueio_midia::reload();
     {
         // efeito gênio ligado/desligado no Ajustes: vale na hora (antes só depois de reiniciar o Shell, #404 #448)
         static ULT_GENIO: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
@@ -2254,7 +2499,7 @@ fn ajustes_mudaram() {
         *ult = Some(agora);
     }
     // barra em todos os monitores, embaixo (issue #29) ou ocultando sozinha (issue #40): refaz as barras e o Dock
-    let all = shell::setting("barra_todos_monitores", "1");
+    let all = format!("{}:{}:{}", shell::setting("barra_todos_monitores", "1"), shell::setting("barra_omit", ""), shell::setting("dock_omit", ""));
     let baixo = shell::setting("barra_embaixo", "0");
     let ocultar = shell::setting("barra_ocultar", "0") + &shell::setting("barra_ocultar_maximizada", "0"); // e o modo imersivo
     if (u.all != "?" && all != u.all) || baixo != u.baixo || (u.ocultar != "?" && ocultar != u.ocultar) {
@@ -2339,11 +2584,23 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
     if let Some(r) = menus::vidro_msg(m, w_, l) {
         return r; // menu de contexto de um app nosso pedindo o vidro
     }
+    if m == WM_WTSSESSION_CHANGE && matches!(w_.0 as u32, WTS_SESSION_LOCK | WTS_SESSION_UNLOCK) {
+        if w_.0 as u32 == WTS_SESSION_LOCK {
+            ilha::media_wake_lock(); // a tela de bloqueio recebe a música tocando (#570)
+        }
+        refresh_after_session_change(); // #509
+        if w_.0 as u32 == WTS_SESSION_UNLOCK {
+            // as janelas voltam para dentro da área da barra de menus na hora (#569)
+            hide_taskbars();
+            crate::limites::reconferir_todas();
+        }
+        return LRESULT(0);
+    }
     // PBT_APMRESUMEAUTOMATIC (0x12) e PBT_APMRESUMESUSPEND (7)
     if m == WM_POWERBROADCAST && (w_.0 == 0x12 || w_.0 == 0x7) {
         // acordou: o Windows reposiciona as janelas contra a tela inteira antes da barra de menus voltar a reservar o
         // espaço dela; elas sobem para debaixo da barra (Huli_Reece). A área volta e as janelas são conferidas
-        apply_work_area();
+        refresh_after_session_change();
         crate::limites::reconferir_todas();
     }
     if m == WM_SETTINGCHANGE && w_.0 == SPI_SETWORKAREA.0 as usize && !QUITTING.load(Ordering::Relaxed) {
@@ -2716,16 +2973,23 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
                         update_keyboard_remap();
                     }
                     static TICKS: AtomicU32 = AtomicU32::new(0);
-                    if TICKS.fetch_add(1, Ordering::Relaxed) % 60 == 0 {
+                    let tk = TICKS.fetch_add(1, Ordering::Relaxed);
+                    if tk % 60 == 0 {
                         auto_appearance();
                         dynamic_wallpaper();
                     }
                     changed();
+                    if tk % 15 == 0 {
+                        slideshow_wallpaper();
+                    }
                     check_fullscreen();
                     hide_taskbars();
                     apply_work_area();
                     if shell::setting("finder_reserva", "1") == "1" {
                         ensure_reserve();
+                    } else if let Ok(spare) = FindWindowW(w!("ArquivosJanela"), w!("\u{200B}ArquivosReserva")) {
+                        // Finder checks its state again when it handles this message.
+                        let _ = PostMessageW(spare, WM_APP + 8, WPARAM(0), LPARAM(0));
                     }
                     ensure_screenshot();
                 }
@@ -2740,6 +3004,15 @@ unsafe extern "system" fn msg_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         }
         WM_APP_SETTINGS => {
             shell::open_settings("");
+            return LRESULT(0);
+        }
+        WM_WORKSPACE_ARROW => {
+            let dir = if w_.0 == 0 { -1 } else { 1 };
+            if missioncontrol::is_open() {
+                missioncontrol::switch_desk_delta(dir);
+            } else {
+                crate::espaco_slide::keyboard_switch(dir);
+            }
             return LRESULT(0);
         }
         WM_APP_SNAP => {
@@ -3039,6 +3312,7 @@ pub fn rodar(args: &[String]) -> i32 {
         shell::load_settings();
         backdrop::reload();
         anim::REDUCE_MOTION.store(shell::setting("reduzir_movimento", "0") == "1", Ordering::Relaxed);
+        anim::WORKSPACE_ANIMS.store(shell::setting("animar_espacos", "1").trim() != "0", Ordering::Relaxed);
         migrar::registro();
         if shell::setting("finder_volta", "") == "1" {
             // voltando depois de "Desligar o WacOS": as pastas e o Win+E voltam ao Finder (issue #1)
@@ -3062,7 +3336,10 @@ pub fn rodar(args: &[String]) -> i32 {
         MSG_WND.store(g_msg.0 as isize, Ordering::Relaxed);
         shell::set_msg_wnd(g_msg);
         apps::ours().push(g_msg);
+        let _ = WTSRegisterSessionNotification(g_msg, NOTIFY_FOR_THIS_SESSION);
         let _ = ChangeWindowMessageFilterEx(g_msg, RegisterWindowMessageW(w!("WacOSMenuVidro")), MSGFLT_ALLOW, None);
+        let _ = comum::windows::Win32::System::RemoteDesktop::WTSRegisterSessionNotification(g_msg, comum::windows::Win32::System::RemoteDesktop::NOTIFY_FOR_THIS_SESSION);
+        crate::bloqueio_midia::start();
         atualizacao::start(g_msg);
         // cantos do Mac pelo DWM (cantos_dwm=1): o ajudante elevado desta versão ainda não instalado pede o UAC uma vez,
         // depois que o Shell subiu; recusado, o ajuste volta a desligado
@@ -3200,6 +3477,7 @@ pub fn rodar(args: &[String]) -> i32 {
             }
         }
         SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_win_event), 0, 0, WINEVENT_OUTOFCONTEXT);
+        crate::mydockfinder::start();
         jogo::gancho_posicao(on_win_event, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
         crate::configuracoes::iniciar();
         SetTimer(g_msg, 1, 1000, None);
@@ -3225,6 +3503,7 @@ pub fn rodar(args: &[String]) -> i32 {
             let _ = TranslateMessage(&m);
             DispatchMessageW(&m);
         }
+        let _ = WTSUnRegisterSessionNotification(g_msg);
         restore();
         let _ = DeregisterShellHookWindow(g_msg);
         // sai direto, com tudo já devolvido ao Windows (as threads de fundo ainda rodando escreviam no log fechado)
@@ -3238,6 +3517,16 @@ pub fn rodar(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::key_thread_needed;
+
+    #[test]
+    fn refresh_deadline_covers_the_first_tick_and_wraparound() {
+        assert!(super::refresh_pending(25_000, 10_000));
+        assert!(super::refresh_pending(25_000, 24_999));
+        assert!(!super::refresh_pending(25_000, 25_000));
+        assert!(!super::refresh_pending(25_000, 25_001));
+        assert!(super::refresh_pending(10_000, u32::MAX - 4_999));
+        assert!(!super::refresh_pending(0, u32::MAX - 1));
+    }
 
     #[test]
     fn key_thread_stays_needed_for_custom_shortcuts_and_spotlight_hotkey() {
@@ -3268,5 +3557,59 @@ mod tests {
         assert!(!super::vigia_teclado(&a(&["--mesa-vigia", "1234"])));
         // argumentos ruins: o modo é reconhecido e sai na hora, sem virar um Shell
         assert!(super::vigia_teclado(&a(&["--teclado-vigia", "x"])));
+    }
+}
+
+#[cfg(test)]
+mod testes_tela_cheia {
+    use super::*;
+    use comum::windows::core::w;
+
+    #[test]
+    fn sem_borda_um_pixel_menor_que_a_tela_e_tela_cheia() {
+        unsafe {
+            let (cx, cy) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let cheia = |largura: i32, altura: i32| {
+                let h = CreateWindowExW(WS_EX_TOOLWINDOW, w!("STATIC"), w!("fullscreen test"), WS_POPUP | WS_VISIBLE, 0, 0, largura, altura, None, None, None, None).unwrap();
+                let r = is_fullscreen(h);
+                let _ = DestroyWindow(h);
+                r
+            };
+            assert!(cheia(cx, cy));
+            assert!(cheia(cx - 1, cy - 1)); // 150% de escala: 2559x1599 numa tela 2560x1600
+            assert!(!cheia(cx - 3, cy));
+            assert!(!cheia(cx, cy - 3));
+        }
+    }
+
+    // janelas 1 e 2 no monitor 10, janela 3 no monitor 20
+    fn rodar(lista: &mut Vec<isize>, fg: isize, cheias: &[isize]) {
+        telas_cheias(lista, fg, |h| cheias.contains(&h), |h| if h == 3 { 20 } else { 10 });
+    }
+
+    #[test]
+    fn segunda_tela_cheia_nao_esquece_a_do_outro_monitor() {
+        let mut l = Vec::new();
+        rodar(&mut l, 3, &[3]);
+        rodar(&mut l, 1, &[1, 3]);
+        assert_eq!(l, [3, 1]);
+        rodar(&mut l, 0, &[3]); // a do monitor 10 fechou
+        assert_eq!(l, [3]);
+    }
+
+    #[test]
+    fn outra_janela_no_mesmo_monitor_tira_so_a_dele() {
+        let mut l = vec![3, 1];
+        rodar(&mut l, 2, &[1, 3]); // janela comum na frente, no monitor 10
+        assert_eq!(l, [3]);
+    }
+
+    #[test]
+    fn foco_em_outro_monitor_mantem_a_tela_cheia() {
+        let mut l = vec![3];
+        rodar(&mut l, 2, &[3]);
+        assert_eq!(l, [3]);
+        rodar(&mut l, 3, &[]); // saiu da tela cheia
+        assert!(l.is_empty());
     }
 }

@@ -111,6 +111,11 @@ pub fn ps_encoded(script: &str) -> String {
 /// roda um script do PowerShell como administrador (o Windows mostra o pedido de permissão), espera numa thread e
 /// refaz a página no fim
 pub fn admin_ps(script: &str) {
+    admin_ps_result(script, 60000, |_| crate::rebuild());
+}
+
+/// Executa a ação uma vez e comunica o código de saída. None inclui cancelamento do UAC.
+pub fn admin_ps_result(script: &str, timeout: u32, done: impl FnOnce(Option<u32>) + Send + 'static) {
     if crate::modo_foto() {
         return;
     }
@@ -128,11 +133,15 @@ pub fn admin_ps(script: &str) {
             nShow: SW_HIDE.0,
             ..Default::default()
         };
+        let mut result = None;
         if ShellExecuteExW(&mut se).is_ok() && !se.hProcess.is_invalid() {
-            WaitForSingleObject(se.hProcess, 60000);
+            let mut code = 0;
+            if WaitForSingleObject(se.hProcess, timeout) == WAIT_OBJECT_0 && GetExitCodeProcess(se.hProcess, &mut code).is_ok() {
+                result = Some(code);
+            }
             let _ = CloseHandle(se.hProcess);
         }
-        crate::rebuild();
+        done(result);
     });
 }
 /// roda o PowerShell escondido, sem administrador, e devolve a saída (UTF-8). Só de threads de trabalho.

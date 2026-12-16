@@ -15,6 +15,8 @@ pub enum Sub {
     Armazenamento,
     Instalados,
     HistoricoWU,
+    OpcoesWU,
+    OpcionaisWU,
 }
 use Sub::*;
 
@@ -28,7 +30,7 @@ fn inicio() -> Page {
 /// (prefixo do link ou id, painel da barra lateral, subpágina)
 pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
     let apps = Pagina("Aplicativos", crate::w_apps::pagina);
-    let wu = Pagina("Windows Update", crate::w_update::pagina);
+    let wu = Pagina("Atualização de Software", crate::paginas::atualizacao);
     let hora = Pagina("Data e Hora", crate::w_hora::data_hora);
     let idioma = Pagina("Idioma e Região", crate::w_hora::idioma_regiao);
     let proxy = Pagina("Proxies", crate::w_rede::proxies);
@@ -46,6 +48,8 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("microfone", "privacidade", Privacidade("microphone")),
         ("localizacao", "privacidade", Privacidade("location")),
         ("historicowu", "geral", HistoricoWU),
+        ("opcoeswu", "geral", OpcoesWU),
+        ("opcionaiswu", "geral", OpcionaisWU),
         ("airdrop", "geral", Pagina("AirDrop e Continuidade", crate::w_mac::airdrop)),
         ("compartilhamento", "geral", Pagina("Compartilhamento", crate::w_mac::compartilhamento)),
         ("senhas", "geral", Pagina("Preenchimento Automático e Senhas", crate::w_mac::senhas)),
@@ -178,7 +182,10 @@ pub fn tabela() -> Vec<(&'static str, &'static str, Sub)> {
         ("ms-settings:windowsupdate", "geral", wu),
         ("ms-settings:windowsupdate-history", "geral", HistoricoWU),
         ("ms-settings:windowsinsider", "geral", wu),
-        ("ms-settings:delivery-optimization", "geral", wu),
+        ("ms-settings:windowsupdate-options", "geral", OpcoesWU),
+        ("ms-settings:windowsupdate-activehours", "geral", OpcoesWU),
+        ("ms-settings:delivery-optimization", "geral", OpcoesWU),
+        ("ms-settings:windowsupdate-optionalupdates", "geral", OpcionaisWU),
     ]
 }
 /// (painel, subpágina) de um link ou id; None = não é nosso
@@ -209,8 +216,15 @@ pub fn abre_sub(id: &str) -> bool {
             push_page("Aplicativos", crate::w_apps::pagina);
             push_page("Aplicativos Instalados", crate::w_apps::instalados);
         }
+        OpcoesWU | OpcionaisWU => {
+            push_page("Atualização de Software", crate::paginas::atualizacao);
+            push_page("Opções Avançadas", crate::w_update::opcoes);
+            if matches!(sub, OpcionaisWU) {
+                push_page("Atualizações opcionais", crate::w_update::opcionais);
+            }
+        }
         HistoricoWU => {
-            push_page("Windows Update", crate::w_update::pagina);
+            push_page("Atualização de Software", crate::paginas::atualizacao);
             push_page("Histórico de Atualizações", crate::w_update::historico);
         }
     }

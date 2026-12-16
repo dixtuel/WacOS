@@ -16,7 +16,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use comum::windows::Win32::Media::Audio::*;
 use comum::windows::Win32::System::Com::*;
@@ -340,23 +340,53 @@ impl Endpoints::IAudioEndpointVolumeCallback_Impl for VolCb_Impl {
         Ok(())
     }
 }
+// One pending refresh per open surface. Never enumerate endpoints in a COM callback.
+static MENU_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static CONTROL_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn outputs_changed() {
+    MENU_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    CONTROL_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
+    central::notify_bluetooth_change();
+}
+pub(crate) fn take_output_change(flag: &std::sync::atomic::AtomicBool) -> bool {
+    flag.swap(false, std::sync::atomic::Ordering::Relaxed)
+}
+pub(crate) fn control_outputs_changed() -> bool {
+    take_output_change(&CONTROL_DIRTY)
+}
+
+#[test]
+fn endpoint_notifications_coalesce_per_panel() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let flags = [AtomicBool::new(false), AtomicBool::new(false)];
+    for flag in &flags {
+        assert!(!take_output_change(flag));
+        flag.store(true, Ordering::Relaxed);
+        flag.store(true, Ordering::Relaxed);
+    }
+    for flag in &flags {
+        assert!(take_output_change(flag));
+        assert!(!take_output_change(flag));
+    }
+}
+
 impl IMMNotificationClient_Impl for VolCb_Impl {
     fn OnDeviceStateChanged(&self, _: &PCWSTR, _: DEVICE_STATE) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDeviceAdded(&self, _: &PCWSTR) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDeviceRemoved(&self, _: &PCWSTR) -> Result<()> {
-        central::notify_bluetooth_change();
+        outputs_changed();
         Ok(())
     }
     fn OnDefaultDeviceChanged(&self, f: EDataFlow, r: ERole, _: &PCWSTR) -> Result<()> {
         if f == eRender && r == eConsole {
             posta_vol_fora(1); // outra saída: registra de novo
-            central::notify_bluetooth_change();
+            outputs_changed();
         }
         Ok(())
     }
@@ -456,9 +486,54 @@ fn set_mute(m: bool) {
 }
 fn set_default(id: &str) {
     central::set_default_output(id);
-    log!("som: saída padrão trocada para {id}");
     read(true);
     menubar::sound_changed(true);
+}
+pub(crate) fn lock_audio_state() -> (u8, bool) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = if let Some(e) = endpoint() {
+            let v = e.GetMasterVolumeLevelScalar().unwrap_or(1.0).clamp(0.0, 1.0);
+            let m = e.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            ((v * 100.0).round().clamp(0.0, 100.0) as u8, m)
+        } else {
+            (100, false)
+        };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        res
+    }
+}
+pub(crate) fn lock_toggle_mute() -> (u8, bool) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let res = if let Some(e) = endpoint() {
+            let cur_m = e.GetMute().map(|b| b.as_bool()).unwrap_or(false);
+            let next_m = !cur_m;
+            let _ = e.SetMute(next_m, &CTX_SHELL);
+            let v = e.GetMasterVolumeLevelScalar().unwrap_or(1.0).clamp(0.0, 1.0);
+            menubar::volume_agora(v, next_m);
+            menubar::sound_changed(false);
+            ((v * 100.0).round().clamp(0.0, 100.0) as u8, next_m)
+        } else {
+            (100, false)
+        };
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+        res
+    }
+}
+pub(crate) fn lock_set_default_output(id: &str) {
+    unsafe {
+        let ci = CoInitializeEx(None, COINIT_MULTITHREADED);
+        central::set_default_output(id);
+        menubar::sound_changed(true);
+        if ci.is_ok() {
+            CoUninitialize();
+        }
+    }
 }
 fn out_symbol(o: &Out) -> &'static str {
     let n = o.name.to_lowercase();
@@ -949,14 +1024,18 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
             // volume mudado por fora (teclas, outros apps) aparece no controle
             if w_.0 == T_POLL && st.open && !st.drag && st.drag_app.is_none() {
                 let (v, mu, n) = (st.vol, st.mute, st.outs.len());
-                read(false);
+                let refresh = take_output_change(&MENU_DIRTY);
+                read(refresh);
+                if refresh {
+                    st.hover = None;
+                }
                 let antes = apps_key();
                 read_apps();
                 let depois = apps_key();
-                if antes != depois {
+                if refresh || antes != depois {
                     replace_menu(h); // um app começou ou parou de tocar
                 }
-                if v != st.vol || mu != st.mute || n != st.outs.len() || antes != depois {
+                if refresh || v != st.vol || mu != st.mute || n != st.outs.len() || antes != depois {
                     paint_menu();
                 }
             }
@@ -982,8 +1061,8 @@ unsafe extern "system" fn menu_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> L
                     shell::open_settings("som");
                 }
                 Some(HitId::Out(i)) => {
-                    if !st.outs[i].def {
-                        let id = st.outs[i].id.clone();
+                    // A cached checkmark can already be stale when Windows switches devices.
+                    if let Some(id) = st.outs.get(i).map(|o| o.id.clone()) {
                         set_default(&id);
                         if matches!(st.hover, Some(HitId::Out(j)) if j >= st.outs.len()) {
                             st.hover = None;
@@ -1317,13 +1396,13 @@ fn place_hud() {
     let icon = menubar::sound_icon();
     let rp = icon.map(|i| POINT { x: (i.left + i.right) / 2, y: i.bottom }).unwrap_or_default();
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    let hm = unsafe { MonitorFromPoint(rp, MONITOR_DEFAULTTOPRIMARY) };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(rp, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(hm, &mut mi);
     }
-    // a escala segue o monitor da barra (o aviso pode estar em outro)
-    let dpi = unsafe { GetDpiForWindow(menubar::hwnd()) };
-    let k = if dpi != 0 { dpi as f32 / 96.0 } else { ui::scale(st.h.wnd) };
-    let (x, y) = hud_pos(mi.rcMonitor, icon, k, menubar::top_inset());
+    // a escala e a altura da barra são as do monitor onde o aviso aparece
+    let k = ui::scale_mon(hm);
+    let (x, y) = hud_pos(mi.rcMonitor, icon, k, menubar::top_inset_on(hm));
     glass_place(&st.h, x, y, (hud_w() * k).round() as i32, (hud_h() * k).round() as i32, false);
 }
 fn show_hud() {
@@ -1493,9 +1572,9 @@ pub fn toggle(icon: RECT) {
     st.stretch = 0.0;
     let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
     unsafe {
-        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+        let _ = GetMonitorInfoW(MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTONEAREST), &mut mi);
     }
-    let k = ui::scale(menubar::hwnd());
+    let k = ui::scale_mon(unsafe { MonitorFromPoint(POINT { x: icon.left, y: icon.bottom }, MONITOR_DEFAULTTONEAREST) });
     let (w_, h) = ((mw() * k).round() as i32, (menu_h() * k).round() as i32);
     let x = icon.left.min(mi.rcMonitor.right - w_ - (5.0 * k) as i32).max(mi.rcMonitor.left + (5.0 * k) as i32);
     let mut y = icon.bottom + ((if liquid::on() { 3.0 } else { 1.0 }) * k).round() as i32;

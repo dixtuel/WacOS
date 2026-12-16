@@ -15,8 +15,13 @@ use crate::log;
 
 pub const N: usize = 48;
 static QUER: AtomicBool = AtomicBool::new(false);
+static QUER_LOCK: AtomicBool = AtomicBool::new(false);
 static RODANDO: AtomicBool = AtomicBool::new(false);
 static BANDAS: Mutex<([f32; N], u64)> = Mutex::new(([0.0; N], 0));
+
+fn quer_ativo() -> bool {
+    QUER.load(Ordering::SeqCst) || QUER_LOCK.load(Ordering::SeqCst)
+}
 
 /// radix-2 no lugar (tamanho potência de 2); re e im separados
 fn fft(re: &mut [f32], im: &mut [f32]) {
@@ -96,7 +101,7 @@ unsafe fn captura() {
     let mut pos = 0usize;
     let (mut ultimo, mut chegou) = (0u64, GetTickCount64());
     let (mut re, mut im) = (vec![0.0f32; NF], vec![0.0f32; NF]);
-    'fora: while QUER.load(Ordering::SeqCst) {
+    'fora: while quer_ativo() {
         std::thread::sleep(std::time::Duration::from_millis(8));
         while let Ok(n) = cap.GetNextPacketSize() {
             if n == 0 {
@@ -164,12 +169,12 @@ fn thread() {
     }
     loop {
         unsafe { captura() };
-        if QUER.load(Ordering::SeqCst) {
+        if quer_ativo() {
             std::thread::sleep(std::time::Duration::from_millis(1000)); // falhou com o visualizador à vista: tenta de novo
             continue;
         }
         RODANDO.store(false, Ordering::SeqCst);
-        if !QUER.load(Ordering::SeqCst) || RODANDO.swap(true, Ordering::SeqCst) {
+        if !quer_ativo() || RODANDO.swap(true, Ordering::SeqCst) {
             break; // religaram enquanto fechava: segue
         }
     }
@@ -187,9 +192,20 @@ pub fn liga(on: bool) {
         std::thread::spawn(thread);
     }
 }
+/// liga enquanto o visualizador da tela de bloqueio está visível
+pub fn liga_lock(on: bool) {
+    if !on {
+        QUER_LOCK.store(false, Ordering::SeqCst);
+        return;
+    }
+    QUER_LOCK.store(true, Ordering::SeqCst);
+    if !RODANDO.swap(true, Ordering::SeqCst) {
+        std::thread::spawn(thread);
+    }
+}
 /// as N faixas (0..1); false = sem dados recentes (nada tocando ou desligado)
 pub fn bandas(out: &mut [f32; N]) -> bool {
     let g = BANDAS.lock().unwrap();
     *out = g.0;
-    QUER.load(Ordering::SeqCst) && unsafe { GetTickCount64() } - g.1 < 400
+    quer_ativo() && unsafe { GetTickCount64() } - g.1 < 400
 }

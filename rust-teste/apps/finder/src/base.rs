@@ -2,6 +2,9 @@
 //! barra lateral).
 #![allow(dead_code)]
 
+use std::cell::OnceCell;
+use std::cmp::Ordering;
+
 use comum::windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
@@ -423,12 +426,35 @@ pub fn group_of_by(e: &Entry, gb: GroupBy) -> (i32, String) {
         GroupBy::None => (0, String::new()),
     }
 }
-/// comparação "lógica" do Windows (números em ordem numérica), como no Explorador
-pub fn cmp_logical(a: &str, b: &str) -> std::cmp::Ordering {
-    let (aw, bw) = (wz(a), wz(b));
-    let r = unsafe { StrCmpLogicalW(pc(&aw), pc(&bw)) };
-    r.cmp(&0)
+/// A cached, null-terminated name compared using Windows logical order.
+pub(crate) struct WindowsSortName(Vec<u16>);
+
+impl WindowsSortName {
+    pub(crate) fn new(name: &str) -> Self {
+        Self(wz(name))
+    }
 }
+
+impl Ord for WindowsSortName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        unsafe { StrCmpLogicalW(pc(&self.0), pc(&other.0)) }.cmp(&0)
+    }
+}
+
+impl PartialOrd for WindowsSortName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for WindowsSortName {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for WindowsSortName {}
+
 /// Ordena items na ordem em que aparecem (grupo, depois a coluna escolhida).
 pub fn sort_items() {
     let items = std::mem::take(&mut s().items);
@@ -518,6 +544,12 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
             )
         })
         .collect();
+    // Only encode labels that are used for sorting or breaking ties.
+    let labels: Vec<_> = (0..items.len()).map(|_| OnceCell::new()).collect();
+    let compare_labels = |left: usize, right: usize| {
+        let name = |index: usize| labels[index].get_or_init(|| WindowsSortName::new(&items[index].label));
+        name(left).cmp(name(right))
+    };
     let mut idx: Vec<usize> = (0..items.len()).collect();
     idx.sort_by(|&ia, &ib| {
         let (a, b) = (&items[ia], &items[ib]);
@@ -532,7 +564,7 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
         // Modificação, Data de Criação, com o sentido escolhido) muda a ordem dentro dos grupos de data.
         if !matches!(col, SortCol::Date | SortCol::Created) && matches!(gb, GroupBy::Date | GroupBy::Added) {
             let t = |e: &Entry| if gb == GroupBy::Added && e.ctime != 0 { e.ctime } else { e.mtime };
-            return t(b).cmp(&t(a)).then_with(|| cmp_logical(&a.label, &b.label));
+            return t(b).cmp(&t(a)).then_with(|| compare_labels(ia, ib));
         }
         let mut c = match col {
             SortCol::Letter if computer => {
@@ -544,7 +576,7 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
                 if a.dir != b.dir && gb == GroupBy::None {
                     return if a.dir { Less } else { Greater }; // pastas primeiro (hábito do Windows)
                 }
-                cmp_logical(&a.label, &b.label)
+                compare_labels(ia, ib)
             }
             SortCol::Size => {
                 if a.dir != b.dir {
@@ -578,7 +610,7 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
             SortCol::Created => a.ctime.cmp(&b.ctime),
         };
         if c == Equal {
-            c = cmp_logical(&a.label, &b.label);
+            c = compare_labels(ia, ib);
         }
         if asc {
             c
@@ -593,6 +625,80 @@ pub fn sort_entries(mut items: Vec<Entry>, gb: GroupBy) -> Vec<Entry> {
     }
     out
 }
+
+#[cfg(test)]
+mod sorting_tests {
+    use super::*;
+
+    fn windows_name_order(left: &str, right: &str) -> std::cmp::Ordering {
+        let left = wz(left);
+        let right = wz(right);
+        unsafe { StrCmpLogicalW(pc(&left), pc(&right)) }.cmp(&0)
+    }
+
+    #[test]
+    fn finder_sorting_keeps_windows_name_order_and_sort_preferences() {
+        assert!(app2d::init());
+        let (fonts, ui, icons, body) = crate::create_formats();
+        crate::estado::init(fonts, ui, icons, body);
+
+        let labels = [
+            "file10.txt",
+            "photo.png",
+            "Photo.png",
+            "ảnh 2.png",
+            "z.txt",
+            "file02.txt",
+            "file2.txt",
+            "éclair.txt",
+            "Folder 10",
+            "Folder 2",
+        ];
+        let now = now_ft();
+        let entries: Vec<_> = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| Entry {
+                name: (labels.len() - index).to_string(),
+                label: label.to_string(),
+                path: index.to_string(),
+                dir: label.starts_with("Folder"),
+                mtime: if index < 5 { now } else { now - 10_000_000 },
+                ..Default::default()
+            })
+            .collect();
+        let paths = |entries: &[Entry]| {
+            entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>()
+        };
+
+        for ascending in [true, false] {
+            s().sort_col = SortCol::Name;
+            s().sort_asc = ascending;
+            let mut expected = entries.clone();
+            expected.sort_by(|left, right| {
+                let order = windows_name_order(&left.label, &right.label);
+                right.dir.cmp(&left.dir).then(if ascending { order } else { order.reverse() })
+            });
+            assert_eq!(paths(&sort_entries(entries.clone(), GroupBy::None)), paths(&expected));
+        }
+
+        s().sort_col = SortCol::Date;
+        s().sort_asc = true;
+        let mut expected = entries.clone();
+        expected.sort_by(|left, right| {
+            left.mtime.cmp(&right.mtime).then_with(|| windows_name_order(&left.label, &right.label))
+        });
+        assert_eq!(paths(&sort_entries(entries.clone(), GroupBy::None)), paths(&expected));
+
+        s().sort_col = SortCol::Name;
+        let mut expected = entries.clone();
+        expected.sort_by(|left, right| {
+            right.mtime.cmp(&left.mtime).then_with(|| windows_name_order(&left.label, &right.label))
+        });
+        assert_eq!(paths(&sort_entries(entries, GroupBy::Date)), paths(&expected));
+    }
+}
+
 /// Linhas da lista: cabeçalhos de grupo e itens, com a posição vertical de cada uma.
 #[derive(Clone)]
 pub struct ListRow {
@@ -773,7 +879,7 @@ pub fn col_right_pane() -> RightPane {
     }
 }
 /// Rolagem horizontal automática para a coluna mais à direita ficar visível.
-pub fn col_scroll_x() -> f32 {
+pub fn col_max_x() -> f32 {
     let c = content_rect();
     let rp = col_right_pane();
     let total = (s().col_trail.len() + 1) as f32 * col_lay::col_w() + match rp {
@@ -782,6 +888,24 @@ pub fn col_scroll_x() -> f32 {
         RightPane::None => 0.0,
     };
     (total - (c.right - c.left)).max(0.0)
+}
+/// Posicao escolhida pelo usuario, ou a ultima coluna por padrao.
+pub fn col_scroll_x() -> f32 {
+    s().col_offset.unwrap_or_else(col_max_x).clamp(0.0, col_max_x())
+}
+pub fn col_scroll_to(x: f32) {
+    s().col_offset = Some(x.clamp(0.0, col_max_x()));
+}
+/// Faixa e indicador da barra horizontal, em coordenadas da janela.
+pub fn col_scrollbar() -> Option<(RectF, RectF)> {
+    let c = content_rect();
+    let max = col_max_x();
+    let width = c.right - c.left - 12.0;
+    if max <= 0.0 || width <= 0.0 || c.bottom - c.top < 16.0 { return None; }
+    let track = rf(c.left + 6.0, c.bottom - 14.0, c.right - 6.0, c.bottom);
+    let thumb_w = (width * (c.right - c.left) / (c.right - c.left + max)).clamp(24.0_f32.min(width), width);
+    let x = track.left + (width - thumb_w) * col_scroll_x() / max;
+    Some((track, rf(x, c.bottom - 8.0, x + thumb_w, c.bottom - 3.0)))
 }
 /// borda esquerda da coluna k
 pub fn col_x(k: usize) -> f32 {

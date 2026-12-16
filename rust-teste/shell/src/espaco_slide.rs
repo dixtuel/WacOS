@@ -2,6 +2,7 @@
 //! Wired to 4-finger horizontal swipes (Windows Virtual Desktops / Spaces) and 3-finger horizontal swipes (Apps).
 #![allow(dead_code, non_snake_case)]
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use comum::windows::core::*;
@@ -22,7 +23,7 @@ use crate::{anim, apps, fotojanela, gestos, log, mesa, mesas, ui};
 const WM_SLIDE_FRAME: u32 = WM_APP + 200;
 const T_SLIDE_HIDE: usize = 0x4761;
 const GUTTER_DIP: f32 = 28.0;
-const KEY_MARK: usize = 0x5741_434F;
+pub(crate) const KEY_MARK: usize = 0x5741_434F;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlideMode {
@@ -112,11 +113,13 @@ struct S {
     open: bool,
     scrub_active: bool,
     committed: bool,
+    pending_space: Option<(GUID, std::time::Instant)>,
     mode: SlideMode,
     raw_offset: f32,
     offset: f32,
     vel: f32,
     settle_target: Option<i32>,
+    settle_omega: f32,
     last_ms: f64,
     can_prev: bool,
     can_next: bool,
@@ -136,6 +139,14 @@ struct S {
     next_fallback: Option<PreviewDesc>,
     wall_key: String,
     wall_bmp: Option<ID2D1Bitmap>,
+    wall_cache: Vec<(usize, ID2D1Bitmap)>,
+    gpu_gen: u32,
+    vdm: Option<IVirtualDesktopManager>,
+    source_windows: Vec<RectF>,
+    chrome_rects: Vec<RectF>,
+    dock_punch_rect: Option<RectF>,
+    widget_rects: Vec<RectF>,
+    queued_dirs: VecDeque<i32>,
     space_cache: Vec<(GUID, ID2D1Bitmap)>,
     app_cache: Vec<(String, ID2D1Bitmap)>,
     tf_label: Option<IDWriteTextFormat>,
@@ -220,17 +231,22 @@ fn capture_primary_monitor(mon: RECT) -> Option<ID2D1Bitmap> {
             let _ = GdiFlush();
             SelectObject(mdc, old);
             if ok && !bits.is_null() {
-                let mut px = std::slice::from_raw_parts(bits as *const u8, (w as usize) * (h as usize) * 4).to_vec();
-                for p in px.chunks_exact_mut(4) {
-                    p[3] = 255;
-                }
-                let mut img = ui::Img { w: w as u32, h: h as u32, px };
-                if img.w > 2560 {
-                    ui::downscale(&mut img, 2560);
+                let len = (w as usize) * (h as usize);
+                let px32 = std::slice::from_raw_parts_mut(bits as *mut u32, len);
+                for p in px32.iter_mut() {
+                    *p |= 0xFF00_0000;
                 }
                 if let Some(dc) = ui::gpu() {
                     if let Ok(rt) = dc.cast::<ID2D1RenderTarget>() {
-                        out = ui::bitmap(&rt, img.w, img.h, &img.px);
+                        if w > 2560 {
+                            let px = std::slice::from_raw_parts(bits as *const u8, len * 4).to_vec();
+                            let mut img = ui::Img { w: w as u32, h: h as u32, px };
+                            ui::downscale(&mut img, 2560);
+                            out = ui::bitmap(&rt, img.w, img.h, &img.px);
+                        } else {
+                            let raw = std::slice::from_raw_parts(bits as *const u8, len * 4);
+                            out = ui::bitmap(&rt, w as u32, h as u32, raw);
+                        }
                     }
                 }
             }
@@ -250,7 +266,7 @@ fn cache_space_bmp(st: &mut S, guid: GUID, bmp: ID2D1Bitmap) {
         st.space_cache.remove(pos);
     }
     st.space_cache.push((guid, bmp));
-    while st.space_cache.len() > 8 {
+    while st.space_cache.len() > 4 {
         st.space_cache.remove(0);
     }
 }
@@ -263,7 +279,7 @@ fn cache_app_bmp(st: &mut S, id: &str, bmp: ID2D1Bitmap) {
         st.app_cache.remove(pos);
     }
     st.app_cache.push((id.to_string(), bmp));
-    while st.app_cache.len() > 10 {
+    while st.app_cache.len() > 4 {
         st.app_cache.remove(0);
     }
 }
@@ -350,11 +366,18 @@ fn load_apps_context(st: &mut S) {
     st.can_next = st.next_app_idx.is_some();
 }
 
-fn build_space_preview(mon: RECT, scale: f32, target: GUID, label: String) -> PreviewDesc {
+fn build_space_preview(
+    mon: RECT,
+    scale: f32,
+    target: GUID,
+    label: String,
+    capture: bool,
+    vdm: Option<&IVirtualDesktopManager>,
+) -> PreviewDesc {
     let mut wins = Vec::new();
     if target != GUID::zeroed() {
-        unsafe {
-            if let Ok(vdm) = CoCreateInstance::<_, IVirtualDesktopManager>(&VirtualDesktopManager, None, CLSCTX_ALL) {
+        if let Some(vdm) = vdm {
+            unsafe {
                 let mut hs = Vec::new();
                 let mut h = GetTopWindow(None).unwrap_or_default();
                 while !h.0.is_null() {
@@ -369,19 +392,18 @@ fn build_space_preview(mon: RECT, scale: f32, target: GUID, label: String) -> Pr
                     if ok {
                         let mut cloaked = 0u32;
                         let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
-                        let mut cls = [0u16; 64];
-                        let n = GetClassNameW(h, &mut cls);
-                        let cls = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
-                        if cloaked & 1 == 0 && !mesa::is_desk_class(&cls) && cls != "Shell_TrayWnd" {
-                            hs.push(h);
+                        if cloaked & 1 == 0 && vdm.GetWindowDesktopId(h).ok() == Some(target) {
+                            let mut cls = [0u16; 64];
+                            let n = GetClassNameW(h, &mut cls);
+                            let cls = String::from_utf16_lossy(&cls[..n.max(0) as usize]);
+                            if !mesa::is_desk_class(&cls) && cls != "Shell_TrayWnd" {
+                                hs.push(h);
+                            }
                         }
                     }
                     h = next;
                 }
                 for &h in hs.iter().rev() {
-                    if vdm.GetWindowDesktopId(h).ok() != Some(target) {
-                        continue;
-                    }
                     let mut r = RECT::default();
                     if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
                         let _ = GetWindowRect(h, &mut r);
@@ -401,10 +423,17 @@ fn build_space_preview(mon: RECT, scale: f32, target: GUID, label: String) -> Pr
                         (r.right - mon.left) as f32 / scale,
                         (r.bottom - mon.top) as f32 / scale,
                     );
+                    let bmp = if capture {
+                        let mut wr = RECT::default();
+                        let _ = GetWindowRect(h, &mut wr);
+                        let src = RECT { left: r.left-wr.left, right: r.right-wr.left,
+                            top: r.top-wr.top, bottom: r.bottom-wr.top };
+                        fotojanela::window(h, src, 0.0).and_then(|(px,w,h)| ui::bitmap(&ui::gpu()?.cast().ok()?, w,h,&px))
+                    } else { None };
                     wins.push(PreviewWin {
                         rect,
                         title: String::from_utf16_lossy(&t[..n.max(0) as usize]),
-                        bmp: None,
+                        bmp,
                     });
                 }
             }
@@ -466,12 +495,8 @@ fn ensure_neighbor(st: &mut S, dir: i32) {
             SlideMode::Spaces => {
                 let idx = st.space_cur - 1;
                 let guid = st.space_guids[idx];
-                if let Some((_, b)) = st.space_cache.iter().find(|(g, _)| *g == guid) {
-                    st.prev_bmp = Some(b.clone());
-                } else {
-                    ensure_wall_cached(st);
-                    st.prev_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone()));
-                }
+                st.prev_bmp = st.space_cache.iter().find(|(g, _)| *g == guid).map(|(_, b)| b.clone());
+                st.prev_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone(), st.prev_bmp.is_none(), st.vdm.as_ref()));
             }
             SlideMode::Apps => {
                 if let Some(idx) = st.prev_app_idx {
@@ -494,12 +519,8 @@ fn ensure_neighbor(st: &mut S, dir: i32) {
             SlideMode::Spaces => {
                 let idx = st.space_cur + 1;
                 let guid = st.space_guids[idx];
-                if let Some((_, b)) = st.space_cache.iter().find(|(g, _)| *g == guid) {
-                    st.next_bmp = Some(b.clone());
-                } else {
-                    ensure_wall_cached(st);
-                    st.next_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone()));
-                }
+                st.next_bmp = st.space_cache.iter().find(|(g, _)| *g == guid).map(|(_, b)| b.clone());
+                st.next_fallback = Some(build_space_preview(st.mon, sc(), guid, st.space_names[idx].clone(), st.next_bmp.is_none(), st.vdm.as_ref()));
             }
             SlideMode::Apps => {
                 if let Some(idx) = st.next_app_idx {
@@ -577,12 +598,167 @@ unsafe fn draw_fallback_panel(
     }
 }
 
+fn clamp_crop_rect(r: RectF, wd: f32, hd: f32) -> Option<RectF> {
+    let left = r.left.max(0.0).min(wd);
+    let top = r.top.max(0.0).min(hd);
+    let right = r.right.max(0.0).min(wd);
+    let bottom = r.bottom.max(0.0).min(hd);
+    (right - left > 0.5 && bottom - top > 0.5).then_some(rf(left, top, right, bottom))
+}
+
+fn clip_rect_to_mon_dip(r: RECT, mon: RECT, scale: f32) -> Option<RectF> {
+    let left = r.left.max(mon.left);
+    let top = r.top.max(mon.top);
+    let right = r.right.min(mon.right);
+    let bottom = r.bottom.min(mon.bottom);
+    if right <= left || bottom <= top || !scale.is_finite() || scale <= 0.0 {
+        return None;
+    }
+    Some(rf(
+        (left - mon.left) as f32 / scale,
+        (top - mon.top) as f32 / scale,
+        (right - mon.left) as f32 / scale,
+        (bottom - mon.top) as f32 / scale,
+    ))
+}
+
+fn inflate_shadow_rect(r: RectF, wd: f32, hd: f32) -> RectF {
+    rf(
+        (r.left - 64.0).max(0.0),
+        (r.top - 64.0).max(0.0),
+        (r.right + 64.0).min(wd),
+        (r.bottom + 90.0).min(hd),
+    )
+}
+
+fn rects_intersect(a: RectF, b: RectF) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn expand_rect_clamped(r: RectF, pad: f32, wd: f32, hd: f32) -> RectF {
+    rf(
+        (r.left - pad).max(0.0),
+        (r.top - pad).max(0.0),
+        (r.right + pad).min(wd),
+        (r.bottom + pad).min(hd),
+    )
+}
+
+fn widget_erase_alpha(widget: RectF, source_windows: &[RectF], wd: f32, hd: f32, offset_abs: f32) -> f32 {
+    let base_fade = offset_abs.clamp(0.0, 1.0);
+    let shadow_fade = (offset_abs * 6.0).clamp(0.0, 1.0);
+    if source_windows.iter().any(|&w| rects_intersect(widget, w)) {
+        if offset_abs > 0.0005 { 1.0 } else { 0.0 }
+    } else if source_windows.iter().any(|&w| rects_intersect(widget, inflate_shadow_rect(w, wd, hd))) {
+        base_fade.max(shadow_fade)
+    } else {
+        base_fade
+    }
+}
+
+fn enqueue_switch_dir(queue: &mut VecDeque<i32>, dir: i32, max_len: usize) {
+    if dir != 0 && queue.len() < max_len {
+        queue.push_back(if dir > 0 { 1 } else { -1 });
+    }
+}
+
+fn should_queue_keyboard_switch(slide_active: bool, reveal_active: bool) -> bool {
+    slide_active || reveal_active
+}
+
 unsafe fn draw(dc: &ID2D1DeviceContext, scale: f32) {
     let st = s();
     let wd = ww() / scale;
     let hd = hh() / scale;
     dc.Clear(Some(&col(0.0, 0.0, 0.0, 1.0)));
-    let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else { return };
+    let mut br_opt: Option<ID2D1SolidColorBrush> = None;
+    if st.mode == SlideMode::Spaces {
+        if let (Some(wall), Some(current)) = (&st.wall_bmp, &st.cur_bmp) {
+            let screen = rf(0.0, 0.0, wd, hd);
+            dc.DrawBitmap(current, Some(&screen), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            let crop_alpha = |bmp: &ID2D1Bitmap, r: RectF, dx: f32, alpha: f32| {
+                let Some(cr) = clamp_crop_rect(r, wd, hd) else { return };
+                let sz = bmp.GetSize();
+                let src = rf(
+                    cr.left * sz.width / wd,
+                    cr.top * sz.height / hd,
+                    cr.right * sz.width / wd,
+                    cr.bottom * sz.height / hd,
+                );
+                let dst = rf(cr.left + dx, cr.top, cr.right + dx, cr.bottom);
+                dc.DrawBitmap(bmp, Some(&dst), alpha.clamp(0.0, 1.0), D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
+            };
+            let dx = st.offset * wd;
+            for &r in &st.source_windows {
+                crop_alpha(wall, r, 0.0, 1.0);
+            }
+            let shadow_fade = (st.offset.abs() * 6.0).clamp(0.0, 1.0);
+            if shadow_fade > 0.01 {
+                for &r in &st.source_windows {
+                    crop_alpha(wall, inflate_shadow_rect(r, wd, hd), 0.0, shadow_fade);
+                }
+            }
+            if let Some(dr) = st.dock_punch_rect {
+                crop_alpha(wall, dr, 0.0, 1.0);
+            }
+            let offset_abs = st.offset.abs();
+            for &r in &st.widget_rects {
+                let alpha = widget_erase_alpha(r, &st.source_windows, wd, hd, offset_abs);
+                if alpha > 0.01 {
+                    crop_alpha(wall, expand_rect_clamped(r, 2.0, wd, hd), 0.0, alpha);
+                }
+            }
+            for &r in &st.source_windows {
+                crop_alpha(current, r, dx, 1.0);
+            }
+            if dx.abs() > 0.5 {
+                let (preview, cached, dest) = if dx < 0.0 {
+                    (&st.next_fallback, &st.next_bmp, dx + wd)
+                } else {
+                    (&st.prev_fallback, &st.prev_bmp, dx - wd)
+                };
+                if let Some(desc) = preview {
+                    for win in &desc.wins {
+                        let Some(cr) = clamp_crop_rect(win.rect, wd, hd) else { continue };
+                        if let Some(bitmap) = cached {
+                            crop_alpha(bitmap, cr, dest, 1.0);
+                        } else {
+                            let dst = rf(cr.left + dest, cr.top, cr.right + dest, cr.bottom);
+                            if let Some(bitmap) = &win.bmp {
+                                let sz = bitmap.GetSize();
+                                let rw = (win.rect.right - win.rect.left).max(1.0);
+                                let rh = (win.rect.bottom - win.rect.top).max(1.0);
+                                let src = rf(
+                                    (cr.left - win.rect.left) * sz.width / rw,
+                                    (cr.top - win.rect.top) * sz.height / rh,
+                                    (cr.right - win.rect.left) * sz.width / rw,
+                                    (cr.bottom - win.rect.top) * sz.height / rh,
+                                );
+                                dc.DrawBitmap(bitmap, Some(&dst), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
+                            } else {
+                                if br_opt.is_none() {
+                                    br_opt = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None).ok();
+                                }
+                                if let Some(br) = br_opt.as_ref() {
+                                    br.SetColor(&col(0.11, 0.12, 0.14, 0.9));
+                                    dc.FillRoundedRectangle(&rr(dst, 8.0, 8.0), br);
+                                    if let Some(tf) = &st.tf_title {
+                                        br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
+                                        dc.DrawText(&wz(&win.title), tf, &dst, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            for &r in &st.chrome_rects {
+                crop_alpha(current, r, 0.0, 1.0);
+            }
+            return;
+        }
+    }
+    let Some(br) = br_opt.or_else(|| dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None).ok()) else { return };
     let stride = wd + GUTTER_DIP;
 
     let draw_slot = |x: f32, bmp: &Option<ID2D1Bitmap>, desc: &Option<PreviewDesc>| {
@@ -625,17 +801,18 @@ fn paint() {
 
 fn finish_hide() {
     let st = s();
+    let was_committed_space = st.committed && st.mode == SlideMode::Spaces;
+    let was_cancelled_space = !st.committed && st.mode == SlideMode::Spaces;
     ui::frame_clock(st.wnd, WM_SLIDE_FRAME, false);
     unsafe {
         let _ = KillTimer(st.wnd, T_SLIDE_HIDE);
-        if !st.wnd.0.is_null() {
-            let _ = ShowWindow(st.wnd, SW_HIDE);
-        }
     }
+    st.pending_space = None;
     st.open = false;
     st.scrub_active = false;
     st.committed = false;
     st.settle_target = None;
+    st.settle_omega = 0.0;
     st.raw_offset = 0.0;
     st.offset = 0.0;
     st.vel = 0.0;
@@ -646,7 +823,37 @@ fn finish_hide() {
     st.next_built = false;
     st.prev_fallback = None;
     st.next_fallback = None;
+    st.source_windows.clear();
+    st.chrome_rects.clear();
+    st.dock_punch_rect = None;
+    st.widget_rects.clear();
     SLIDE_ACTIVE.store(false, Ordering::Release);
+    if was_committed_space {
+        if !mesa::sync_workspace_change() {
+            crate::sombras::workspace_changed();
+        }
+    } else if was_cancelled_space {
+        mesa::resume_after_slide_cancel();
+    }
+    unsafe {
+        if !st.wnd.0.is_null() {
+            let _ = ShowWindow(st.wnd, SW_HIDE);
+        }
+    }
+    dispatch_next_queued();
+}
+
+fn dispatch_next_queued() {
+    if is_active() || mesa::is_revealing() {
+        return;
+    }
+    if let Some(next_dir) = s().queued_dirs.pop_front() {
+        crate::shell::na_interface(Box::new(move || keyboard_switch(next_dir)));
+    }
+}
+
+pub fn on_reveal_finished() {
+    dispatch_next_queued();
 }
 
 fn send_win_ctrl_arrow(dir: i32) {
@@ -687,6 +894,8 @@ fn commit_switch(st: &mut S, target: i32) {
             let idx = (st.space_cur as isize + dir as isize) as usize;
             if idx < st.space_guids.len() {
                 log!("espaco_slide: mesa {} -> {}", st.space_cur + 1, idx + 1);
+                st.pending_space = Some((st.space_guids[idx], std::time::Instant::now()));
+                crate::sombras::prepare_workspace_switch();
                 if !mesas::switch(idx) {
                     send_win_ctrl_arrow(dir);
                 }
@@ -705,10 +914,51 @@ fn commit_switch(st: &mut S, target: i32) {
     st.committed = true;
 }
 
-pub fn scrub_begin(mode: SlideMode) {
-    let st = s();
-    if st.wnd.0.is_null() {
+pub fn keyboard_switch(dir: i32) {
+    if crate::missioncontrol::is_open() {
+        s().queued_dirs.clear();
+        crate::missioncontrol::switch_desk_delta(dir);
         return;
+    }
+    if !anim::workspace_anims() || comum::weather_sky::windows_reduces_motion() || s().wnd.0.is_null() {
+        s().queued_dirs.clear();
+        send_win_ctrl_arrow(dir);
+        return;
+    }
+    if should_queue_keyboard_switch(is_active(), mesa::is_revealing()) {
+        if !is_active() || s().mode == SlideMode::Spaces {
+            enqueue_switch_dir(&mut s().queued_dirs, dir, 4);
+        }
+        return;
+    }
+    scrub_begin_inner(SlideMode::Spaces, false);
+    if (dir < 0 && !s().can_prev) || (dir > 0 && !s().can_next) {
+        s().queued_dirs.clear();
+        finish_hide();
+        send_win_ctrl_arrow(dir);
+        return;
+    }
+    let st = s();
+    ensure_neighbor(st, dir);
+    st.scrub_active = false;
+    st.vel = -3.0 * dir as f32;
+    st.settle_omega = 22.0;
+    st.settle_target = Some(-dir);
+    st.last_ms = anim::now();
+    ui::frame_clock(st.wnd, WM_SLIDE_FRAME, true);
+}
+
+pub fn scrub_begin(mode: SlideMode) {
+    scrub_begin_inner(mode, true);
+}
+
+fn scrub_begin_inner(mode: SlideMode, clear_queue: bool) {
+    let st = s();
+    if st.wnd.0.is_null() || (mode == SlideMode::Spaces && !anim::workspace_anims()) {
+        return;
+    }
+    if clear_queue {
+        st.queued_dirs.clear();
     }
     if st.open {
         if st.committed || st.mode != mode {
@@ -727,7 +977,17 @@ pub fn scrub_begin(mode: SlideMode) {
             return;
         }
     }
+    if mode == SlideMode::Spaces {
+        mesa::pause_reveal_for_slide();
+    }
     st.mon = primary_mon();
+    let gen = ui::gpu_geracao();
+    if st.gpu_gen != gen {
+        st.gpu_gen = gen;
+        st.wall_cache.clear();
+        st.space_cache.clear();
+        st.app_cache.clear();
+    }
     let cur_bmp = capture_primary_monitor(st.mon);
     st.cur_bmp = cur_bmp.clone();
     st.prev_bmp = None;
@@ -736,11 +996,63 @@ pub fn scrub_begin(mode: SlideMode) {
     st.next_built = false;
     st.prev_fallback = None;
     st.next_fallback = None;
+    st.dock_punch_rect = None;
     st.mode = mode;
 
     match mode {
         SlideMode::Spaces => {
             load_spaces_context(st);
+            if st.vdm.is_none() {
+                st.vdm = unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok() };
+            }
+            st.wall_bmp = None;
+            st.wall_key.clear();
+            if let Some((id, _, settled)) = mesa::papel_identity() {
+                if settled {
+                    if let Some(pos) = st.wall_cache.iter().position(|(k, _)| *k == id) {
+                        let item = st.wall_cache.remove(pos);
+                        st.wall_bmp = Some(item.1.clone());
+                        st.wall_cache.push(item);
+                    }
+                }
+                if st.wall_bmp.is_none() {
+                    let mut fetch_key = 0usize;
+                    if let Some((_, Some((w, h, pixels)))) = mesa::papel(&mut fetch_key) {
+                        if let Some(bm) = ui::gpu().and_then(|dc| ui::bitmap(&dc.cast().ok()?, w as u32, h as u32, &pixels)) {
+                            if settled && id != 0 {
+                                st.wall_cache.retain(|(k, _)| *k != id);
+                                st.wall_cache.push((id, bm.clone()));
+                                while st.wall_cache.len() > 4 {
+                                    st.wall_cache.remove(0);
+                                }
+                            }
+                            st.wall_bmp = Some(bm);
+                        }
+                    }
+                }
+            } else if let Some((_, Some((w, h, pixels)))) = mesa::papel(&mut 0) {
+                st.wall_bmp = ui::gpu().and_then(|dc| ui::bitmap(&dc.cast().ok()?, w as u32, h as u32, &pixels));
+            }
+            if st.wall_bmp.is_none() {
+                ensure_wall_cached(st);
+            }
+            let guid = st.space_guids.get(st.space_cur).copied().unwrap_or(GUID::zeroed());
+            st.source_windows = build_space_preview(st.mon, sc(), guid, String::new(), false, st.vdm.as_ref())
+                .wins.into_iter().map(|win| win.rect).collect();
+            let k = sc();
+            let mut chrome = Vec::new();
+            let mb = crate::menubar::hwnd();
+            if !mb.0.is_null() && unsafe { IsWindowVisible(mb) }.as_bool() {
+                let mut rect = RECT::default();
+                if unsafe { GetWindowRect(mb, &mut rect) }.is_ok() {
+                    if let Some(mr) = clip_rect_to_mon_dip(rect, st.mon, k) {
+                        chrome.push(mr);
+                    }
+                }
+            }
+            st.chrome_rects = chrome;
+            st.dock_punch_rect = crate::dock::vidro().and_then(|r| clip_rect_to_mon_dip(r, st.mon, k));
+            st.widget_rects = crate::widgets::areas().into_iter().filter_map(|r| clip_rect_to_mon_dip(r, st.mon, k)).collect();
             if let (Some(g), Some(b)) = (st.space_guids.get(st.space_cur).copied(), cur_bmp) {
                 cache_space_bmp(st, g, b);
             }
@@ -767,6 +1079,9 @@ pub fn scrub_begin(mode: SlideMode) {
     paint();
     unsafe {
         let _ = ShowWindow(st.wnd, SW_SHOWNOACTIVATE);
+    }
+    if mode == SlideMode::Spaces {
+        crate::dock::raise();
     }
 }
 
@@ -795,7 +1110,8 @@ pub fn scrub_end(vel_norm_per_sec: f32) {
     if target != 0 {
         ensure_neighbor(st, -target);
     }
-    st.vel = vel_norm_per_sec.clamp(-12.0, 12.0);
+    st.vel = vel_norm_per_sec.clamp(-5.0, 5.0);
+    st.settle_omega = if st.mode == SlideMode::Spaces { 13.5 } else { 13.0 };
     st.settle_target = Some(target);
     st.last_ms = anim::now();
     ui::frame_clock(st.wnd, WM_SLIDE_FRAME, true);
@@ -817,7 +1133,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let now = anim::now();
                 let dt = ((now - st.last_ms) / 1000.0).clamp(0.001, 0.05) as f32;
                 st.last_ms = now;
-                let (next_pos, next_vel) = step_spring(st.offset, st.vel, target as f32, dt, 22.0);
+                let base_omega = if st.settle_omega > 0.0 { st.settle_omega } else { 14.0 };
+                let omega = base_omega / anim::velocidade().max(0.5);
+                let (next_pos, next_vel) = step_spring(st.offset, st.vel, target as f32, dt, omega);
                 st.offset = next_pos;
                 st.vel = next_vel;
                 paint();
@@ -838,6 +1156,12 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             LRESULT(0)
         }
         WM_TIMER if w_.0 == T_SLIDE_HIDE => {
+            if let Some((id, since)) = st.pending_space {
+                if since.elapsed().as_millis() < 500 && crate::espacos::active_id().map(|b| guid_of(&b)) != Some(id) {
+                    return LRESULT(0);
+                }
+            }
+            st.pending_space = None;
             let _ = KillTimer(h, T_SLIDE_HIDE);
             finish_hide();
             LRESULT(0)
@@ -943,5 +1267,70 @@ mod espaco_slide_tests {
         }
         assert!((p + 1.0).abs() < 0.01);
         assert_eq!(step_spring(f32::NAN, 1.0, 0.0, 0.016, 22.0), (0.0, 0.0));
+    }
+
+    #[test]
+    fn clamp_crop_rect_clips_and_rejects_empty_areas() {
+        let clipped = clamp_crop_rect(rf(-40.0, 10.0, 500.0, 1200.0), 1920.0, 1080.0).unwrap();
+        assert_eq!(clipped.left, 0.0);
+        assert_eq!(clipped.top, 10.0);
+        assert_eq!(clipped.right, 500.0);
+        assert_eq!(clipped.bottom, 1080.0);
+        assert!(clamp_crop_rect(rf(-200.0, 0.0, -5.0, 100.0), 1920.0, 1080.0).is_none());
+        assert!(clamp_crop_rect(rf(1920.0, 0.0, 2100.0, 100.0), 1920.0, 1080.0).is_none());
+    }
+
+    #[test]
+    fn clip_rect_to_mon_dip_clips_and_rejects_off_monitor_rects() {
+        let mon = RECT { left: 100, top: 200, right: 2020, bottom: 1280 };
+        let inside = clip_rect_to_mon_dip(RECT { left: 200, top: 250, right: 400, bottom: 350 }, mon, 2.0).unwrap();
+        assert_eq!((inside.left, inside.top, inside.right, inside.bottom), (50.0, 25.0, 150.0, 75.0));
+
+        let partial = clip_rect_to_mon_dip(RECT { left: 0, top: 100, right: 500, bottom: 1400 }, mon, 1.0).unwrap();
+        assert_eq!((partial.left, partial.top, partial.right, partial.bottom), (0.0, 0.0, 400.0, 1080.0));
+
+        // Rect completely below monitor (e.g. hidden dock) or on another monitor returns None
+        assert!(clip_rect_to_mon_dip(RECT { left: 100, top: 1280, right: 2020, bottom: 1400 }, mon, 1.0).is_none());
+        assert!(clip_rect_to_mon_dip(RECT { left: 2020, top: 200, right: 3940, bottom: 1280 }, mon, 1.0).is_none());
+        assert!(clip_rect_to_mon_dip(RECT { left: 200, top: 250, right: 400, bottom: 350 }, mon, 0.0).is_none());
+    }
+
+    #[test]
+    fn inflate_shadow_rect_expands_and_clamps_to_screen() {
+        let mid = inflate_shadow_rect(rf(200.0, 200.0, 600.0, 500.0), 1920.0, 1080.0);
+        assert_eq!((mid.left, mid.top, mid.right, mid.bottom), (136.0, 136.0, 664.0, 590.0));
+
+        let edge = inflate_shadow_rect(rf(10.0, 20.0, 1900.0, 1060.0), 1920.0, 1080.0);
+        assert_eq!((edge.left, edge.top, edge.right, edge.bottom), (0.0, 0.0, 1920.0, 1080.0));
+    }
+
+    #[test]
+    fn widget_erase_alpha_eliminates_window_and_shadow_cutouts() {
+        let widget_under_win = rf(40.0, 80.0, 220.0, 240.0);
+        let widget_near_shadow = rf(260.0, 80.0, 420.0, 240.0);
+        let widget_far = rf(900.0, 80.0, 1080.0, 240.0);
+        let wins = [rf(150.0, 60.0, 240.0, 300.0)];
+
+        assert_eq!(widget_erase_alpha(widget_under_win, &wins, 1920.0, 1080.0, 0.0), 0.0);
+        assert_eq!(widget_erase_alpha(widget_under_win, &wins, 1920.0, 1080.0, 0.01), 1.0);
+        assert!((widget_erase_alpha(widget_near_shadow, &wins, 1920.0, 1080.0, 0.1) - 0.6).abs() < 1e-5);
+        assert!((widget_erase_alpha(widget_far, &wins, 1920.0, 1080.0, 0.1) - 0.1).abs() < 1e-5);
+    }
+
+    #[test]
+    fn queued_keyboard_switches_wait_for_slide_or_reveal_and_preserve_order() {
+        assert!(!should_queue_keyboard_switch(false, false));
+        assert!(should_queue_keyboard_switch(true, false));
+        assert!(should_queue_keyboard_switch(false, true));
+        assert!(should_queue_keyboard_switch(true, true));
+
+        let mut q = VecDeque::new();
+        enqueue_switch_dir(&mut q, 0, 4);
+        enqueue_switch_dir(&mut q, 5, 4);
+        enqueue_switch_dir(&mut q, -3, 4);
+        enqueue_switch_dir(&mut q, 1, 4);
+        enqueue_switch_dir(&mut q, -1, 4);
+        enqueue_switch_dir(&mut q, 1, 4); // capped at max_len=4
+        assert_eq!(q.into_iter().collect::<Vec<_>>(), vec![1, -1, 1, -1]);
     }
 }

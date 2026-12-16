@@ -71,6 +71,47 @@ fn release() {
     st.shot_bmp = None;
     st.sp.clear();
 }
+pub fn active_id() -> Option<[u8; 16]> {
+    let mut id = [0; 16];
+    (reg_bin(w!("CurrentVirtualDesktop"), &mut id) == 16).then_some(id)
+}
+
+pub fn guid_string(id: &[u8; 16]) -> String {
+    let d1 = u32::from_le_bytes([id[0], id[1], id[2], id[3]]);
+    let d2 = u16::from_le_bytes([id[4], id[5]]);
+    let d3 = u16::from_le_bytes([id[6], id[7]]);
+    format!(
+        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
+        d1, d2, d3, id[8], id[9], id[10], id[11], id[12], id[13], id[14], id[15]
+    )
+}
+
+pub fn desktop_wallpaper(id: &[u8; 16]) -> Option<String> {
+    let sub = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops\\Desktops\\{}",
+        guid_string(id)
+    );
+    let mut buf = [0u16; 1024];
+    let mut cb = (buf.len() * std::mem::size_of::<u16>()) as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            pc(&wz(&sub)),
+            w!("Wallpaper"),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr() as *mut _),
+            Some(&mut cb),
+        )
+        .is_ok()
+    };
+    if !ok {
+        return None;
+    }
+    let val = from_w(&buf);
+    (!val.trim().is_empty()).then_some(val)
+}
+
 fn reg_bin(name: PCWSTR, buf: &mut [u8]) -> usize {
     let mut cb = buf.len() as u32;
     let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops"), name, RRF_RT_REG_BINARY, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut cb)).is_ok() };
@@ -101,7 +142,7 @@ fn load_spaces() {
         st.sp.push(Space { id: GUID::zeroed(), wins: Vec::new() });
     }
 }
-fn icon_px(h: HWND) -> Option<ui::Img> {
+pub(crate) fn icon_px(h: HWND) -> Option<ui::Img> {
     unsafe {
         let mut res = 0usize;
         let mut ic = HICON::default();
@@ -575,4 +616,18 @@ pub fn foto(tela_w: f32, tela_h: f32) {
     st.open = true;
     st.s.foto_pos = (0.0, 0.0);
     paint();
+}
+
+#[cfg(test)]
+mod espacos_tests {
+    use super::*;
+
+    #[test]
+    fn guid_string_formats_little_endian_windows_guid() {
+        let bytes = [
+            0x02, 0xA5, 0x4A, 0x1E, 0x84, 0xDB, 0xBD, 0x4F,
+            0xB3, 0x7D, 0x14, 0xC9, 0xDB, 0x2E, 0x4A, 0x7D,
+        ];
+        assert_eq!(guid_string(&bytes), "{1E4AA502-DB84-4FBD-B37D-14C9DB2E4A7D}");
+    }
 }

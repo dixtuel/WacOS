@@ -1,0 +1,60 @@
+# Moderator commands in comments, for issues and pull requests.
+# A trusted member writes the command as the first line of a new comment:
+#   /close              closes the issue or pull request (issues: as completed)
+#   /close not planned  closes an issue as not planned (also: /close duplicate, /close invalid)
+#   /reopen             reopens it
+# The rest of the comment can explain why; it stays on the thread.
+# Only the logins in MODERATORS can use it. The workflow never checks out or runs code from the repository or from a
+# pull request: it only reads the comment and calls the GitHub API.
+name: moderator commands
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: write
+  pull-requests: write
+
+jobs:
+  command:
+    if: startsWith(github.event.comment.body, '/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          MODERATORS: renzyxreal,Its-Tanishq
+        with:
+          script: |
+            const moderators = process.env.MODERATORS.split(',').map(s => s.trim().toLowerCase());
+            const author = context.payload.comment.user.login.toLowerCase();
+            if (!moderators.includes(author)) {
+              core.info(`ignored: ${author} is not a moderator`);
+              return;
+            }
+            const line = context.payload.comment.body.split(/\r?\n/)[0].trim().toLowerCase();
+            const issue = context.payload.issue;
+            const isPr = !!issue.pull_request;
+            const target = { owner: context.repo.owner, repo: context.repo.repo, issue_number: issue.number };
+            let update = null;
+            if (line === '/close') {
+              update = isPr ? { state: 'closed' } : { state: 'closed', state_reason: 'completed' };
+            } else if (['/close not planned', '/close not-planned', '/close duplicate', '/close invalid', '/close wontfix'].includes(line)) {
+              update = isPr ? { state: 'closed' } : { state: 'closed', state_reason: 'not_planned' };
+            } else if (line === '/reopen') {
+              update = isPr ? { state: 'open' } : { state: 'open', state_reason: 'reopened' };
+            } else {
+              core.info(`not a command: ${line}`);
+              return;
+            }
+            if (issue.state === update.state) {
+              core.info(`#${issue.number} is already ${update.state}`);
+              return;
+            }
+            if (isPr) {
+              await github.rest.pulls.update({ owner: target.owner, repo: target.repo, pull_number: issue.number, state: update.state });
+            } else {
+              await github.rest.issues.update({ ...target, ...update });
+            }
+            await github.rest.reactions.createForIssueComment({ owner: target.owner, repo: target.repo, comment_id: context.payload.comment.id, content: '+1' });
+            core.info(`#${issue.number}: ${update.state} by ${author}`);

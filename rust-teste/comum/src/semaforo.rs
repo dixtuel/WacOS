@@ -265,6 +265,16 @@ pub fn pick(normal: [Cor; 3], k: Kind) -> [Cor; 3] {
     }
 }
 
+/// a cor das três luzes com a janela inativa, a mesma em todo o sistema (issue #523): branco a 15% por cima do material
+/// no escuro (no macOS Ventura, Finder e Ajustes dão o mesmo desvio), preto a 16% no claro
+pub fn apagado(escuro: bool) -> Cor {
+    if escuro {
+        col(1.0, 1.0, 1.0, 0.15)
+    } else {
+        col(0.0, 0.0, 0.0, 0.16)
+    }
+}
+
 pub fn close() -> Cor {
     pick([col(1.0, 0.373, 0.341, 1.0), col(0.0, 0.0, 0.0, 0.0), col(0.0, 0.0, 0.0, 0.0)], Kind::Fill)[0]
 }

@@ -8,6 +8,9 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Sender};
+use std::sync::Mutex;
 
 use comum::app2d::{self, d2d, dw, salvar_png, screen_to_client, wheel_delta};
 use comum::pressao::{self, PressaoMemoria};
@@ -211,7 +214,7 @@ enum Sheet {
     Info,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Coleta {
     procs: HashMap<u32, Proc>,
     buf: Vec<u8>,
@@ -360,8 +363,7 @@ fn napped(pid: u32) -> bool {
         r
     }
 }
-fn identify(p: &mut Proc) {
-    let co = co();
+fn identify(co: &Coleta, p: &mut Proc) {
     unsafe {
         if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, p.pid) {
             let mut buf = [0u16; 520];
@@ -444,8 +446,8 @@ fn identify(p: &mut Proc) {
         p.name = format!("{}{})", tr("(pid "), p.pid);
     }
 }
-fn count_connections() {
-    let procs = &mut co().procs;
+fn count_connections(co: &mut Coleta) {
+    let procs = &mut co.procs;
     for p in procs.values_mut() {
         p.conns = 0;
     }
@@ -505,8 +507,7 @@ fn pid_of(inst: &str) -> u32 {
 fn engtype_of(inst: &str) -> String {
     inst.find("engtype_").map(|i| inst[i + 8..].to_string()).unwrap_or_default()
 }
-fn gpu_init() {
-    let co = co();
+fn gpu_init(co: &mut Coleta) {
     unsafe {
         let mut q = 0isize;
         if PdhOpenQueryW(PCWSTR::null(), 0, &mut q) != 0 {
@@ -559,8 +560,7 @@ fn pdh_array(c: isize, raw: bool) -> Vec<(String, f64, bool)> {
             .collect()
     }
 }
-fn gpu_sample() {
-    let co = co();
+fn gpu_sample(co: &mut Coleta) {
     for p in co.procs.values_mut() {
         p.gpu_pct = 0.0;
         p.gpu_time = 0;
@@ -610,8 +610,7 @@ fn gpu_sample() {
         co.gpu_used_mem = co.gpu_used_mem.max(v as u64);
     }
 }
-fn sample() {
-    let co = co();
+fn sample(co: &mut Coleta) {
     unsafe {
         let now = ft(&GetSystemTimeAsFileTime());
         let elapsed = if co.last > 0 { (now - co.last) as f64 } else { 0.0 }; // 100 ns
@@ -657,7 +656,7 @@ fn sample() {
                 let novo = !co.procs.contains_key(&pid);
                 if novo {
                     let mut p = Proc { pid, create: s.create as u64, exe: exe.clone(), session: s.session, ppid: s.ppid as u32, fresh: true, ..Default::default() };
-                    identify(&mut p);
+                    identify(co, &mut p);
                     co.procs.insert(pid, p);
                 }
                 let p = co.procs.get_mut(&pid).unwrap();
@@ -706,9 +705,8 @@ fn sample() {
             at += s.next as usize;
         }
         co.procs.retain(|_, p| p.seen);
-        count_connections();
-        gpu_sample();
-        let co = self::co();
+        count_connections(co);
+        gpu_sample(co);
         // CPU do sistema
         let (mut fi, mut fk, mut fu) = (FILETIME::default(), FILETIME::default(), FILETIME::default());
         if GetSystemTimes(Some(&mut fi), Some(&mut fk), Some(&mut fu)).is_ok() {
@@ -780,6 +778,50 @@ fn sample() {
         co.first = false;
         co.samples += 1;
     }
+}
+
+// Sampling thread: the process list, version resources, connection tables and GPU counters can take long enough on a
+// busy PC to freeze the window. The thread owns the collector; the window draws from the copy it gets with WM_SAMPLE.
+const WM_SAMPLE: u32 = WM_APP + 1;
+/// How soon to ask again when the previous sample is still running.
+const SAMPLE_RETRY_MS: u32 = 200;
+static SAMPLER: Global<Option<Sender<()>>> = Global::new(None); // UI thread only
+static SAMPLING: AtomicBool = AtomicBool::new(false);
+static SAMPLED: Mutex<Option<Coleta>> = Mutex::new(None);
+
+/// A copy for the window, without the process list buffer (1 MB or more).
+fn snapshot(col: &mut Coleta) -> Coleta {
+    let buf = std::mem::take(&mut col.buf);
+    let copy = col.clone();
+    col.buf = buf;
+    copy
+}
+fn start_sampler(h: HWND, mut col: Coleta) {
+    // tr() fills its tables on first use without a lock: load them before two threads read them
+    let _ = (idioma::map_for(idioma::current()), idioma::map_for(idioma::EN));
+    let (tx, rx) = channel();
+    let wnd = h.0 as isize;
+    std::thread::spawn(move || {
+        while rx.recv().is_ok() {
+            sample(&mut col);
+            *SAMPLED.lock().unwrap() = Some(snapshot(&mut col));
+            SAMPLING.store(false, Ordering::Release);
+            unsafe {
+                let _ = PostMessageW(HWND(wnd as *mut c_void), WM_SAMPLE, WPARAM(0), LPARAM(0));
+            }
+        }
+    });
+    *SAMPLER.get() = Some(tx);
+}
+/// Asks for a sample; false if the previous one is still running.
+fn request_sample() -> bool {
+    if SAMPLING.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    if let Some(tx) = SAMPLER.get() {
+        let _ = tx.send(());
+    }
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -2230,12 +2272,17 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 apply_theme();
                 invalidate();
             }
-            WM_TIMER => match w_.0 {
-                T_SAMPLE => {
-                    SetTimer(h, T_SAMPLE, SAMPLE_MS, None);
-                    sample();
+            WM_SAMPLE => {
+                let done = SAMPLED.lock().unwrap().take();
+                if let Some(col) = done {
+                    *co() = col;
                     build_rows();
                     invalidate();
+                }
+            }
+            WM_TIMER => match w_.0 {
+                T_SAMPLE => {
+                    SetTimer(h, T_SAMPLE, if request_sample() { SAMPLE_MS } else { SAMPLE_RETRY_MS }, None);
                 }
                 2 if a().search_focus => invalidate(),
                 T_SEG => {
@@ -2254,7 +2301,7 @@ extern "system" fn wnd_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
                 7 => {
                     // --foto: depois de duas amostras
                     let _ = KillTimer(h, 7);
-                    sample();
+                    sample(co());
                     build_rows();
                     foto_salvar();
                     let _ = DestroyWindow(h);
@@ -2611,15 +2658,18 @@ fn main() {
         let _ = DwmExtendFrameIntoClientArea(h, &mg);
         apply_theme();
         let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
-        gpu_init();
-        sample();
+        gpu_init(&mut a().co);
+        sample(&mut a().co);
         std::thread::sleep(std::time::Duration::from_millis(250));
-        sample(); // segunda amostra: já com % de CPU
+        sample(&mut a().co); // segunda amostra: já com % de CPU
         build_rows();
         if foto.is_some() {
             SetTimer(h, 7, 2000, None);
         } else {
             let _ = ShowWindow(h, SW_SHOWNORMAL);
+            let mut col = std::mem::take(&mut a().co);
+            a().co = snapshot(&mut col);
+            start_sampler(h, col);
             SetTimer(h, T_SAMPLE, SAMPLE_MS, None);
             SetTimer(h, 3, 500, None);
         }
@@ -2628,5 +2678,33 @@ fn main() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_leaves_the_buffer_with_the_sampler() {
+        let mut col = Coleta { buf: vec![0; 64], cpu_user: 12.5, samples: 4, ..Default::default() };
+        col.procs.insert(9, Proc { pid: 9, name: "n".into(), ..Default::default() });
+        let copy = snapshot(&mut col);
+        assert!(copy.buf.is_empty() && col.buf.len() == 64);
+        assert_eq!((copy.cpu_user, copy.samples, copy.procs[&9].name.as_str()), (12.5, 4, "n"));
+    }
+
+    #[test]
+    fn samples_off_the_ui_thread() {
+        let h = || vec![0.0; HIST];
+        let mut col = Coleta { first: true, h_cpu_sys: h(), h_cpu_user: h(), h_mem: h(), h_energy: h(), h_rd: h(), h_wr: h(), h_net_in: h(), h_net_out: h(), h_gpu: h(), ..Default::default() };
+        let col = std::thread::spawn(move || {
+            sample(&mut col);
+            col
+        })
+        .join()
+        .unwrap();
+        assert_eq!(col.samples, 1);
+        assert!(col.procs.contains_key(&std::process::id()));
     }
 }

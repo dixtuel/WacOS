@@ -63,12 +63,24 @@ pub fn foto_do_app(i: &mut Info, mdc: HDC, wr: &RECT, ww: i32, hh: i32) -> bool 
         let ok = PrintWindow(h, mdc, PRINT_WINDOW_FLAGS(2)).as_bool();
         if esconde {
             let _ = SetWindowPos(i.overlay, None, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            if !faixa_no_topo(i) {
+                let _ = SetWindowPos(i.overlay, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
         }
         ok
     }
 }
 fn dist3(a: u32, b: u32) -> i32 {
     ((a & 255) as i32 - (b & 255) as i32).abs() + (((a >> 8) & 255) as i32 - ((b >> 8) & 255) as i32).abs() + (((a >> 16) & 255) as i32 - ((b >> 16) & 255) as i32).abs()
+}
+/// altura da barra do app quando ela acaba entre 20 e 30 pt: a primeira linha em que quase toda a largura muda de cor
+/// logo depois de uma linha vazia (a borda do conteúdo). O Discord tem 26 pt, e a medida pela cor da tela não desce de 30:
+/// o ícone da lista de servidores entrava na conta e a janela recusava os botões do Mac. O limite de 16 pega a borda
+/// também na janela inativa, quando ela quase some
+fn pe_da_barra(at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, hh: i32, sc: f32) -> Option<i32> {
+    let tinta = |y: i32| (x0..x1).filter(|&x| dist3(at(x, y), bg) > 16).count() as i32;
+    let (de, ate) = (y0 + (20.0 * sc) as i32, hh.min(y0 + (30.0 * sc) as i32));
+    (de.max(1)..ate).find(|&y| tinta(y) * 10 >= (x1 - x0) * 8 && tinta(y - 1) <= 2).map(|y| y - y0)
 }
 pub fn medir_barra(i: &mut Info) {
     let h = i.owner;
@@ -153,7 +165,9 @@ pub fn medir_barra(i: &mut Info) {
             }
             if drawn {
                 done = true;
-                medir_desenho(i, &px, ww, hh, &at, bg, x0, x1, y0, ya, yb, hb, bh, sc);
+                let pe = if G_LP_SLOT.load(Ordering::SeqCst) == 0 { pe_da_barra(&at, bg, x0, x1, y0, hh, sc) } else { None };
+                let (bh, yb) = pe.map_or((bh, yb), |p| (p, y0 + p - (3.0 * sc) as i32));
+                medir_desenho(i, &px, ww, hh, &at, bg, x0, x1, y0, ya, yb, pe, bh, sc);
             }
         }
     }
@@ -167,7 +181,7 @@ pub fn medir_barra(i: &mut Info) {
     i.remedir = false;
 }
 #[allow(clippy::too_many_arguments)]
-fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yb: i32, _hb: i32, bh: i32, sc: f32) {
+fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i32) -> u32, bg: u32, x0: i32, x1: i32, y0: i32, ya: i32, yb: i32, pe: Option<i32>, bh: i32, sc: f32) {
     let h = i.owner;
     // abas verticais (Chrome/Edge com o gancho): o conteúdo (Chrome_RenderWidgetHostHWND) começa depois da barra
     // lateral e logo abaixo da linha das ferramentas; nas abas horizontais ele começa na borda esquerda do quadro.
@@ -260,11 +274,21 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                         want += 1;
                     }
                     let rf_ = if i.bar_cor != 0 { i.bar_cor } else { i.bar_h };
-                    let nb = if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 { want } else { 0 };
+                    // o pé da barra medido pela borda do conteúdo (Discord de 26 pt, VS Code novo; PR #20) vale mais que o centro dos botões
+                    let nb = if let Some(p) = pe {
+                        p
+                    } else if rf_ >= (48.0 * sc) as i32 || (rf_ / 2 - cc).abs() > (4.0 * sc) as i32 {
+                        want
+                    } else {
+                        0
+                    };
                     if nb != i.bar_glyph {
                         i.bar_glyph = nb;
                         if nb != 0 {
                             i.bar_h = nb;
+                            // esta medida usou outra altura: repete já com a certa. O Spotify parado no outro monitor ficava
+                            // recusado até ser ativado (PR #20)
+                            i.remedir |= nb != bh;
                         }
                         place_overlay(i);
                     }
@@ -341,7 +365,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
             }
         };
         // o lado à mostra fica com a leitura da tela (sample_bar), que é a cor de agora
-        let (ve, vd) = pontos_a_mostra(i);
+        let (ve, vd) = if i.phoenix { (false, false) } else { pontos_a_mostra(i) };
         let lc = if ve { i.left_color } else { esq.map(bgr_to_cor).unwrap_or(i.left_color) };
         let rc = if vd { i.right_color } else { dir.map(bgr_to_cor).unwrap_or(i.right_color) };
         if lc != i.left_color || rc != i.right_color {
@@ -367,9 +391,10 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     i.gr_w = 0;
     i.chunk_w = 0;
     // sem os três botões do app medidos, a faixa da direita cobriria uma largura chutada: também recusa
-    let mut recusa = !i.sem_botoes_dir && i.patch_r <= 0.0;
+    let mut recusa = !i.sem_botoes_dir && pr <= 0.0;
     let mut porque: i32 = if recusa { 1 } else { 0 }; // 1 botões do app não medidos, 2 desenho do app debaixo dos botões do Mac
-    if gancho_vivo() {
+    let abas_reservadas = gancho_vivo() && !unsafe { GetPropW(h, w!("MacJanelaAbas")) }.is_invalid();
+    if abas_reservadas {
         if !semaforos_direita() {
             medir_seta(i, at, &dist3, bg, x0, x1, y0, ya, yb, sc);
         }
@@ -591,20 +616,6 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
                 }
             }
         }
-        // fora do Chromium os botões ficam sempre à esquerda como no Mac (pedido do usuário, 05/12: nunca à direita),
-        // com o que o app desenha ali (ícone e título do WhatsApp) levado para depois deles; quando não há como levar,
-        // a faixa da esquerda cobre o que estiver por baixo em vez de a janela ficar sem os botões do Mac
-        if !i.cromo && !recusa {
-            if i.direita {
-                i.direita = false;
-                place_overlay(i);
-            }
-            if sobra && !i.sobra_avisada {
-                conta(h, "o que está à esquerda não anda: coberto pelos botões");
-            }
-            i.sobra_avisada = sobra;
-            sobra = false;
-        }
         if sobra && !recusa {
             recusa = true;
             porque = 2 | px1.min(4095) << 4 | py1.min(4095) << 16 | if i.chunk_w != 0 { 1 << 30 } else { 0 }; // e onde
@@ -652,8 +663,10 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
     if congelado {
         (i.vazio_x0, i.vazio_x1) = (old_vazio[0], old_vazio[1]);
         (i.chunk_w, i.chunk_dst, i.chunk_src, i.chunk_top, i.chunk_h, i.seta_x, i.seta_y, i.seta_w, i.seta_h, i.gr_w, i.gr_src, i.gr_top, i.gr_h) = geo_antes;
-        recusa = i.recusa;
-        porque = unsafe { GetPropW(h, w!("MacJanelaRecusa")).0 as i32 };
+        if i.recusa {
+            recusa = true;
+            porque = unsafe { GetPropW(h, w!("MacJanelaRecusa")).0 as i32 };
+        }
     }
     let mut img_mudou = false;
     if i.filho {
@@ -697,7 +710,7 @@ fn medir_desenho(i: &mut Info, px: &[u32], ww: i32, hh: i32, at: &dyn Fn(i32, i3
         img_mudou |= copia(&mut i.img_seta, x0 + i.seta_x, y0 + i.seta_y, i.seta_w, i.seta_h);
         img_mudou |= copia(&mut i.img_grupo_r, x0 + i.gr_src, y0 + i.gr_top, i.gr_w, i.gr_h);
     }
-    if gancho_vivo() {
+    if abas_reservadas {
         recusa = false; // Chrome com o gancho: o espaço é aberto pelo próprio Chrome
         porque = 0;
     }
@@ -1013,4 +1026,22 @@ pub fn ponteiro_na_barra(i: &mut Info) -> bool {
     let r = bar_rect(i);
     let bh = if i.bar_h > 0 { i.bar_h } else { r.bottom - r.top };
     c.x >= r.left && c.x < r.right && c.y >= r.top && c.y < r.top + bh.max(1)
+}
+
+#[cfg(test)]
+mod testes {
+    use super::pe_da_barra;
+
+    #[test]
+    fn pe_da_barra_do_discord() {
+        // barra até a linha `fim`, depois o conteúdo em toda a largura menos os 60 px da esquerda; um ícone na barra
+        let mede = |fim: i32, cor: u32, icone: i32| {
+            let at = move |x: i32, y: i32| if (y >= fim && x >= 60) || (y < icone && x < 30) { cor } else { 0x121214 };
+            pe_da_barra(&at, 0x121214, 0, 1400, 0, 54, 1.0)
+        };
+        assert_eq!(mede(26, 0x222225, 18), Some(26));
+        assert_eq!(mede(26, 0x1a1a1e, 18), Some(26)); // sem a borda, só o fundo do conteúdo
+        assert_eq!(mede(43, 0x222225, 18), None); // barra alta: fica a medida de sempre
+        assert_eq!(mede(26, 0x222225, 40), None); // um desenho atravessa a borda
+    }
 }

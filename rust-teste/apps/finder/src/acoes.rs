@@ -658,6 +658,13 @@ fn show_mac_menu(screen: POINT, folder: &str, paths: &[String]) {
     if id == M_DEFOPEN && !paths.is_empty() {
         crate::abrircom::esquecer(&ext_lower(&paths[0]));
     }
+    if id == M_DEFOPEN || (id >= M_ALWAYS0 && ((id - M_ALWAYS0) as usize) < handlers.len()) {
+        s().gen += 1;
+        crate::thumbs::set_generation(s().gen);
+        crate::pasta::release_images();
+        crate::quicklook::clear_app_names();
+        crate::invalidate();
+    }
     if id >= M_WITH0 && ((id - M_WITH0) as usize) < handlers.len() {
         if let Ok(d) = shellmenu::get_ui_object::<IDataObject>(s().hwnd, paths) {
             unsafe {

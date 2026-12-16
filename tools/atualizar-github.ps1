@@ -47,7 +47,16 @@ if (-not $rel) { Erro "could not reach GitHub or GitLab ($($falhas -join '; '))"
 $novo = [string]$rel.tag_name
 $out.Add("novo=$novo")
 if ($rel.published_at) { try { $out.Add("data=$(([datetime]$rel.published_at).ToLocalTime().ToString('dd/MM/yyyy HH:mm'))") } catch { } }
-if ($atual -and $atual -eq $novo) { Fim 'WacOS is up to date.' }
+function Get-WacOSBuild([string]$Tag) {
+    [uint64]$number = 0
+    if ($Tag.Trim() -cmatch '^build-([0-9]+)$' -and [uint64]::TryParse($Matches[1], [ref]$number)) {
+        return $number
+    }
+}
+$currentBuild = Get-WacOSBuild $atual
+$nextBuild = Get-WacOSBuild $novo
+if ($null -eq $currentBuild -or $null -eq $nextBuild) { Erro 'Could not compare WacOS build numbers.' }
+if ($nextBuild -le $currentBuild) { Fim 'WacOS is up to date.' }
 
 # what changes: the release notes
 $msgs = @()
@@ -57,8 +66,12 @@ if ($Verificar) { Fim '' }
 
 Write-Host "Latest version: $novo"
 if ($msgs) { Write-Host 'What changes:'; $msgs | Select-Object -First 20 | ForEach-Object { Write-Host "  - $_" } }
-$asset = @($rel.assets) | Where-Object { $_.name -like '*.zip' } | Select-Object -First 1
-if (-not $asset) { Fim 'The latest release has no .zip package.' 8 }
+function Get-WacOSPackage($Release) {
+    $expected = "WacOS-$($Release.tag_name).zip"
+    return $Release.assets | Where-Object { $_.name -eq $expected } | Select-Object -First 1
+}
+$asset = Get-WacOSPackage $rel
+if (-not $asset) { throw "No WacOS package for $novo." }
 $url = [string]$asset.browser_download_url
 # only a package of the project itself, and only with its SHA-256 (GitLab issue #3: fail closed)
 if (-not $url.StartsWith($origem, [StringComparison]::OrdinalIgnoreCase)) { Fim 'The package is not on the WacOS project. Nothing was installed.' 8 }
@@ -69,15 +82,26 @@ New-Item -ItemType Directory -Force $tmp | Out-Null
 $zip = Join-Path $tmp ([IO.Path]::GetFileName([string]$asset.name))
 Write-Host "Downloading $($asset.name)$(if ($asset.size) { " ($([math]::Round($asset.size / 1MB)) MB)" })..."
 $ProgressPreference = 'SilentlyContinue'  # the PowerShell progress bar makes downloads very slow
-Invoke-WebRequest -UseBasicParsing -Headers $h -Uri $url -OutFile $zip
-if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { Remove-Item $tmp -Recurse -Force; Fim 'The download does not match the published package (SHA-256). Nothing was installed.' 8 }
-Write-Host 'SHA-256 checked.'
-Write-Host 'Extracting...'
-Expand-Archive $zip (Join-Path $tmp 'pacote') -Force
-$script = Get-ChildItem (Join-Path $tmp 'pacote') -Recurse -Filter instalar.ps1 | Select-Object -First 1
-if (-not $script) { Fim 'The package has no instalar.ps1.' 8 }
-Write-Host 'Installing (only the files that changed; WacOS closes and reopens by itself)...'
-# in this same PowerShell, no second PowerShell started on the downloaded file
-& $script.FullName -Atualizar -Silencioso
-Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+try {
+    Invoke-WebRequest -UseBasicParsing -Headers $h -Uri $url -OutFile $zip -TimeoutSec 1200
+    if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $sha) { throw 'The downloaded package failed SHA-256 verification.' }
+    Write-Host 'SHA-256 checked.'
+    Write-Host 'Extracting...'
+    Expand-Archive $zip (Join-Path $tmp 'pacote') -Force
+    $scripts = @(Get-ChildItem (Join-Path $tmp 'pacote') -Recurse -File -Filter instalar.ps1 | Where-Object {
+        Test-Path -LiteralPath (Join-Path $_.DirectoryName 'bin\WacOSShell.exe')
+    })
+    if ($scripts.Count -ne 1) { throw 'Expected one WacOS installer beside bin.' }
+    $script = $scripts[0]
+    $version = Get-Content -LiteralPath (Join-Path $script.DirectoryName 'bin\versao.txt') -TotalCount 1
+    if ($version.Trim() -cne $novo) { throw 'The package build does not match the release.' }
+    Write-Host 'Installing WacOS...'
+    & $script.FullName -Atualizar -Silencioso
+    if ($LASTEXITCODE -ne 0) { throw "Installation failed ($LASTEXITCODE)." }
+    if ((Get-Content -LiteralPath $vf -TotalCount 1).Trim() -cne $novo) {
+        throw 'The installed build did not change as expected.'
+    }
+} finally {
+    Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+}
 Fim "Done: WacOS $novo installed."

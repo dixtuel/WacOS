@@ -32,6 +32,10 @@ pub fn caminho_de_jogo(c: &str) -> bool {
     ];
     P.iter().any(|p| c.contains(p))
 }
+/// Apps que usam a faixa do título para abas e comandos do documento.
+pub fn barra_de_documentos(exe: &str) -> bool {
+    matches!(exe, "wps.exe" | "et.exe" | "wpp.exe" | "wpspdf.exe" | "tencentdocs.exe")
+}
 /// motores de jogo (classe da janela principal)
 /// janelas com a barra desenhada pelo próprio app que não são Chromium e recebem os botões do Mac experimentais
 /// (barra_mac_propria): WinUI 3 (WhatsApp, Fotos, Paint),
@@ -41,6 +45,12 @@ pub fn classe_barra_propria(cls: &str) -> bool {
     // sem o Windows Terminal (CASCADIA_HOSTING_WINDOW_CLASS, 07/12/2026, o usuário preferiu): fica com a barra e os botões
     // do Windows; as abas na barra brigavam com os semáforos e a ilha XAML não aceita cliques repassados
     matches!(cls, "WinUIDesktopWin32WindowClass" | "Notepad" | "OpusApp" | "XLMAIN" | "PPTFrameClass" | "MozillaWindowClass")
+}
+/// Discord novo em Rust ("Phoenix"): a janela é do GPUI (a classe do editor Zed), com a mesma barra do Discord antigo
+/// (setas à esquerda, botões do Windows à direita). Só o Discord: os outros apps do GPUI não foram conferidos
+pub const CLASSE_GPUI: &str = "Zed::Window";
+pub fn discord_phoenix(cls: &str, exe: &str) -> bool {
+    cls == CLASSE_GPUI && exe.eq_ignore_ascii_case("discord.exe")
 }
 /// Word, Excel e PowerPoint: o Office desenha botões próprios na barra de título (o Salvar do Word na Barra de
 /// Acesso Rápido). O Outlook clássico fica fora (#322), como em classe_barra_propria
@@ -119,5 +129,50 @@ pub fn programa_chromium(orig: &str) -> bool {
         return true;
     }
     let pasta = pasta_de(orig);
+    if pacotes_chromium(pasta) {
+        return true;
+    }
+    // o VS Code novo guarda os pacotes numa subpasta com o começo do commit no nome (fd90a6deb0\), e ao lado do .exe não
+    // sobra nenhum. As pastas do Windows ficam fora: não têm Electron e listar o System32 custa caro (PR #20)
+    !c.contains("\\windows\\")
+        && std::fs::read_dir(pasta).is_ok_and(|d| {
+            d.flatten().any(|e| {
+                let nome = e.file_name();
+                let nome = nome.to_string_lossy();
+                nome.len() >= 8 && nome.bytes().all(|b| b.is_ascii_hexdigit()) && pacotes_chromium(&format!("{pasta}\\{nome}"))
+            })
+        })
+}
+fn pacotes_chromium(pasta: &str) -> bool {
     ["resources.pak", "chrome_100_percent.pak", "icudtl.dat", "v8_context_snapshot.bin", "snapshot_blob.bin"].iter().filter(|f| existe(&format!("{pasta}\\{f}"))).count() >= 2
+}
+
+#[test]
+fn document_title_bars_match_only_the_intended_executables() {
+    for exe in ["wps.exe", "et.exe", "wpp.exe", "wpspdf.exe", "tencentdocs.exe"] {
+        assert!(barra_de_documentos(exe), "{exe}");
+    }
+    for exe in ["notepad.exe", "chrome.exe", "mywps.exe", "wpshelper.exe", "tencentdocs-helper.exe"] {
+        assert!(!barra_de_documentos(exe), "{exe}");
+    }
+}
+
+#[test]
+fn electron_ao_lado_ou_na_subpasta_do_commit() {
+    let raiz = std::env::temp_dir().join(format!("wacos-jogos-{}", std::process::id()));
+    // (programa, pasta dos pacotes, quantos pacotes, é Chromium?)
+    let casos = [("lado", "", 2, true), ("commit", "fd90a6deb0", 2, true), ("um_so", "fd90a6deb0", 1, false), ("outra", "resources", 2, false), ("curta", "fd90", 2, false)];
+    let achados: Vec<bool> = casos
+        .iter()
+        .map(|(app, sub, n, _)| {
+            let pasta = raiz.join(app).join(sub);
+            std::fs::create_dir_all(&pasta).unwrap();
+            for f in ["resources.pak", "icudtl.dat"].iter().take(*n) {
+                std::fs::write(pasta.join(f), "").unwrap();
+            }
+            programa_chromium(&raiz.join(app).join("App.exe").to_string_lossy())
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&raiz);
+    assert_eq!(achados, casos.map(|c| c.3));
 }

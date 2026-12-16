@@ -335,7 +335,10 @@ pub fn open(i: i32) {
     // programas e instaladores: pergunta antes (Abrir / Abrir como Administrador / Cancelar)
     let alvo = if x == "lnk" { thumbs::link_target(&e.path) } else { String::new() };
     let ext_exe = if alvo.is_empty() { x.clone() } else { thumbs::ext(&alvo) };
-    if ["exe", "msi", "bat", "cmd", "com", "ps1"].contains(&ext_exe.as_str()) {
+    // issue #539: só pergunta para o que veio da internet (Zone.Identifier), como a quarentena do Mac; um programa seu abre direto
+    let veio_da_rede = |p: &str| std::fs::metadata(format!("{p}:Zone.Identifier")).is_ok();
+    let alvo_real = if alvo.is_empty() { e.path.as_str() } else { alvo.as_str() };
+    if nomes::confirmar_programa(&ext_exe, &alvo) && veio_da_rede(alvo_real) {
         match crate::conflito::pergunta_executavel(s().hwnd, &e.label) {
             crate::conflito::Exec::Abrir => {}
             crate::conflito::Exec::Admin => {

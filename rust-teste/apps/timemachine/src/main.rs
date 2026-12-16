@@ -107,9 +107,13 @@ fn reload() {
 }
 
 fn button(r: RectF, t: &str, kind: H, primary: bool, dark: bool) {
-    fill(r, if primary { rgb(10, 132, 255, 1.0) } else if dark { rgb(72, 72, 74, 1.0) } else { rgb(229, 229, 234, 1.0) }, 7.0);
-    let tf = a().tf[3].clone();
-    text(t, &tf, r, if primary { rgb(255, 255, 255, 1.0) } else if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) });
+    use comum::kit::{Botao, Papel};
+    let papel = if primary {
+        Papel::Principal
+    } else {
+        Papel::Cores { fundo: if dark { rgb(72, 72, 74, 1.0) } else { rgb(229, 229, 234, 1.0) }, texto: if dark { rgb(245, 245, 247, 1.0) } else { rgb(29, 29, 31, 1.0) } }
+    };
+    Botao::novo(r, t, papel).raio(7.0).desenhar();
     a().hits.push((kind, r));
 }
 

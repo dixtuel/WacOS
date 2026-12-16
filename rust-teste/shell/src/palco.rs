@@ -174,6 +174,11 @@ fn janela_de_app(h: HWND) -> Option<Jan> {
         if pid == 0 || pid == GetCurrentProcessId() || apps::is_shell_window(h) || shell::nossa(h) {
             return None;
         }
+        // o jogo não entra no Organizador: sem borda ele não é mais minimizado ao trocar de app, e estacionado fora da tela
+        // não voltava
+        if crate::jogo::e_do_jogo(h) {
+            return None;
+        }
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         let app_win = ex.contains(WS_EX_APPWINDOW);
         if ex.contains(WS_EX_TOOLWINDOW) && !app_win {

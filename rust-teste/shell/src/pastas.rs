@@ -1,13 +1,15 @@
 //! pastas.cpp: pastas no Finder, venham de onde vierem ("Mostrar na pasta" do Chrome, "abrir pasta" de outros apps
 //! chamam o Explorador direto). A janela de pasta do Explorador (CabinetWClass) fica invisível ao nascer, a pasta e a
 //! seleção são lidas dela (IShellWindows) e ela é trocada pelo Finder no mesmo lugar; pastas que não são de disco
-//! (Lixeira, Painel de Controle, .zip, rede) voltam a aparecer no Explorador. Ajuste finder_padrao.
+//! (Painel de Controle, .zip, rede) voltam a aparecer no Explorador. Com MyDockFinder a Lixeira também vai ao Finder.
+//! Ajuste finder_padrao.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::System::Com::*;
+use comum::windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::Shell::*;
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
@@ -176,7 +178,8 @@ fn handle(hv: isize) {
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        let ok = found && fs && std::path::Path::new(&folder).is_dir();
+        let trash = crate::mydockfinder::running() && is_recycle_bin(&folder);
+        let ok = found && (trash || (fs && std::path::Path::new(&folder).is_dir()));
         if !ok {
             // não é pasta de disco: fica com o Explorador
             if IsWindow(h).as_bool() {
@@ -187,10 +190,11 @@ fn handle(hv: isize) {
             CoUninitialize();
             return;
         }
-        let arg = if sel.len() == 1 { sel[0].clone() } else { folder.clone() }; // um item: o Finder abre com ele marcado
+        let arg = if trash { "shell:RecycleBinFolder".into() } else if sel.len() == 1 { sel[0].clone() } else { folder.clone() };
         let antes = finders();
         let _ = AllowSetForegroundWindow(ASFW_ANY);
         shell::abrir(Some("open"), &format!("{}\\{}", shell::dir(), nomes::EXE_FINDER), &format!("\"{arg}\""), "", SW_SHOWNORMAL);
+        let cmd = wz(&format!("\"{}\\{}\" \"{arg}\"", shell::dir(), nomes::EXE_FINDER));
         let mut novo = 0isize;
         for _ in 0..60 {
             // até 3 s
@@ -199,12 +203,32 @@ fn handle(hv: isize) {
                 novo = f;
                 break;
             }
+            // O Finder pode agrupar um pedido repetido numa janela já aberta. Confirma pelo
+            // mesmo protocolo usado entre os próprios Finders antes de fechar o Explorador.
+            let fg = GetForegroundWindow();
+            if antes.contains(&(fg.0 as isize)) {
+                let cd = COPYDATASTRUCT { dwData: 0x4152_5144, cbData: (cmd.len() * 2) as u32, lpData: cmd.as_ptr() as *mut _ };
+                let mut accepted = 0usize;
+                if SendMessageTimeoutW(fg, WM_COPYDATA, WPARAM(0), LPARAM(&cd as *const _ as isize), SMTO_ABORTIFHUNG, 100, Some(&mut accepted)).0 != 0 && accepted != 0 {
+                    novo = fg.0 as isize;
+                    break;
+                }
+            }
         }
         // só fecha o Explorador depois que o Finder pegou a frente (ele a pega do Explorador, que a segura)
         let mut t = 0;
         while novo != 0 && t < 30 && GetForegroundWindow().0 as isize != novo {
             std::thread::sleep(std::time::Duration::from_millis(50));
             t += 1;
+        }
+        if novo == 0 {
+            if IsWindow(h).as_bool() {
+                invisivel(h, false);
+                let _ = ShowWindowAsync(h, SW_SHOWNORMAL);
+            }
+            log!("pastas: Finder não apareceu; Explorador restaurado ({arg})");
+            CoUninitialize();
+            return;
         }
         if IsWindow(h).as_bool() {
             let _ = ShowWindowAsync(h, SW_HIDE);
@@ -213,6 +237,23 @@ fn handle(hv: isize) {
         log!("pastas: Explorador trocado pelo Finder ({arg}); Finder {}, na frente: {}", if novo != 0 { "apareceu" } else { "NÃO apareceu em 3 s" }, shell::class_name(GetForegroundWindow()));
         CoUninitialize();
     });
+}
+fn is_recycle_bin(folder: &str) -> bool {
+    matches!(folder.to_ascii_lowercase().as_str(),
+        "shell:recyclebinfolder" | "::{645ff040-5081-101b-9f08-00aa002f954e}" | "shell:::{645ff040-5081-101b-9f08-00aa002f954e}")
+}
+
+#[cfg(test)]
+mod recycle_tests {
+    use super::is_recycle_bin;
+
+    #[test]
+    fn recognizes_only_the_recycle_bin_namespace() {
+        assert!(is_recycle_bin("::{645FF040-5081-101B-9F08-00AA002F954E}"));
+        assert!(is_recycle_bin("shell:RecycleBinFolder"));
+        assert!(!is_recycle_bin("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}"));
+        assert!(!is_recycle_bin("C:\\RecycleBinFolder"));
+    }
 }
 unsafe extern "system" fn on_show(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if ev == EVENT_OBJECT_SHOW && obj == OBJID_WINDOW.0 && child == CHILDID_SELF as i32 && !h.0.is_null() {

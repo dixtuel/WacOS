@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 
 // "zh_tw" (com _): o nome da constante gerada é T_ZH_TW; o código do idioma= é "zh-tw" (idioma.rs)
-const LINGUAS: [&str; 14] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar", "zh_tw"];
+const LINGUAS: [&str; 15] = ["en", "es", "fr", "de", "it", "ja", "zh", "ko", "ru", "pl", "tr", "vi", "ar", "zh_tw", "sk"];
 
 /// Lê um literal L"..." do C a partir de `i` (aponta para o L). Devolve (texto, posição depois das aspas).
 fn literal(b: &[char], mut i: usize) -> (String, usize) {

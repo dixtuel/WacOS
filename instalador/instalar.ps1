@@ -6,7 +6,7 @@
 # Para desfazer: desinstalar.cmd
 # -Atualizar (atualizar.cmd): só troca os programas, ícones e sons de uma instalação que já existe; não mexe em
 # ajustes, fontes, cursor, atalho nem início automático, e não faz perguntas além de fechar o que está aberto.
-# -Silencioso (o botão Atualizar Agora do Ajustes, tools\atualizar-github.ps1): sem perguntas; fecha o que estiver aberto
+# -Silencioso (tools\atualizar-github.ps1): adia a atualização se houver apps interativos abertos
 # O que instalar (perguntado no começo; fica em modo.txt e a atualização mantém): o WacOS completo, só os apps
 # escolhidos (atalhos no Menu Iniciar, pasta "WacOS"), só as barras de título do Mac nos outros programas
 # (WacOSTitleBars.exe) ou apps + barras. Fora do completo: a barra de tarefas do Windows, o Explorador e as pastas
@@ -20,8 +20,18 @@ $log  = Join-Path $dest 'instalacao.log'
 $velho = Join-Path $env:LOCALAPPDATA 'Programs\SequoiaShell'
 $temVelho = Test-Path (Join-Path $velho 'bin\SequoiaShell.exe')
 
+# Robocopy usa 0 a 7 para sucesso (inclusive diferenças e arquivos extras).
+function Copy-WacOSFolder($From, $To) {
+    $skip = @('*.log')
+    if ($From -eq "$src\bin") { $skip += 'versao.txt' }
+    robocopy $From $To /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 /XF @skip | Out-Null
+    if ($LASTEXITCODE -ge 8) {
+        throw "Copy failed ($LASTEXITCODE): $From -> $To"
+    }
+}
+
 function Pergunta($texto) { if ($Silencioso) { return $true }; (Read-Host "$texto (s/n)").Trim().ToLower().StartsWith('s') }
-function Sair { if (-not $Silencioso) { Read-Host 'Enter para sair' }; exit }
+function Sair { if ($Silencioso) { exit 1 }; Read-Host 'Enter para sair'; exit }
 function Anota($linha) { Add-Content -Encoding utf8 $log ("{0:yyyy-MM-dd HH:mm:ss} {1}" -f (Get-Date), $linha) }
 
 Write-Host ("WacOS - " + $(if ($Atualizar) { "atualizar`n" } else { "instalador`n" }))
@@ -40,6 +50,31 @@ if ($Atualizar -and -not (Test-Path (Join-Path $dest 'bin\WacOSShell.exe')) -and
     Write-Host "O WacOS ainda não está instalado neste PC ($dest). Use instalar.cmd."
     Sair
 }
+$apps = 'WacOSFinder','WacOSSettings','WacOSActivityMonitor','WacOSTerminal','WacOSCalculator','WacOSNotes','WacOSScreenshot','WacOSWindow32Host',
+        'WacOSPreview','WacOSReminders','WacOSCalendar','WacOSTextEdit','WacOSClock','WacOSWeather','WacOSContacts','WacOSPhotos',
+        'WacOSTimeMachine','WacOSMusic','WacOSQuickTime','WacOSForceQuit','WacOSMaps','WacOSAppStore','WacOSArchiveUtility','WacOSSafari',
+        'SequoiaFinder','SequoiaSettings','SequoiaActivityMonitor','SequoiaTerminal','SequoiaCalculator','SequoiaNotes','SequoiaScreenshot','SequoiaWindow32Host'
+# Never discard unsaved work. A background update must not close documents
+# or shut down the shell while waiting for the user to answer a save prompt.
+# Finder e Captura têm processos residentes que o Shell encerra ao sair.
+$residentes = 'WacOSFinder','WacOSScreenshot','SequoiaFinder','SequoiaScreenshot'
+$interativos = @($apps | Where-Object { $_ -notin $residentes })
+$abertos = @(Get-Process $interativos -ErrorAction SilentlyContinue)
+if ($abertos) {
+    $names = ($abertos.ProcessName | Sort-Object -Unique) -join ', '
+    if ($Silencioso) { throw "Save your work and close $names before updating." }
+    Write-Host "Abertos: $names"
+    if (-not (Pergunta 'Fechar esses apps?')) { exit 1 }
+    foreach ($p in $abertos) {
+        if (-not $p.HasExited) { [void]$p.CloseMainWindow() }
+    }
+    for ($i = 0; $i -lt 40 -and (Get-Process $interativos -ErrorAction SilentlyContinue); $i++) {
+        Start-Sleep -Milliseconds 500
+    }
+    if (Get-Process $interativos -ErrorAction SilentlyContinue) {
+        throw 'Save your work and close WacOS apps before trying again.'
+    }
+}
 $shellAberto = [bool](Get-Process WacOSShell, SequoiaShell -ErrorAction SilentlyContinue)
 $build = [Environment]::OSVersion.Version.Build
 if ($build -lt 22621) {
@@ -54,6 +89,7 @@ function Ajudante([string[]]$lista) {
     foreach ($e in $lista) {
         if (-not (Test-Path $e)) { continue }
         $b = [IO.File]::ReadAllBytes($e)
+        if ([Text.Encoding]::UTF8.GetString($b).Contains('--desfazer-janelas')) { return (Resolve-Path $e).Path }
         foreach ($o in 0, 1) { if ([Text.Encoding]::Unicode.GetString($b, $o, $b.Length - $o).Contains('--desfazer-janelas')) { return (Resolve-Path $e).Path } }
     }
     return $null
@@ -75,37 +111,90 @@ if ($barrasAbertas) {
     if (Test-Path $tb) { Start-Process $tb -ArgumentList '--sair' -Wait }
     for ($i = 0; $i -lt 20 -and (Get-Process WacOSTitleBars -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 250 }
 }
-$apps = 'WacOSFinder','WacOSSettings','WacOSActivityMonitor','WacOSTerminal','WacOSCalculator','WacOSNotes','WacOSScreenshot','WacOSWindow32Host',
-        'WacOSPreview','WacOSReminders','WacOSCalendar','WacOSTextEdit','WacOSClock','WacOSWeather','WacOSContacts','WacOSPhotos',
-        'WacOSTimeMachine','WacOSMusic','WacOSQuickTime','WacOSForceQuit','WacOSTitleBars',
-        'SequoiaFinder','SequoiaSettings','SequoiaActivityMonitor','SequoiaTerminal','SequoiaCalculator','SequoiaNotes','SequoiaScreenshot','SequoiaWindow32Host'
-$abertos = Get-Process $apps -ErrorAction SilentlyContinue
-if ($abertos) {
-    Write-Host ("Abertos: " + (($abertos | Select-Object -ExpandProperty ProcessName -Unique) -join ', '))
-    if (-not (Pergunta 'Fechar esses apps?')) { exit }
-    $abertos | Stop-Process -Force
-    Start-Sleep 1
+if (Get-Process WacOSTitleBars -ErrorAction SilentlyContinue) {
+    throw 'Close WacOS Title Bars and try again.'
+}
+
+# Reconfira inclusive os residentes e os apps abertos durante a saída do Shell.
+for ($i = 0; $i -lt 10 -and (Get-Process $apps -ErrorAction SilentlyContinue); $i++) {
+    Start-Sleep -Milliseconds 500
+}
+if (Get-Process $apps -ErrorAction SilentlyContinue) {
+    throw 'Close the remaining WacOS apps before trying again.'
 }
 
 # 1. Programas, ícones e sons
 New-Item -ItemType Directory -Force $dest | Out-Null
 Anota "instalando de $src"
-# cursor-leopard: o cursor do tema Mac OS X Leopard, em <instalação>\cursor\Leopard (o Shell aplica ao entrar no tema)
-if (Test-Path "$src\cursor-leopard\Leopard") {
-    robocopy "$src\cursor-leopard\Leopard" "$dest\cursor\Leopard" /E /NFL /NDL /NJH /NJS /NP | Out-Null
-    Anota 'copiado: cursor\Leopard'
-}
-foreach ($pasta in 'bin', 'icones', 'sons', 'tools') {
-    if (Test-Path "$src\$pasta") {
-        robocopy "$src\$pasta" "$dest\$pasta" /E /NFL /NDL /NJH /NJS /NP /XF *.log | Out-Null
-        Anota "copiado: $pasta"
+# Antes de alterar a instalação, salve apenas os destinos que o pacote pode substituir.
+$backup = $null
+$restored = $true
+$targets = [Collections.Generic.List[string]]::new()
+if ($Atualizar -and $src -ne $dest) {
+    $backup = Join-Path ([IO.Path]::GetTempPath()) ('WacOS-rollback-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $backup | Out-Null
+    foreach ($folder in 'bin','icones','sons','tools','cursor-leopard\Leopard') {
+        $from = Join-Path $src $folder
+        if (-not (Test-Path -LiteralPath $from)) { continue }
+        $to = if ($folder -eq 'cursor-leopard\Leopard') { 'cursor\Leopard' } else { $folder }
+        foreach ($file in Get-ChildItem -LiteralPath $from -File -Recurse | Where-Object { $_.Extension -ne '.log' }) {
+            $targets.Add((Join-Path $to ($file.FullName.Substring($from.Length + 1))))
+        }
+    }
+    if (Test-Path "$src\WacOSSetup.exe") { $targets.Add('WacOSSetup.exe') }
+    if (-not $targets.Contains('bin\WacOSWindow32Host.exe')) { $targets.Add('bin\WacOSWindow32Host.exe') }
+    foreach ($rel in $targets) {
+        $path = Join-Path $dest $rel
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $save = Join-Path $backup $rel
+            [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($save))
+            [IO.File]::Copy($path, $save)
+        }
     }
 }
-Get-ChildItem $dest -Recurse -File | Unblock-File  # veio da internet/zip: sem o aviso de "arquivo baixado"
-# o hospedeiro de 32 bits virou o rundll32 do Windows (build-12): o exe antigo sai
-Remove-Item "$dest\bin\WacOSWindow32Host.exe" -Force -ErrorAction SilentlyContinue
-# o instalador novo (build-15) vai junto: o "Atualizar Agora" do Ajustes abre ele (sem ele, cai neste script)
-if (Test-Path "$src\WacOSSetup.exe") { Copy-Item "$src\WacOSSetup.exe" "$dest\WacOSSetup.exe" -Force -ErrorAction SilentlyContinue; Unblock-File "$dest\WacOSSetup.exe" -ErrorAction SilentlyContinue }
+try {
+    # cursor-leopard: o cursor do tema Mac OS X Leopard, em <instalação>\cursor\Leopard (o Shell aplica ao entrar no tema)
+    if (Test-Path "$src\cursor-leopard\Leopard") {
+        Copy-WacOSFolder "$src\cursor-leopard\Leopard" "$dest\cursor\Leopard"
+        Anota 'copiado: cursor\Leopard'
+    }
+    foreach ($pasta in 'bin', 'icones', 'sons', 'tools') {
+        if (Test-Path "$src\$pasta") {
+            Copy-WacOSFolder "$src\$pasta" "$dest\$pasta"
+            Anota "copiado: $pasta"
+        }
+    }
+    Get-ChildItem $dest -Recurse -File | Unblock-File  # veio da internet/zip: sem o aviso de "arquivo baixado"
+    # o hospedeiro de 32 bits virou o rundll32 do Windows (build-12): o exe antigo sai
+    Remove-Item "$dest\bin\WacOSWindow32Host.exe" -Force -ErrorAction SilentlyContinue
+    # o instalador novo (build-15) vai junto: o "Atualizar Agora" do Ajustes abre ele (sem ele, cai neste script)
+    if ($src -ne $dest -and (Test-Path "$src\WacOSSetup.exe")) { Copy-Item "$src\WacOSSetup.exe" "$dest\WacOSSetup.exe" -Force -ErrorAction Stop; Unblock-File "$dest\WacOSSetup.exe" -ErrorAction SilentlyContinue }
+    # Só anunciar a nova versão depois de copiar todas as pastas.
+    if ($src -ne $dest -and (Test-Path "$src\bin\versao.txt")) {
+        Copy-Item -LiteralPath "$src\bin\versao.txt" -Destination "$dest\bin\versao.txt" -Force
+    }
+} catch {
+    $failure = $_
+    if ($backup) {
+        foreach ($rel in $targets) {
+            $path = Join-Path $dest $rel
+            $save = Join-Path $backup $rel
+            try {
+                if ([IO.File]::Exists($save)) {
+                    if (-not [IO.File]::Exists($path) -or (Get-FileHash -LiteralPath $save).Hash -ne (Get-FileHash -LiteralPath $path).Hash) {
+                        [IO.File]::Copy($save, $path, $true)
+                    }
+                } elseif ([IO.File]::Exists($path)) {
+                    [IO.File]::Delete($path)
+                }
+            } catch { $restored = $false }
+        }
+        if (-not $restored) { throw "Rollback incomplete. Backup: $backup. $failure" }
+    }
+    throw $failure
+} finally {
+    if ($backup -and $restored -ne $false) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue }
+}
 Write-Host "Programas copiados para $dest"
 
 # 1b. Instalação com o nome antigo (Sequoia Shell): a tarefa do login e o atalho passam para o WacOS e a pasta velha
@@ -186,7 +275,7 @@ if ($Atualizar) {  # só os arquivos; o resto (ajustes, fontes, cursor, atalho, 
     if ($shellAberto) { Start-Process $exe -WorkingDirectory (Split-Path $exe); Write-Host "`nAtualizado. O WacOS abriu de novo." }
     elseif ($Silencioso) { Write-Host "`nAtualizado." }
     else { Write-Host "`nAtualizado."; if (Pergunta 'Abrir o WacOS agora?') { Start-Process $exe -WorkingDirectory (Split-Path $exe) } }
-    exit
+    exit 0
 }
 
 # 1c. O que é da Apple e não vem no pacote do GitHub (fontes SF, sons de alerta, cursor): baixado aqui, no próprio
@@ -239,7 +328,7 @@ if (-not (Get-ChildItem $curRaiz -Directory -ErrorAction SilentlyContinue)) { $c
 $cur = Get-ChildItem $curRaiz -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($completo -and $cur -and ($curRaiz -like "$apple*" -or (Pergunta "Usar o cursor do Mac ($($cur.Name))?"))) {
     $cdir = Join-Path $dest "cursor\$($cur.Name)"
-    robocopy $cur.FullName $cdir /E /NFL /NDL /NJH /NJS /NP | Out-Null
+    Copy-WacOSFolder $cur.FullName $cdir
     Get-ChildItem $cdir -File | Unblock-File
     $creg = 'HKCU:\Control Panel\Cursors'
     $mapa = Get-Content "$curRaiz\cursores.txt" -Encoding utf8  # papel=arquivo (ex.: Arrow=arrowS.cur)

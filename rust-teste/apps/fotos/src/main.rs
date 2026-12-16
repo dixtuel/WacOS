@@ -616,7 +616,7 @@ fn paint_golden(sz: D2D_SIZE_F, dark: bool) {
         for i in 0..3 {
             let c = rf(x, r.top, x + ws[i], r.bottom);
             if i as i32 == a().show_mode {
-                fill(rf(c.left + 4.0, c.top + 4.0, c.right - 4.0, c.bottom - 4.0), if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 14.0);
+                comum::kit::destaque_animado(0xF070, rf(c.left + 4.0, c.top + 4.0, c.right - 4.0, c.bottom - 4.0), if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 14.0);
             }
             text(&tr(seg[i]), tf("seg"), c, text_c);
             a().gh.push((10, i as i32, c));

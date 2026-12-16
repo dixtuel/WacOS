@@ -729,6 +729,92 @@ fn medir_margens(px: &[u32], w_: i32, hh: i32, max: i32) -> (i32, i32, i32, i32)
     let b = (0..max.min(hh / 4)).take_while(|&y| row(hh - 1 - y)).count() as i32;
     (l, t, r, b)
 }
+unsafe extern "system" fn barra_cb(w_: HWND, l: LPARAM) -> BOOL {
+    let b = &mut *(l.0 as *mut (HWND, HWND));
+    if GetWindow(w_, GW_OWNER).unwrap_or_default() != b.0 {
+        return TRUE;
+    }
+    let mut cl = [0u16; 32];
+    let n = GetClassNameW(w_, &mut cl);
+    if String::from_utf16_lossy(&cl[..n.max(0) as usize]) == "MacJanelaBarra" {
+        b.1 = w_;
+        return FALSE;
+    }
+    TRUE
+}
+/// a faixa do Mac (janela separada, modo 1) não entra na foto da janela: sem ela, o gênio mostrava o desenho de
+/// título do próprio app (WinUI: título à esquerda e fechar à direita) que a faixa cobre na tela. Compõe a faixa
+/// por cima da foto, no lugar dela. Com a faixa ainda na tela (minimizar: ela só some depois da foto, ver
+/// comp_start), a cópia é da tela mesma (BitBlt): é a faixa já composta sobre a barra do app, com o alfa certo.
+/// Escondida (restaurar, ou outra janela por cima dela), o PrintWindow dela devolve o desenho pré-multiplicado
+/// sobre preto e o alfa todo 255 (medido 14/12/2026, visível e escondida dão os mesmos pixels): o preto puro é
+/// o transparente e fica de fora; o resto entra opaco. Uma barra pintada de preto puro perde o fundo nesse
+/// caminho, mas os botões e o título entram
+fn compoe_barra(h: HWND, px: &mut [u32], w_: i32, hh: i32, win: RECT) {
+    unsafe {
+        let mut b = (h, HWND::default());
+        let _ = EnumWindows(Some(barra_cb), LPARAM(&mut b as *mut _ as isize));
+        let barra = b.1;
+        if barra.0.is_null() {
+            return;
+        }
+        let mut br = RECT::default();
+        if GetWindowRect(barra, &mut br).is_err() {
+            return;
+        }
+        let (bw, bh) = (br.right - br.left, br.bottom - br.top);
+        let (dx, dy) = (br.left - win.left, br.top - win.top);
+        if bw <= 0 || bh <= 0 || bw > 16384 || bh > 16384 || dx < -bw || dy < -bh || dx >= w_ || dy >= hh {
+            return;
+        }
+        // a faixa está à mostra, sem outra janela por cima dos botões e do título?
+        let na_tela = IsWindowVisible(barra).as_bool()
+            && [(br.left + 24, (br.top + br.bottom) / 2), ((br.left + br.right) / 2, (br.top + br.bottom) / 2)].iter().all(|&(x, y)| {
+                let sob = GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT);
+                sob == barra || sob == h
+            });
+        let sdc = GetDC(None);
+        let mdc = CreateCompatibleDC(sdc);
+        let bi = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: bw, biHeight: -bh, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut bits = std::ptr::null_mut();
+        if let Ok(bm) = CreateDIBSection(sdc, &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            let old = SelectObject(mdc, bm);
+            let ok = if na_tela {
+                BitBlt(mdc, 0, 0, bw, bh, sdc, br.left, br.top, SRCCOPY | CAPTUREBLT).is_ok()
+            } else {
+                PrintWindow(barra, mdc, PRINT_WINDOW_FLAGS(PW_RENDERFULLCONTENT)).as_bool()
+            };
+            if ok {
+                let _ = GdiFlush();
+                let src = std::slice::from_raw_parts(bits as *const u32, (bw * bh) as usize);
+                let mut postos = 0usize;
+                for y in 0..bh {
+                    let ty = dy + y;
+                    if ty < 0 || ty >= hh {
+                        continue;
+                    }
+                    for x in 0..bw {
+                        let tx = dx + x;
+                        if tx < 0 || tx >= w_ {
+                            continue;
+                        }
+                        let sp = src[(y * bw + x) as usize];
+                        if !na_tela && sp & 0xFF_FFFF == 0 {
+                            continue; // o transparente do PrintWindow
+                        }
+                        px[(ty * w_ + tx) as usize] = sp | 0xFF00_0000;
+                        postos += 1;
+                    }
+                }
+                log!("gênio: faixa composta na foto ({}, {postos} px)", if na_tela { "tela" } else { "print" });
+            }
+            SelectObject(mdc, old);
+            let _ = DeleteObject(bm);
+        }
+        let _ = DeleteDC(mdc);
+        ReleaseDC(None, sdc);
+    }
+}
 fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
     let st = s();
     if c().cap_th != 0 {
@@ -845,6 +931,7 @@ fn snap(h: HWND, show: bool) -> Option<(Vec<u32>, i32, i32)> {
                 st.a.src = antes;
             }
         }
+        compoe_barra(h, &mut px, w_, hh, st.a.win);
         // opaca, com os cantos arredondados das janelas do Windows 11 (maximizada não tem)
         let mut dpi = GetDpiForWindow(h);
         if dpi == 0 {
@@ -964,6 +1051,9 @@ fn comp_start(h: HWND) -> bool {
         return false;
     };
     let t_snap = anim::now() - t0;
+    if !st.a.restore {
+        esconde_anexos(h); // a foto já tem a faixa; a de verdade some antes de o compositor entrar
+    }
     // faixas de ~6 px de janela no nível 0 (em trapézio a borda é uma linha quebrada sem degraus); cada nível menor só
     // aparece com a janela já estreita e baixa no funil, com menos faixas
     // Efeito escala: a janela não se deforma, então uma faixa por nível basta (eram centenas de visuais animados para
@@ -1524,13 +1614,15 @@ unsafe extern "system" fn esconde_anexo(w_: HWND, l: LPARAM) -> BOOL {
     }
     TRUE
 }
+fn esconde_anexos(h: HWND) {
+    unsafe {
+        let _ = EnumWindows(Some(esconde_anexo), LPARAM(h.0 as isize));
+    }
+}
 fn start(h: HWND, slot: RECT, restore: bool) {
     let st = s();
-    if !restore {
-        unsafe {
-            let _ = EnumWindows(Some(esconde_anexo), LPARAM(h.0 as isize));
-        }
-    }
+    // a faixa só some depois da foto (comp_start): escondida antes, a foto saía sem ela e o gênio mostrava a
+    // barra de título do próprio app (iCloud, 14/12/2026). No motor antigo ela some logo abaixo, antes das faixas
     if st.running {
         // uma de cada vez
         if c().active {
@@ -1541,6 +1633,9 @@ fn start(h: HWND, slot: RECT, restore: bool) {
     }
     let area = window_area(h);
     let Some((vis, src)) = area.filter(|_| slot.right > slot.left) else {
+        if !restore {
+            esconde_anexos(h);
+        }
         if restore {
             shell::restaurar(h);
             unsafe {
@@ -1566,6 +1661,9 @@ fn start(h: HWND, slot: RECT, restore: bool) {
     st.a = Anim { target: h, win: vis, slot, src, restore, inset, maxed, escala, dur: DURATION * anim::velocidade(), n: ((vis.bottom - vis.top) / 5).clamp(24, MAX_STRIPS), ..Default::default() };
     if shell::setting("genio_motor", "composicao") == "composicao" && comp_start(h) {
         return;
+    }
+    if !restore {
+        esconde_anexos(h);
     }
     let o = st.ov_rect;
     unsafe {
@@ -1606,15 +1704,29 @@ fn start(h: HWND, slot: RECT, restore: bool) {
 }
 fn wanted(h: HWND) -> bool {
     unsafe {
-        if h.0.is_null() || apps::is_shell_window(h) || GetAncestor(h, GA_ROOT) != h || crate::janelas::fora_de_tudo(h) {
+        if h.0.is_null() || apps::is_shell_window(h) || GetAncestor(h, GA_ROOT) != h || crate::janelas::fora_de_tudo(h) || crate::shell::native_for(h, "native_animation_apps") {
             return false;
         }
         let st = WINDOW_STYLE(GetWindowLongW(h, GWL_STYLE) as u32);
         let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
         // janelas de moldura própria (Chromium maximizado, ChatGPT, Spotify...) vêm sem WS_CAPTION: o gênio as recusava e
         // elas sumiam sem animação. Quem tem o botão de minimizar também vale (como no #494 da edição C++)
-        !ex.contains(WS_EX_TOOLWINDOW) && st.0 & (WS_CAPTION.0 | WS_MINIMIZEBOX.0) != 0
+        !ex.contains(WS_EX_TOOLWINDOW) && st.0 & (WS_CAPTION.0 | WS_MINIMIZEBOX.0) != 0 && !jogo_sem_animacao(h)
     }
+}
+/// jogo (pela classe da janela ou pelo programa): com "Animar jogos ao minimizar" desligado (o padrão), o jogo
+/// minimiza e volta na hora, sem o gênio/escala; no Alt+Tab de um jogo em tela cheia não se espera a animação acabar
+fn jogo_sem_animacao(h: HWND) -> bool {
+    if shell::setting("genio_jogos", "0") == "1" {
+        return false;
+    }
+    if crate::jogos::classe_de_jogo(&shell::class_name(h)) {
+        return true;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let path = apps::exe_of_pid(pid);
+    !path.is_empty() && crate::jogos::programa_de_jogo(&path)
 }
 fn paused() -> bool {
     (s().pause_until.wrapping_sub(unsafe { GetTickCount() }) as i32) > 0
@@ -1821,7 +1933,7 @@ pub fn phase(h: HWND) -> i32 {
 }
 /// clique na miniatura do Dock: a janela sai do lugar dela (tela) e volta pelo funil
 pub fn restore(h: HWND, from_slot: RECT) -> bool {
-    if s().ov.0.is_null() || !ligado() {
+    if s().ov.0.is_null() || !ligado() || jogo_sem_animacao(h) {
         return false;
     }
     start(h, from_slot, true);

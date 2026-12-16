@@ -726,6 +726,22 @@ pub fn foreground(h: HWND) {
 pub fn owns(_h: HWND) -> bool {
     false
 }
+/// Só o Mostrar Mesa pode mover estas janelas até terminar a restauração.
+pub fn parked(h: HWND) -> bool {
+    let st = s();
+    parked_during_reveal(st.revealed, &st.moved, h.0 as isize)
+}
+fn parked_during_reveal(revealed: bool, windows: &[Moved], h: isize) -> bool {
+    revealed && windows.iter().any(|m| m.h == h)
+}
+#[test]
+fn only_parked_windows_skip_the_work_area_check() {
+    let windows = [Moved { h: 7, ..Default::default() }];
+    assert!(parked_during_reveal(true, &windows, 7));
+    assert!(!parked_during_reveal(true, &windows, 8));
+    assert!(!parked_during_reveal(false, &windows, 7));
+    assert!(!parked_during_reveal(true, &[], 7));
+}
 pub fn active() -> bool {
     s().revealed
 }

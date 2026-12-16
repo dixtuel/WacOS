@@ -363,9 +363,16 @@ pub fn mesa_dock() -> Page {
     barra.enabled = matches!(setting("ocultar", "0").as_str(), "1" | "inteligente");
     // issue #8: a janela minimizada vai para o ícone do app
     let min_icon = flag1("Minimizar janelas no ícone do aplicativo", "dock_minimizar_no_icone", "0");
+    // pedido: fechar o app com o botão do meio do rato, desligado por padrão
+    let meio_fecha = flag("Fechar o app com o botão do meio", "dock_meio_fecha", "0", "Desligado, o botão do meio abre uma janela nova do app.");
+    // issue #607: clicar no ícone do app que já está na frente oculta as janelas dele (ligado por padrão, como era)
+    let clique_oculta = flag("Ocultar o app ao clicar no ícone dele", "dock_clique_oculta", "1", "Só vale para o app que já está na frente. Desligado, o clique não faz nada, como no Mac.");
     // Discord (Mahdi): "Minimizar janelas usando" do Mac: o gênio ou a escala (a janela encolhe sem deformar)
     let mut min_efeito = popup("Minimizar janelas usando", &["Efeito gênio", "Efeito escala"], || if setting("minimizar_efeito", "genio") == "escala" { 1 } else { 0 }, |i| set_setting("minimizar_efeito", if i == 1 { "escala" } else { "genio" }));
     min_efeito.enabled = setting("genio", "1") == "1";
+    // jogos minimizam e voltam na hora por padrão: no Alt+Tab de um jogo em tela cheia a animação só atrasava
+    let mut min_jogos = flag1("Animar jogos ao minimizar", "genio_jogos", "0");
+    min_jogos.enabled = setting("genio", "1") == "1";
     // como o macOS: o que o duplo clique na barra de título faz (titulo_duplo; o padrão é o zoom de sempre)
     let titulo_duplo = popup("Clicar duas vezes na barra de título de uma janela para", &["Preencher", "Zoom", "Minimizar", "Não Fazer Nada"], || match setting("titulo_duplo", "zoom").as_str() {
         "preencher" => 0,
@@ -398,13 +405,39 @@ pub fn mesa_dock() -> Page {
     let pers = link("Personalizar o Dock…", || push_page("Personalizar o Dock", personalizar_dock), 0, 0);
     let mut linhas = vec![dock];
     if dock_on {
-        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, titulo_duplo, min_icon, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
+        linhas.extend([size, mag, mag_size, pos, mon_row, barra_win, hide, barra, min_efeito, min_jogos, titulo_duplo, min_icon, meio_fecha, clique_oculta, anim, velocidade, ind, previa, previa_tam, previa_atraso, limites, dl, mesa_btn, pers]);
     }
     p.groups.push(g(linhas, "Dock", ""));
+    for (dev, name) in mons.iter().skip(2) {
+        let mut rows = Vec::new();
+        for (label, key) in [("Dock neste monitor", "dock_omit"), ("Barra de menus neste monitor", "barra_omit")] {
+            let read = dev.clone();
+            let write = dev.clone();
+            rows.push(toggle(label, move || !setting(key, "").split('|').any(|d| d.eq_ignore_ascii_case(&read)), move |on| {
+                let old = setting(key, "");
+                let mut devs: Vec<&str> = old.split('|').filter(|d| !d.is_empty() && !d.eq_ignore_ascii_case(&write)).collect();
+                if !on {
+                    devs.push(&write);
+                }
+                set_setting(key, &devs.join("|"));
+            }, ""));
+        }
+        p.groups.push(g(rows, name, "Estas opções filtram “Todos os monitores”. A barra de tarefas do Windows tem prioridade sobre o Dock."));
+    }
     // como no macOS 15/26 (Mesa e Dock > Área de Trabalho e Organizador Visual)
     let icons = toggle("Mostrar ícones na mesa", || setting("mesa_icones", "1") != "0", |v| set_setting("mesa_icones", if v { "1" } else { "0" }), "");
     let pers_mesa = link("Personalizar a Mesa…", || push_page("Personalizar a Mesa", personalizar_mesa), 0, 0);
-    p.groups.push(g(vec![icons, pers_mesa, popup("Clicar no papel de parede para mostrar a mesa", &["Sempre", "Só no Organizador Visual", "Nunca"], || match setting("clique_mostra_mesa", "palco").as_str() {
+    let mut anim_espacos = toggle(
+        &tr_pick("Animar transições entre áreas de trabalho", "Animate workspace transitions"),
+        || setting("animar_espacos", "1") != "0",
+        |v| set_setting("animar_espacos", if v { "1" } else { "0" }),
+        &tr_pick(
+            "Desliza janelas ao alternar áreas de trabalho, revela o novo papel de parede em círculo e anima a entrada dos widgets.",
+            "Slides windows when switching workspaces, reveals the new wallpaper in a circle, and animates widgets entering.",
+        ),
+    );
+    anim_espacos.enabled = setting("reduzir_movimento", "0") != "1";
+    p.groups.push(g(vec![icons, pers_mesa, anim_espacos, popup("Clicar no papel de parede para mostrar a mesa", &["Sempre", "Só no Organizador Visual", "Nunca"], || match setting("clique_mostra_mesa", "palco").as_str() {
         "1" => 0,
         "0" => 2,
         _ => 1,
@@ -834,10 +867,99 @@ fn palavras_chave() -> Vec<Row> {
 
 // ================= Imagem de Fundo
 const FIT_NAMES: [&str; 6] = ["Centralizar", "Lado a Lado", "Esticar", "Ajustar à Tela", "Preencher Tela", "Estender"];
-fn add_photo() {
+const SLIDE_MINS: [u64; 6] = [1, 5, 15, 30, 60, 1440];
+const SLIDE_NAMES: [&str; 6] = ["A cada minuto", "A cada 5 minutos", "A cada 15 minutos", "A cada 30 minutos", "A cada hora", "Todos os dias"];
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+fn folder_display_name(dir: &str) -> String {
+    let trimmed = dir.trim_end_matches(['\\', '/']);
+    std::path::Path::new(trimmed).file_name().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| trimmed.to_string())
+}
+fn slide_folders() -> Vec<String> {
+    let raw = setting("fundo_pastas", "");
+    let mut out = Vec::new();
+    for part in raw.split('|') {
+        let p = part.trim().trim_end_matches(['\\', '/']);
+        if !p.is_empty() && std::path::Path::new(p).is_dir() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(p)) {
+            out.push(p.to_string());
+        }
+    }
+    let active = setting("fundo_slideshow", "");
+    let ap = active.trim().trim_end_matches(['\\', '/']);
+    if !ap.is_empty() && std::path::Path::new(ap).is_dir() && !out.iter().any(|x| x.eq_ignore_ascii_case(ap)) {
+        out.push(ap.to_string());
+    }
+    out
+}
+fn save_slide_folders(folders: &[String]) {
+    set_setting("fundo_pastas", &folders.join("|"));
+    *SECS.get() = None;
+}
+fn add_slide_folder(dir: &str) {
+    let clean = dir.trim().trim_end_matches(['\\', '/']).to_string();
+    if clean.is_empty() || !std::path::Path::new(&clean).is_dir() {
+        return;
+    }
+    let mut folders = slide_folders();
+    if !folders.iter().any(|x| x.eq_ignore_ascii_case(&clean)) {
+        folders.push(clean.clone());
+    }
+    save_slide_folders(&folders);
+    start_slideshow(&clean);
+}
+fn remove_slide_folder(dir: &str) {
+    let clean = dir.trim().trim_end_matches(['\\', '/']);
+    let folders: Vec<String> = slide_folders().into_iter().filter(|x| !x.eq_ignore_ascii_case(clean)).collect();
+    save_slide_folders(&folders);
+    if setting("fundo_slideshow", "").trim().trim_end_matches(['\\', '/']).eq_ignore_ascii_case(clean) {
+        set_setting("fundo_slideshow", "");
+    }
+}
+fn active_slideshow() -> Option<String> {
+    let raw = setting("fundo_slideshow", "");
+    let clean = raw.trim().trim_end_matches(['\\', '/']);
+    if !clean.is_empty() && std::path::Path::new(clean).is_dir() {
+        Some(clean.to_string())
+    } else {
+        None
+    }
+}
+fn slide_min_index() -> i32 {
+    let cur: u64 = setting("fundo_slide_min", "30").trim().parse().unwrap_or(30);
+    SLIDE_MINS.iter().position(|&m| m == cur).unwrap_or(3) as i32
+}
+fn start_slideshow(dir: &str) {
+    let clean = dir.trim().trim_end_matches(['\\', '/']);
+    let imgs = list_images(clean);
+    if !imgs.is_empty() {
+        let cur = sys::wallpaper_alvo();
+        let rand = setting("fundo_slide_rand", "1") != "0";
+        let chosen = if imgs.iter().any(|p| p.eq_ignore_ascii_case(&cur)) {
+            cur
+        } else if rand && imgs.len() > 1 {
+            let seed = (unix_now() ^ (unsafe { GetTickCount() } as u64)) as usize;
+            imgs[seed % imgs.len()].clone()
+        } else {
+            imgs[0].clone()
+        };
+        sys::set_wallpaper(&chosen);
+    }
+    set_setting("fundo_dinamico", "");
+    set_setting("fundo_slideshow", clean);
+    set_setting("fundo_slide_at", &unix_now().to_string());
+    if setting("fundo_slide_min", "").is_empty() {
+        set_setting("fundo_slide_min", "30");
+    }
+    if setting("fundo_slide_rand", "").is_empty() {
+        set_setting("fundo_slide_rand", "1");
+    }
+}
+fn add_photo_file() {
     unsafe {
         if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
-            let (n, f) = (wz(&tr("Imagens")), wz("*.jpg;*.jpeg;*.png;*.bmp"));
+            let (n, f) = (wz(&tr("Imagens")), wz("*.jpg;*.jpeg;*.png;*.bmp;*.webp"));
             let spec = [COMDLG_FILTERSPEC { pszName: pc(&n), pszSpec: pc(&f) }];
             let _ = d.SetFileTypes(&spec);
             if d.Show(window()).is_ok() {
@@ -852,15 +974,200 @@ fn add_photo() {
     }
     rebuild();
 }
+fn add_photo_folder() {
+    unsafe {
+        if let Ok(d) = CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_ALL) {
+            let o = d.GetOptions().unwrap_or_default();
+            let _ = d.SetOptions(o | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
+            let t = wz(&tr("Escolher Pasta…"));
+            let _ = d.SetTitle(pc(&t));
+            if d.Show(window()).is_ok() {
+                if let Ok(it) = d.GetResult() {
+                    if let Ok(p) = it.GetDisplayName(SIGDN_FILESYSPATH) {
+                        add_slide_folder(&from_w(p.as_wide()));
+                        CoTaskMemFree(Some(p.0 as *const c_void));
+                    }
+                }
+            }
+        }
+    }
+    rebuild();
+}
+fn add_photo_menu(anchor: RectF) {
+    let opts: [(&str, u16); 2] = [("Escolher Arquivo…", 0xE91B), ("Escolher Pasta…", 0xE8B7)];
+    match crate::menu_icons(anchor, &opts, -1) {
+        0 => add_photo_file(),
+        1 => add_photo_folder(),
+        _ => {}
+    }
+}
+/// ícone macOS "photo.badge.plus" (foto com montanhas, sol e selo + no canto) centralizado, com rótulo embaixo
+unsafe fn draw_add_photo_tile(c: &Ctx, t: RectF, label: &str) {
+    use crate::wallpaper_grid::LABEL;
+    use comum::windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED};
+    let tile_bg = if c.dark { col(0.20, 0.20, 0.21, 1.0) } else { col(0.92, 0.92, 0.93, 1.0) };
+    let cx = (t.left + t.right) / 2.0;
+    let cy = (t.top + t.bottom) / 2.0;
+    let fr = rf(cx - 14.0, cy - 10.0, cx + 12.0, cy + 10.0);
+    let pushed = push_round(c, fr, 3.5);
+    // sol e duas montanhas preenchidas dentro da moldura (como SF Symbol photo.badge.plus)
+    fill_ellipse(c, pt(fr.left + 7.2, fr.top + 6.2), 2.1, c.text2);
+    if let Ok(fac) = c.rt.GetFactory() {
+        if let Ok(geo) = fac.CreatePathGeometry() {
+            if let Ok(sink) = geo.Open() {
+                sink.BeginFigure(pt(fr.left + 1.0, fr.bottom), D2D1_FIGURE_BEGIN_FILLED);
+                sink.AddLines(&[
+                    pt(fr.left + 8.5, fr.top + 10.8),
+                    pt(fr.left + 13.0, fr.top + 14.8),
+                    pt(fr.left + 18.2, fr.top + 8.8),
+                    pt(fr.right, fr.bottom),
+                ]);
+                sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let _ = sink.Close();
+                c.br.SetColor(&c.text2);
+                c.rt.FillGeometry(&geo, &c.br, None);
+            }
+        }
+    }
+    if pushed {
+        c.rt.PopLayer();
+    }
+    stroke_rr(c, fr, 3.5, c.text2, 1.6);
+    // recorte + círculo com "+" no canto inferior direito
+    let bp = pt(fr.right + 0.5, fr.bottom - 0.5);
+    fill_ellipse(c, bp, 7.6, tile_bg);
+    fill_ellipse(c, bp, 5.8, c.text2);
+    c.br.SetColor(&tile_bg);
+    c.rt.FillRectangle(&rf(bp.x - 0.9, bp.y - 3.3, bp.x + 0.9, bp.y + 3.3), &c.br);
+    c.rt.FillRectangle(&rf(bp.x - 3.3, bp.y - 0.9, bp.x + 3.3, bp.y + 0.9), &c.br);
+    text(c, label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
+}
+/// ícone circular de 2 setas do macOS (Embaralhar / Apresentação de slides)
+unsafe fn draw_shuffle_badge(c: &Ctx, cx: f32, cy: f32, r: f32) {
+    use comum::windows::Win32::Graphics::Direct2D::Common::{D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN};
+    fill_ellipse(c, pt(cx, cy), r + 5.5, col(0.0, 0.0, 0.0, 0.34));
+    let Ok(fac) = c.rt.GetFactory() else { return };
+    let sw = (r * 0.24).max(2.2);
+    let ah = sw * 2.0;
+    let draw_arc = |a0_deg: f32, a1_deg: f32| {
+        let Ok(geo) = fac.CreatePathGeometry() else { return };
+        let Ok(sink) = geo.Open() else { return };
+        let (a0, a1) = (a0_deg.to_radians(), a1_deg.to_radians());
+        let p0 = pt(cx + r * a0.cos(), cy + r * a0.sin());
+        let p1 = pt(cx + r * a1.cos(), cy + r * a1.sin());
+        sink.BeginFigure(p0, D2D1_FIGURE_BEGIN_HOLLOW);
+        sink.AddArc(&D2D1_ARC_SEGMENT {
+            point: p1,
+            size: comum::windows::Win32::Graphics::Direct2D::Common::D2D_SIZE_F { width: r, height: r },
+            rotationAngle: 0.0,
+            sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+            arcSize: D2D1_ARC_SIZE_SMALL,
+        });
+        sink.EndFigure(D2D1_FIGURE_END_OPEN);
+        let _ = sink.Close();
+        c.br.SetColor(&col(1.0, 1.0, 1.0, 0.96));
+        c.rt.DrawGeometry(&geo, &c.br, sw, None);
+
+        // ponta da seta no final do arco (tangente no sentido horário)
+        let tx = -a1.sin();
+        let ty = a1.cos();
+        let nx = a1.cos();
+        let ny = a1.sin();
+        let tip = pt(p1.x + tx * (ah * 0.65), p1.y + ty * (ah * 0.65));
+        let b1 = pt(p1.x - tx * (ah * 0.35) + nx * (ah * 0.62), p1.y - ty * (ah * 0.35) + ny * (ah * 0.62));
+        let b2 = pt(p1.x - tx * (ah * 0.35) - nx * (ah * 0.62), p1.y - ty * (ah * 0.35) - ny * (ah * 0.62));
+        if let Ok(ag) = fac.CreatePathGeometry() {
+            if let Ok(asink) = ag.Open() {
+                asink.BeginFigure(tip, D2D1_FIGURE_BEGIN_FILLED);
+                asink.AddLines(&[b1, b2]);
+                asink.EndFigure(D2D1_FIGURE_END_CLOSED);
+                let _ = asink.Close();
+                c.rt.FillGeometry(&ag, &c.br, None);
+            }
+        }
+    };
+    draw_arc(205.0, 325.0);
+    draw_arc(25.0, 145.0);
+}
+/// colagem 2×2 com o selo circular de embaralhar no centro (como no Ajustes do macOS)
+unsafe fn draw_collage(c: &Ctx, paths: &[String], area: RectF, rad: f32, thumb_px: u32) {
+    let pushed = push_round(c, area, rad);
+    let (mx, my) = ((area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0);
+    match paths.len() {
+        0 => {}
+        1 => {
+            if let Some(b) = bitmap_from_file(&paths[0], thumb_px) {
+                draw_cover(c, &b, area, 0.0);
+            }
+        }
+        2 => {
+            let rects = [rf(area.left, area.top, mx, area.bottom), rf(mx, area.top, area.right, area.bottom)];
+            for (p, r) in paths.iter().zip(rects) {
+                if let Some(b) = bitmap_from_file(p, thumb_px) {
+                    draw_cover(c, &b, r, 0.0);
+                }
+            }
+        }
+        3 => {
+            let rects = [
+                rf(area.left, area.top, mx, my),
+                rf(mx, area.top, area.right, my),
+                rf(area.left, my, area.right, area.bottom),
+            ];
+            for (p, r) in paths.iter().zip(rects) {
+                if let Some(b) = bitmap_from_file(p, thumb_px) {
+                    draw_cover(c, &b, r, 0.0);
+                }
+            }
+        }
+        _ => {
+            let rects = [
+                rf(area.left, area.top, mx, my),
+                rf(mx, area.top, area.right, my),
+                rf(area.left, my, mx, area.bottom),
+                rf(mx, my, area.right, area.bottom),
+            ];
+            for (p, r) in paths.iter().take(4).zip(rects) {
+                if let Some(b) = bitmap_from_file(p, thumb_px) {
+                    draw_cover(c, &b, r, 0.0);
+                }
+            }
+        }
+    }
+    if pushed {
+        c.rt.PopLayer();
+    }
+    let badge_r = ((area.bottom - area.top) * 0.165).clamp(9.0, 17.0);
+    draw_shuffle_badge(c, mx, my, badge_r);
+}
+unsafe fn draw_checkbox(c: &Ctx, r: RectF, checked: bool) {
+    if checked {
+        fill_rr(c, r, 4.0, c.accent);
+        c.br.SetColor(&col(1.0, 1.0, 1.0, 1.0));
+        let inset = 3.2;
+        let ir = rf(r.left + inset, r.top + inset, r.right - inset, r.bottom - inset);
+        if !simbolo::draw(&c.rt, "checkmark", ir, &c.br.cast().unwrap()) {
+            let (x0, y0, x1, y1) = (ir.left, ir.top, ir.right, ir.bottom);
+            let mid = pt(x0 + (x1 - x0) * 0.36, y0 + (y1 - y0) * 0.80);
+            c.rt.DrawLine(pt(x0 + 0.5, y0 + (y1 - y0) * 0.48), mid, &c.br, 1.8, None);
+            c.rt.DrawLine(mid, pt(x1 - 0.5, y0 + (y1 - y0) * 0.16), &c.br, 1.8, None);
+        }
+    } else {
+        fill_rr(c, r, 4.0, if c.dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.04) });
+        stroke_rr(c, inflate(r, -0.5), 4.0, if c.dark { col(1.0, 1.0, 1.0, 0.28) } else { col(0.0, 0.0, 0.0, 0.25) }, 1.0);
+    }
+}
 #[derive(Clone)]
 struct Item {
     path: String,
     label: String,
     dark: Option<String>, // par claro/escuro: path = versão clara, dark = escura (papel de parede dinâmico)
+    collage: Vec<String>, // até 4 imagens quando o quadro é "Embaralhar pasta" (*shuffle*...)
 }
 #[derive(Clone)]
 struct Sec {
     title: String,
+    folder: Option<String>, // pasta adicionada pelo usuário (ícone de pasta + opção Remover)
     items: Rc<Vec<Item>>,
 }
 static SECS: Global<Option<(Vec<Sec>, u32)>> = Global::new(None);
@@ -871,7 +1178,7 @@ fn list_images(dir: &str) -> Vec<String> {
             rd.flatten()
                 .filter(|e| e.path().is_file())
                 .map(|e| e.path())
-                .filter(|p| p.extension().map(|x| ["jpg", "jpeg", "png"].contains(&x.to_string_lossy().to_lowercase().as_str())).unwrap_or(false))
+                .filter(|p| p.extension().map(|x| ["jpg", "jpeg", "png", "bmp", "webp"].contains(&x.to_string_lossy().to_lowercase().as_str())).unwrap_or(false))
                 .map(|p| p.to_string_lossy().to_string())
                 .collect()
         })
@@ -905,7 +1212,7 @@ fn pair_up(items: Vec<Item>) -> Vec<Item> {
             if let Some(j) = (0..items.len()).find(|&j| j != i && !used[j] && matches!(variant_of(&file_stem(&items[j].path)), Some((b, d)) if b == base && d != dark)) {
                 used[j] = true;
                 let (l, d) = if dark { (&items[j], &items[i]) } else { (&items[i], &items[j]) };
-                item = Item { path: l.path.clone(), label: file_stem(&l.path).to_string(), dark: Some(d.path.clone()) };
+                item = Item { path: l.path.clone(), label: file_stem(&l.path).to_string(), dark: Some(d.path.clone()), collage: Vec::new() };
                 let lab = file_stem(&l.path);
                 let lw = lab.to_lowercase();
                 let t = ["light", "white"].iter().find_map(|k| lw.find(k).map(|i| (i, k.len())));
@@ -940,7 +1247,7 @@ fn build_secs() -> Vec<Sec> {
     let (mut dyn_, mut rest) = (Vec::new(), Vec::new());
     for v in VERS {
         for (k, f) in list_images(&format!("{mac_dir}\\{v}")).into_iter().enumerate() {
-            let it = Item { path: f, label: v.into(), dark: None };
+            let it = Item { path: f, label: v.into(), dark: None, collage: Vec::new() };
             if k == 0 {
                 dyn_.push(it);
             } else {
@@ -950,21 +1257,21 @@ fn build_secs() -> Vec<Sec> {
     }
     dyn_.extend(rest);
     if !dyn_.is_empty() {
-        secs.push(Sec { title: "Papéis de Parede Dinâmicos".into(), items: Rc::new(dyn_) });
+        secs.push(Sec { title: "Papéis de Parede Dinâmicos".into(), folder: None, items: Rc::new(dyn_) });
     }
     // suas fotos: as outras pastas de papel de parede (sem as do macOS); "Adicionar Foto…" é o primeiro quadro
-    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into(), dark: None }];
+    let mut mine = vec![Item { path: "*adicionar*".into(), label: "Adicionar Foto…".into(), dark: None, collage: Vec::new() }];
     let md = mac_dir.to_lowercase();
     for f in sys::wallpaper_choices() {
         if mac_dir.is_empty() || !f.to_lowercase().starts_with(&md) {
-            mine.push(Item { label: file_stem(&f), path: f, dark: None });
+            mine.push(Item { label: file_stem(&f), path: f, dark: None, collage: Vec::new() });
         }
     }
-    secs.push(Sec { title: "Suas Fotos".into(), items: Rc::new(pair_up(mine)) });
+    secs.push(Sec { title: "Suas Fotos".into(), folder: None, items: Rc::new(pair_up(mine)) });
     for c in ["Paisagem", "Cidades", "Debaixo d'Água", "Terra"] {
-        let a: Vec<Item> = pair_up(list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f, dark: None }).collect());
+        let a: Vec<Item> = pair_up(list_images(&format!("{mac_dir}\\Aerials\\{c}")).into_iter().map(|f| Item { label: file_stem(&f), path: f, dark: None, collage: Vec::new() }).collect());
         if !a.is_empty() {
-            secs.push(Sec { title: c.into(), items: Rc::new(a) });
+            secs.push(Sec { title: c.into(), folder: None, items: Rc::new(a) });
         }
     }
     let mut mac = Vec::new();
@@ -985,21 +1292,56 @@ fn build_secs() -> Vec<Sec> {
                 _ => idioma::cap(w2),
             })
             .collect();
-        mac.push(Item { path: f, label: nice.join(" "), dark: None });
+        mac.push(Item { path: f, label: nice.join(" "), dark: None, collage: Vec::new() });
     }
     if !mac.is_empty() {
-        secs.push(Sec { title: "Mac".into(), items: Rc::new(mac) });
+        secs.push(Sec { title: "Mac".into(), folder: None, items: Rc::new(mac) });
+    }
+    // pastas de fotos adicionadas pelo usuário (como no Ajustes do macOS: 1º quadro = colagem 2×2 com Embaralhar)
+    for dir in slide_folders() {
+        let imgs = list_images(&dir);
+        let mut items = Vec::with_capacity(imgs.len() + 1);
+        items.push(Item {
+            path: format!("*shuffle*{dir}"),
+            label: tr("Embaralhar"),
+            dark: None,
+            collage: imgs.iter().take(4).cloned().collect(),
+        });
+        for f in imgs {
+            items.push(Item { label: file_stem(&f), path: f, dark: None, collage: Vec::new() });
+        }
+        secs.push(Sec { title: folder_display_name(&dir), folder: Some(dir), items: Rc::new(items) });
     }
     secs
 }
-fn fundo_layout(rr: RectF) -> (RectF, RectF, RectF, RectF) {
-    let t = rf(rr.left, rr.top + 6.0, rr.left + 190.0, rr.top + 6.0 + 112.0);
-    let bx = rf(t.right + 16.0, rr.top + 6.0, rr.right, rr.top + 6.0 + 50.0);
+struct FundoHead {
+    thumb: RectF,
+    card: RectF,
+    row_fit: RectF,
+    row_interval: RectF,
+    row_random: RectF,
+    b1: RectF,
+    b2: RectF,
+}
+fn fundo_layout(rr: RectF, slide: bool, rand_w: f32) -> FundoHead {
+    let thumb = rf(rr.left, rr.top + 6.0, rr.left + 190.0, rr.top + 6.0 + 112.0);
+    let card_h = if slide { 104.0 } else { 50.0 };
+    let card = rf(thumb.right + 16.0, rr.top + 6.0, rr.right, rr.top + 6.0 + card_h);
+    let row_fit = rf(card.left, card.top, card.right, card.top + if slide { 44.0 } else { 50.0 });
+    let (row_interval, row_random) = if slide {
+        let r2_top = card.top + 44.0;
+        let rand_box_w = (22.0 + rand_w + 14.0).min((card.right - card.left) * 0.45);
+        let row_random = rf(card.right - rand_box_w, r2_top + 22.0, card.right, card.bottom);
+        let row_interval = rf(card.left, r2_top + 22.0, row_random.left - 4.0, card.bottom);
+        (row_interval, row_random)
+    } else {
+        (rf(0.0, 0.0, 0.0, 0.0), rf(0.0, 0.0, 0.0, 0.0))
+    };
     // botões embaixo da caixa, alinhados à direita dela (sem passar por cima da imagem em janela estreita)
-    let bw = 146f32.min((bx.right - bx.left - 10.0) / 2.0);
-    let b2 = rf(bx.right - bw, bx.bottom + 12.0, bx.right, bx.bottom + 38.0);
-    let b1 = rf(b2.left - 10.0 - bw, bx.bottom + 12.0, b2.left - 10.0, bx.bottom + 38.0);
-    (t, bx, b1, b2)
+    let bw = 146f32.min((card.right - card.left - 10.0) / 2.0);
+    let b2 = rf(card.right - bw, card.bottom + 12.0, card.right, card.bottom + 38.0);
+    let b1 = rf(b2.left - 10.0 - bw, card.bottom + 12.0, b2.left - 10.0, card.bottom + 38.0);
+    FundoHead { thumb, card, row_fit, row_interval, row_random, b1, b2 }
 }
 pub fn fundo() -> Page {
     let mut p = Page::default();
@@ -1009,42 +1351,86 @@ pub fn fundo() -> Page {
         sys::WALL_ALVO.store(0, std::sync::atomic::Ordering::Relaxed);
     }
     let cur = sys::wallpaper_alvo();
+    let slide_dir = active_slideshow();
+    let slide_imgs: Rc<Vec<String>> = Rc::new(slide_dir.as_deref().map(|d| list_images(d).into_iter().take(4).collect()).unwrap_or_default());
+    let slide_idx = slide_min_index();
+    let slide_rand = setting("fundo_slide_rand", "1") != "0";
     // o ajuste (Preencher, Ajustar...) lido aqui, ao montar a página: no desenho ele era uma chamada COM ao Explorador
     // (IDesktopWallpaper) a cada quadro, que processa mensagens enquanto espera e deixava outro desenho começar no meio
     // deste: a página Papel de Parede piscava (02/12/2026)
     let fit_atual = sys::wallpaper_fit();
-    // como no macOS 26: a imagem atual à esquerda; à direita, numa caixa, o nome e o ajuste (menu), e embaixo os botões
-    let c1 = cur.clone();
-    let head = custom(128.0, move |c, rr| unsafe {
-        let (t, bx, b1, b2) = fundo_layout(rr);
-        fill_rr(c, t, 8.0, if c.dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.06) });
-        if let Some(b) = bitmap_from_file(&c1, 400) {
-            draw_cover(c, &b, t, 8.0);
+    // como no macOS 26: a imagem atual (ou colagem 2×2 de embaralhar) à esquerda; à direita, numa caixa, nome + ajuste
+    // (e a linha Embaralhar quando uma pasta estiver ativa), e embaixo os botões
+    let (c1, sd1, si1) = (cur.clone(), slide_dir.clone(), slide_imgs.clone());
+    let head_h = if slide_dir.is_some() { 164.0 } else { 128.0 };
+    let head = custom(head_h, move |c, rr| unsafe {
+        let rand_w = crate::text_width("Aleatoriamente", &c.body);
+        let lo = fundo_layout(rr, sd1.is_some(), rand_w);
+        fill_rr(c, lo.thumb, 8.0, if c.dark { col(1.0, 1.0, 1.0, 0.08) } else { col(0.0, 0.0, 0.0, 0.06) });
+        if sd1.is_some() && !si1.is_empty() {
+            draw_collage(c, &si1, lo.thumb, 8.0, 256);
+        } else if let Some(b) = bitmap_from_file(&c1, 400) {
+            draw_cover(c, &b, lo.thumb, 8.0);
         }
-        fill_rr(c, bx, 12.0, c.group);
-        let n = file_stem(&c1);
+        fill_rr(c, lo.card, 12.0, c.group);
+        let name = if let Some(ref d) = sd1 {
+            folder_display_name(d)
+        } else {
+            let n = file_stem(&c1);
+            if n.is_empty() { tr("Imagem de fundo") } else { n }
+        };
         let fit = FIT_NAMES[fit_atual.clamp(0, 5) as usize];
         let fw = crate::text_width(fit, &c.body);
-        text(c, if n.is_empty() { "Imagem de fundo" } else { &n }, rf(bx.left + 12.0, bx.top, bx.right - fw - 50.0, bx.bottom), &c.body, c.text);
-        text(c, fit, rf(bx.right - 38.0 - fw, bx.top, bx.right - 30.0, bx.bottom), &c.body, c.text);
-        popup_badge(c, bx.right - 18.0, (bx.top + bx.bottom) / 2.0);
-        button_face(c, b1, "Protetor de Tela…");
-        button_face(c, b2, "Adicionar Foto…");
+        crate::text_raw(c, &name, rf(lo.row_fit.left + 12.0, lo.row_fit.top, lo.row_fit.right - fw - 44.0, lo.row_fit.bottom), &c.body, c.text);
+        text(c, fit, rf(lo.row_fit.right - 36.0 - fw, lo.row_fit.top, lo.row_fit.right - 28.0, lo.row_fit.bottom), &c.body, c.text);
+        popup_badge(c, lo.row_fit.right - 18.0, (lo.row_fit.top + lo.row_fit.bottom) / 2.0);
+        if sd1.is_some() {
+            // linha divisória entre o nome da pasta e os controles de Embaralhar (como no macOS)
+            c.br.SetColor(&c.line);
+            c.rt.DrawLine(pt(lo.card.left + 12.0, lo.row_fit.bottom), pt(lo.card.right - 12.0, lo.row_fit.bottom), &c.br, 1.0, None);
+            text(c, "Embaralhar", rf(lo.card.left + 12.0, lo.row_fit.bottom + 4.0, lo.card.right - 12.0, lo.row_fit.bottom + 24.0), &c.body, c.text);
+            let iv = SLIDE_NAMES[slide_idx.clamp(0, 5) as usize];
+            let iw = crate::text_width(iv, &c.body);
+            let cy = (lo.row_interval.top + lo.row_interval.bottom) / 2.0;
+            let badge_x = lo.row_interval.right - 16.0;
+            let iv_left = (badge_x - 16.0 - iw).max(lo.card.left + 12.0);
+            text(c, iv, rf(iv_left, lo.row_interval.top, badge_x - 14.0, lo.row_interval.bottom), &c.body, c.text);
+            popup_badge(c, badge_x, cy);
+            let cb = rf(lo.row_random.left + 2.0, cy - 8.0, lo.row_random.left + 18.0, cy + 8.0);
+            draw_checkbox(c, cb, slide_rand);
+            text(c, "Aleatoriamente", rf(cb.right + 6.0, lo.row_random.top, lo.row_random.right - 6.0, lo.row_random.bottom), &c.body, c.text);
+        }
+        button_face(c, lo.b1, "Protetor de Tela…");
+        button_face(c, lo.b2, "Adicionar Foto…");
     });
-    let head = on_click_at(head, |p, rr| {
-        let (_, bx, b1, b2) = fundo_layout(rr);
+    let sd2 = slide_dir.clone();
+    let head = on_click_at(head, move |p, rr| {
+        let rand_w = crate::text_width("Aleatoriamente", &crate::body_font());
+        let lo = fundo_layout(rr, sd2.is_some(), rand_w);
         let inn = |r: RectF| p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom;
-        if inn(bx) {
+        if inn(lo.row_fit) {
             let opts: Vec<String> = FIT_NAMES.iter().map(|s| s.to_string()).collect();
-            let k = menu(rf(bx.right - 160.0, bx.top, bx.right, bx.bottom), &opts, sys::wallpaper_fit());
+            let k = menu(rf(lo.row_fit.right - 160.0, lo.row_fit.top, lo.row_fit.right, lo.row_fit.bottom), &opts, sys::wallpaper_fit());
             if k >= 0 {
                 sys::set_wallpaper_fit(k);
                 rebuild();
             }
-        } else if inn(b1) {
+        } else if sd2.is_some() && inn(lo.row_interval) {
+            let opts: Vec<String> = SLIDE_NAMES.iter().map(|s| s.to_string()).collect();
+            let k = menu(rf(lo.row_interval.right - 170.0, lo.row_interval.top, lo.row_interval.right, lo.row_interval.bottom), &opts, slide_min_index());
+            if (0..SLIDE_MINS.len() as i32).contains(&k) {
+                set_setting("fundo_slide_min", &SLIDE_MINS[k as usize].to_string());
+                set_setting("fundo_slide_at", &unix_now().to_string());
+                rebuild();
+            }
+        } else if sd2.is_some() && inn(lo.row_random) {
+            let next = setting("fundo_slide_rand", "1") == "0";
+            set_setting("fundo_slide_rand", if next { "1" } else { "0" });
+            rebuild();
+        } else if inn(lo.b1) {
             push_page("Protetor de Tela", protetor);
-        } else if inn(b2) {
-            add_photo();
+        } else if inn(lo.b2) {
+            add_photo_menu(lo.b2);
         }
     });
     p.groups.push(plain(head));
@@ -1061,7 +1447,7 @@ pub fn fundo() -> Page {
         });
         p.groups.push(g(vec![alvo], "", "Escolha um monitor para ele ter um papel de parede só dele. \"Todos os monitores\" volta a usar o mesmo em todos."));
     }
-    // seções como no Ajustes do macOS 26: Papéis de Parede Dinâmicos, Suas Fotos, os Aerials por categoria e Mac
+    // seções como no Ajustes do macOS 26: Papéis de Parede Dinâmicos, Suas Fotos, os Aerials por categoria, Mac e Pastas
     let now = unsafe { GetTickCount() };
     let fresh = matches!(SECS.get(), Some((_, at)) if now.wrapping_sub(*at) <= 30000);
     if !fresh {
@@ -1071,16 +1457,36 @@ pub fn fundo() -> Page {
     use crate::wallpaper_grid::{Grid, GAP, HEAD, LABEL};
     for s in secs {
         let per_row = 4usize;
-        let open = OPEN_SECS.get().contains(&s.title);
+        let sec_key = s.folder.clone().unwrap_or_else(|| s.title.clone());
+        let open = OPEN_SECS.get().contains(&sec_key);
         let count = if open { s.items.len() } else { s.items.len().min(per_row) };
-        let (items, title, cur2) = (s.items.clone(), s.title.clone(), cur.clone());
+        let (items, title, folder, cur2, sd3) = (s.items.clone(), s.title.clone(), s.folder.clone(), cur.clone(), slide_dir.clone());
         let mut grid = custom(0.0, move |c, rr| unsafe {
-            text(c, &title, rf(rr.left + 2.0, rr.top, rr.right - 160.0, rr.top + 24.0), &c.bold, c.text);
-            if items.len() > 4 {
-                let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_TRAILING);
-                text(c, &if open { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) }, rf(rr.right - 200.0, rr.top, rr.right, rr.top + 24.0), &c.body, c.text2);
-                let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let title_x = if folder.is_some() {
+                c.br.SetColor(&c.text);
+                let _ = simbolo::draw(&c.rt, "folder", rf(rr.left + 2.0, rr.top + 4.0, rr.left + 18.0, rr.top + 20.0), &c.br.cast().unwrap());
+                rr.left + 24.0
+            } else {
+                rr.left + 2.0
+            };
+            if folder.is_some() {
+                crate::text_raw(c, &title, rf(title_x, rr.top, rr.right - 210.0, rr.top + 24.0), &c.bold, c.text);
+            } else {
+                text(c, &title, rf(title_x, rr.top, rr.right - 160.0, rr.top + 24.0), &c.bold, c.text);
             }
+            let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            let mut right_edge = rr.right;
+            if items.len() > 4 {
+                let show_txt = if open { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) };
+                let sw_ = crate::text_width(&show_txt, &c.body);
+                crate::text_raw(c, &show_txt, rf(right_edge - sw_ - 8.0, rr.top, right_edge, rr.top + 24.0), &c.body, c.text2);
+                right_edge -= sw_ + 18.0;
+            }
+            if folder.is_some() {
+                let rem_w = crate::text_width("Remover", &c.body);
+                text(c, "Remover", rf(right_edge - rem_w - 8.0, rr.top, right_edge, rr.top + 24.0), &c.body, c.text2);
+            }
+            let _ = comum::cjk::alinhar(&c.body, DWRITE_TEXT_ALIGNMENT_LEADING);
             let (_, sh) = crate::client_dip();
             let top = rr.top + HEAD;
             let layout = Grid::new(rr.right - rr.left);
@@ -1094,20 +1500,21 @@ pub fn fundo() -> Page {
                 let t = rf(x, y, x + tw, y + th);
                 fill_rr(c, t, 6.0, if c.dark { col(1.0, 1.0, 1.0, 0.06) } else { col(0.0, 0.0, 0.0, 0.05) });
                 if it.path == "*adicionar*" {
-                    // quadro "Adicionar Foto…": foto com um + no meio
-                    let (cx, cy) = ((t.left + t.right) / 2.0, (t.top + t.bottom) / 2.0);
-                    stroke_rr(c, rf(cx - 13.0, cy - 10.0, cx + 11.0, cy + 8.0), 3.0, c.text2, 1.5);
-                    fill_ellipse(c, pt(cx + 11.0, cy + 8.0), 7.0, c.text2);
-                    c.br.SetColor(&if c.dark { col(0.2, 0.2, 0.21, 1.0) } else { col(1.0, 1.0, 1.0, 1.0) });
-                    c.rt.FillRectangle(&rf(cx + 10.2, cy + 4.5, cx + 11.8, cy + 11.5), &c.br);
-                    c.rt.FillRectangle(&rf(cx + 7.5, cy + 7.2, cx + 14.5, cy + 8.8), &c.br);
-                    text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
+                    draw_add_photo_tile(c, t, &it.label);
+                    continue;
+                }
+                if let Some(sdir) = it.path.strip_prefix("*shuffle*") {
+                    draw_collage(c, &it.collage, t, 6.0, 192);
+                    if sd3.as_deref().map(|d| d.eq_ignore_ascii_case(sdir)).unwrap_or(false) {
+                        stroke_rr(c, inflate(t, 2.5), 8.0, c.accent, 2.5);
+                    }
+                    crate::text_raw(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
                     continue;
                 }
                 if let Some(b) = bitmap_from_file(&it.path, 256) {
                     draw_cover(c, &b, t, 6.0);
                 }
-                if it.path.eq_ignore_ascii_case(&cur2) || it.dark.as_deref().map(|d| d.eq_ignore_ascii_case(&cur2)).unwrap_or(false) {
+                if sd3.is_none() && (it.path.eq_ignore_ascii_case(&cur2) || it.dark.as_deref().map(|d| d.eq_ignore_ascii_case(&cur2)).unwrap_or(false)) {
                     stroke_rr(c, inflate(t, 2.5), 8.0, c.accent, 2.5);
                 }
                 if it.dark.is_some() {
@@ -1117,26 +1524,48 @@ pub fn fundo() -> Page {
                     stroke_rr(c, rf(bx - 5.0, by - 5.0, bx + 5.0, by + 5.0), 5.0, col(1.0, 1.0, 1.0, 0.95), 1.2);
                     fill_rr(c, rf(bx - 5.0, by - 5.0, bx, by + 5.0), 2.5, col(1.0, 1.0, 1.0, 0.95));
                 }
-                text(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
+                crate::text_raw(c, &it.label, rf(t.left, t.bottom + 3.0, t.right, t.bottom + LABEL), &c.note_center, c.text);
             }
         });
         grid.height_for_width = Some(Rc::new(move |width| Grid::new(width).total_height(count)));
-        let (items, title) = (s.items.clone(), s.title.clone());
+        let (items, folder) = (s.items.clone(), s.folder.clone());
         let grid = on_click_at(grid, move |p, rr| {
             if p.y < rr.top + HEAD {
-                if p.x > rr.right - 200.0 && items.len() > 4 {
-                    let o = OPEN_SECS.get();
-                    if !o.remove(&title) {
-                        o.insert(title.clone());
+                let mut right_edge = rr.right;
+                if items.len() > 4 {
+                    let show_txt = if OPEN_SECS.get().contains(&sec_key) { tr("Mostrar Menos") } else { cf!(tr("Mostrar Todas (%d)"), items.len() as i32) };
+                    let sw_ = crate::text_width(&show_txt, &crate::body_font()) + 12.0;
+                    if p.x >= right_edge - sw_ && p.x <= right_edge {
+                        let o = OPEN_SECS.get();
+                        if !o.remove(&sec_key) {
+                            o.insert(sec_key.clone());
+                        }
+                        rebuild();
+                        return;
                     }
-                    rebuild();
+                    right_edge -= sw_ + 6.0;
+                }
+                if let Some(ref dir) = folder {
+                    let rem_w = crate::text_width("Remover", &crate::body_font()) + 12.0;
+                    if p.x >= right_edge - rem_w && p.x <= right_edge {
+                        remove_slide_folder(dir);
+                        rebuild();
+                        return;
+                    }
                 }
                 return;
             }
             let layout = Grid::new(rr.right - rr.left);
             let Some(i) = layout.item_at(p.x - rr.left, p.y - rr.top, count) else { return };
             if items[i].path == "*adicionar*" {
-                add_photo();
+                let x = rr.left + (i % layout.columns) as f32 * (layout.width + GAP);
+                let y = rr.top + HEAD + (i / layout.columns) as f32 * (layout.height + LABEL + GAP);
+                add_photo_menu(rf(x, y, x + layout.width, y + layout.height));
+                return;
+            }
+            if let Some(sdir) = items[i].path.strip_prefix("*shuffle*") {
+                start_slideshow(sdir);
+                rebuild();
                 return;
             }
             let it = &items[i];
@@ -1239,10 +1668,7 @@ pub fn foco() -> Page {
     p
 }
 pub fn tempo_uso() -> Page {
-    let mut p = Page::default();
-    p.groups.push(plain(hero(0xE916, C_INDIGO, "Tempo de Uso", "O tempo de uso e os limites ficam no Microsoft Family Safety.")));
-    p.groups.push(g0(vec![uri("Família e Limites", "ms-settings:family-group", 0xE716, C_INDIGO), uri("Histórico de Atividades", "ms-settings:privacy-activityhistory", 0xE81C, C_GRAY)]));
-    p
+    crate::w_tempo::pagina()
 }
 pub fn tela_bloqueada() -> Page {
     crate::w_mac::tela_bloqueada() // o layout da Tela Bloqueada do macOS 27
@@ -1407,7 +1833,7 @@ pub fn teclado() -> Page {
         })];
         for (i, (id, nome, padrao)) in ATALHOS.iter().enumerate() {
             let atual = setting(&format!("atalho_{id}"), "");
-            let texto = if atual.is_empty() { padrao.to_string() } else { atalho_nome(&atual) };
+            let texto = if atual.is_empty() || atalho_reservado(&atual) { padrao.to_string() } else { atalho_nome(&atual) };
             let _ = i;
             rows.push(button(nome, &texto, move || grava_atalho(id), ""));
         }
@@ -1522,6 +1948,9 @@ unsafe extern "system" fn grava_hook(code: i32, w_: WPARAM, l: LPARAM) -> LRESUL
     CallNextHookEx(None, code, w_, l)
 }
 /// issue #568: grava o próximo atalho apertado para a ação (Esc cancela; 15 s sem nada, desiste)
+fn atalho_reservado(s: &str) -> bool {
+    s == "win+76"
+}
 fn grava_atalho(id: &str) {
     use std::sync::atomic::Ordering;
     unsafe {
@@ -1556,6 +1985,11 @@ fn grava_atalho(id: &str) {
     }
     let novo = GRAVADO.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(s) = novo {
+        if atalho_reservado(&s) {
+            app2d::message_box(&tr("Win+L é reservado para bloquear o Windows. Escolha outro atalho."), &tr("Atalho reservado"), MB_OK | MB_ICONWARNING);
+            rebuild();
+            return;
+        }
         // o mesmo atalho em outra ação sai de lá
         for (outro, _, _) in ATALHOS.iter() {
             if *outro != id && setting(&format!("atalho_{outro}"), "") == s {
@@ -1578,6 +2012,10 @@ pub fn trackpad() -> Page {
     p.groups.push(g(vec![
         tres,
         slide,
+        flag(
+            "Pinça com quatro dedos (experimental)", "gestos_pinca", "0",
+            "Junte o polegar e mais três dedos para abrir o Launchpad. Afaste-os para mostrar a mesa. Faça o gesto inverso para voltar.",
+        ),
         toggle(
             &tr_pick("Gestos 1:1 no trackpad para o Mission Control", "1:1 touchpad gestures for Mission Control"),
             || setting("gestos_trackpad", "0") == "1",
@@ -1603,30 +2041,6 @@ pub fn trackpad() -> Page {
     ], "Gestos", ""));
     p
 }
-pub fn impressoras() -> Page {
-    let mut p = Page::default();
-    let list = sys::printers();
-    if !list.is_empty() {
-        let (l1, l2) = (list.clone(), list.clone());
-        p.groups.push(g0(vec![popup_v("Impressora padrão", list.clone(), move || {
-            let d = sys::default_printer();
-            l1.iter().position(|x| *x == d).map(|x| x as i32).unwrap_or(-1)
-        }, move |i| sys::set_printer_default(&l2[i as usize]))]));
-        let mut gr = g(vec![], "Impressoras", "");
-        for n in &list {
-            let mut r = value_s(n, "");
-            r.icon = 0xE749;
-            r.icon_color = C_GRAY;
-            gr.rows.push(r);
-        }
-        p.groups.push(gr);
-    } else {
-        p.groups.push(g0(vec![note("Nenhuma impressora.")]));
-    }
-    p.groups.push(plain(buttons(vec![("Adicionar Impressora, Scanner ou Fax…", f0(|| open_uri("ms-settings:printers")))])));
-    p
-}
-
 // ================= Experimental: o que ainda está em teste, num lugar só (pedido do usuário, 23/11/2026)
 pub fn experimental() -> Page {
     let mut p = Page::default();
@@ -1663,6 +2077,7 @@ pub fn experimental() -> Page {
         linhas.push(maxi);
     }
     linhas.push(crate::excluidas::linha());
+    linhas.push(link("Compatibilidade por app", || push_page("Compatibilidade por app", crate::excluidas::compatibility), 0xE8BB, C_GRAY));
     p.groups.push(g(linhas, "Janelas", ""));
     // o Configurações do Windows trazido para cá (w_*.rs): os links ms-settings: e a janela dele viram este Ajustes
     let mut no_lugar = flag1("Abrir este Ajustes no lugar das Configurações do Windows", "ajustes_no_lugar_windows", "0");
@@ -1838,7 +2253,7 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Geral", 0xE713, C_GRAY, geral, 1, "sobre atualização armazenamento data hora idioma início aplicativos apps instalados desinstalar windows update fuso horário região formato", "geral"),
         it("Acessibilidade", 0xE776, C_BLUE, acessibilidade, 1, "narrador lupa legendas teclado de toque touch keyboard", "acessibilidade"),
         it("Aparência", 1, 0x1C1C1E, aparencia, 1, "tema escuro claro destaque cor", "aparencia"),
-        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas", "dock"),
+        it("Mesa e Dock", 0xE7F4, 0x1C1C1E, mesa_dock, 1, "dock tamanho ampliação ocultar janelas área de trabalho espaços workspaces animações", "dock"),
         it("Telas", 0xE706, C_BLUE, telas, 1, "monitor brilho resolução escala night shift luz noturna hdr rotação orientação display", "telas"),
         it("Central de Controle", 0xE9E9, C_GRAY, central_controle, 1, "barra de menus relógio ícones microfone câmera teclado de toque touch keyboard", "central"),
         it("Ilha Dinâmica", 0xE7F4, 0x1C1C1E, ilha_dinamica, 1, "notch ilha dinâmica música timer copiado estante", "ilha"),
@@ -1860,9 +2275,9 @@ pub fn sidebar_items() -> &'static mut Vec<SideItem> {
         it("Teclado", 0xE765, C_GRAY, teclado, 5, "repetição teclas digitação fontes de entrada idioma do teclado layout correção ortográfica sugestões teclado de toque touch keyboard", "teclado"),
         it("Mouse", 0xE962, C_GRAY, crate::mouse::page, 5, "rastreamento clique rolagem", "mouse"),
         it("Trackpad", 0xEFA5, C_GRAY, trackpad, 5, "touchpad gestos", "trackpad"),
-        it("Impressoras e Scanners", 0xE749, C_GRAY, impressoras, 5, "imprimir scanner", "impressoras"),
+        it("Impressoras e Scanners", 0xE749, C_GRAY, crate::impressoras::page, 5, "imprimir scanner", "impressoras"),
         it("Experimental", 0xE945, C_ORANGE, experimental, 6, "experimental teste beta barra de título botões shell login", "experimental"),
-        it("Conta", 0xE77B, C_GRAY, conta, 9, "conta usuário perfil", "conta"),
+        it("Conta Apple", 0xE77B, C_GRAY, conta, 9, "conta usuário perfil", "conta"),
     ];
     items
 }
@@ -1963,11 +2378,8 @@ fn papel_bloqueio(src: Option<String>) {
         ),
         None => format!("Remove-Item '{dir}\\personalizado.jpg', '{dir}\\personalizado.mp4' -Force -ErrorAction SilentlyContinue\r\n"),
     };
-    let script = std::env::temp_dir().join("wacos-fundo-bloqueio.ps1");
-    if std::fs::write(&script, format!("\u{feff}{corpo}")).is_err() {
-        return;
-    }
-    runas_powershell(format!("-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File \"{}\"", script.display()), SW_HIDE);
+    // O comando codificado evita um script temporario gravavel por outros processos.
+    crate::w_comum::admin_ps(&corpo);
 }
 /// powershell como administrador numa thread à parte (issue #508): o ShellExecute "runas" só volta depois do UAC, e na
 /// thread da janela o Ajustes ficava parado (sem responder) enquanto o pedido de administrador estava na tela
@@ -2010,5 +2422,15 @@ mod testes_cantos {
     fn raio_digitado() {
         let v = ["20", " 8 px ", "15pt", "500", "0", "abc", ""].map(super::le_raio);
         assert_eq!(v, [Some(20), Some(8), Some(15), Some(100), Some(1), None, None]);
+    }
+}
+
+#[cfg(test)]
+mod shortcut_validation_tests {
+    #[test]
+    fn reserves_windows_lock_shortcut() {
+        assert!(super::atalho_reservado("win+76"));
+        assert!(!super::atalho_reservado("ctrl+win+76"));
+        assert!(!super::atalho_reservado("win+75"));
     }
 }

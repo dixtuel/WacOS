@@ -74,6 +74,27 @@ enum Kind {
     /// Tocando Agora: a capa, a música e os botões, como na Central de Controle
     Music,
 }
+// A hidden clock must not promote the next tick to a repaint of every widget.
+fn widget_due(kind: Kind, pending: bool, all: bool, notes: bool, reminders: bool) -> bool {
+    pending || all || matches!(kind, Kind::Clock | Kind::World)
+        || (kind == Kind::Notes && notes) || (kind == Kind::Reminders && reminders)
+}
+
+#[test]
+fn covered_widgets_catch_up_independently() {
+    let mut draws = 0;
+    for second in 0..60 {
+        assert!(widget_due(Kind::Clock, true, false, false, false));
+        if widget_due(Kind::Digital, false, second == 0, false, false) {
+            draws += 1;
+        }
+    }
+    assert_eq!(draws, 1);
+    assert!(widget_due(Kind::Notes, false, false, true, false));
+    assert!(widget_due(Kind::Notes, true, false, false, false));
+    assert!(!widget_due(Kind::Notes, false, false, false, true));
+}
+
 struct Widget {
     kind: Kind,
     id: &'static str,
@@ -84,6 +105,7 @@ struct Widget {
     back: HWND,
     glass: bool,
     on: bool,
+    pending_paint: bool,
     /// casa na grade (rc: coluna da borda direita, contando da direita)
     rc: i32,
     row: i32,
@@ -91,7 +113,7 @@ struct Widget {
 }
 impl Widget {
     fn new(kind: Kind, id: &'static str, name: &'static str, w: f32, h: f32) -> Self {
-        Widget { kind, id, name, w, h, wnd: HWND::default(), back: HWND::default(), glass: false, on: true, rc: -1, row: -1, s: ui::GpuSurface::default() }
+        Widget { kind, id, name, w, h, wnd: HWND::default(), back: HWND::default(), glass: false, on: true, pending_paint: false, rc: -1, row: -1, s: ui::GpuSurface::default() }
     }
 }
 struct Move {
@@ -99,6 +121,9 @@ struct Move {
     from: POINT,
     to: POINT,
     t0: f64,
+    // posição atual em fração de pixel (usada enquanto se arrasta)
+    px: f64,
+    py: f64,
 }
 /// o widget puxado por um canto: qual canto e como ele estava ao começar
 #[derive(Clone, Copy)]
@@ -140,6 +165,11 @@ struct S {
     ghost_to: POINT,
     target_rc: i32,
     target_row: i32,
+    /// a casa de cada widget quando o arraste começou (os empurrados voltam para ela se o arrastado sair de cima)
+    casa_antes: Vec<(i32, i32)>,
+    /// a casa embaixo do cursor ainda não aplicada: os outros só abrem espaço quando ele para nela um instante (casa,
+    /// desde quando, onde estava o widget)
+    casa_pendente: Option<((i32, i32), f64, POINT)>,
     /// Tahoe "Estilo de ícones e widgets" Transparente ou Tingido: o widget vira vidro claro e tudo por cima fica branco
     vidro_widgets: bool,
     last_work: RECT,
@@ -1071,11 +1101,25 @@ unsafe fn face_mac(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, area: RectF,
 }
 unsafe fn paint_clock(dc: &Dc, br: &Br, st: Option<&ID2D1StrokeStyle>, w_: f32, h: f32, dark: bool) {
     let (t, cidade) = hora_do_widget("relogio");
-    if h > SMALL + 1.0 || w_ < SMALL + 1.0 {
-        face_mac(dc, br, st, rf(0.0, 0.0, w_, h), &t, &cidade);
-        return;
+    // Sequoia: o mostrador redondo de antes (números, marcas e ponteiro de segundos); o novo, índigo, fica nos outros temas
+    if !liquid::on() && !liquid::leopard() {
+        let (fc, ink) = if dark { (c(0.07, 0.07, 0.08, 0.92), WHITE) } else { (WHITE, c(0.0, 0.0, 0.0, 1.0)) };
+        if h > SMALL + 1.0 {
+            face(dc, br, st, w_ / 2.0, h / 2.0, 160.0, fc, ink, 40.0, true, &t, &cidade);
+            return;
+        }
+        if w_ < SMALL + 1.0 {
+            face(dc, br, st, w_ / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
+            return;
+        }
+        face(dc, br, st, h / 2.0, h / 2.0, 75.0, fc, ink, 20.0, true, &t, &cidade);
+    } else {
+        if h > SMALL + 1.0 || w_ < SMALL + 1.0 {
+            face_mac(dc, br, st, rf(0.0, 0.0, w_, h), &t, &cidade);
+            return;
+        }
+        face_mac(dc, br, st, rf(0.0, 0.0, h, h), &t, &cidade);
     }
-    face_mac(dc, br, st, rf(0.0, 0.0, h, h), &t, &cidade);
     let (tx, sub) = if dark { (WHITE, c(1.0, 1.0, 1.0, 0.6)) } else { (c(0.0, 0.0, 0.0, 0.85), c(0.0, 0.0, 0.0, 0.5)) };
     txt(dc, br, &shell::hora(&t, false, false), 44.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 4.0, 42.0, w_ - 12.0, 96.0), tx, true);
     txt(dc, br, &idioma::cap(&idioma::day_name(t.wDayOfWeek as i32, 0)), 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING, rf(h + 6.0, 98.0, w_ - 12.0, 116.0), sub, false);
@@ -1745,11 +1789,13 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
         br.SetColor(&c(0.0, 0.0, 0.0, 0.16));
         dc.FillRoundedRectangle(&rr(rf(0.0, 0.0, w_, h), widget_radius(), widget_radius()), &br);
     }
+    let mut ceu = false;
     match kind {
         Kind::World => paint_world(dc, &br, caps, w_, h, dark),
         Kind::Weather => {
             let wx = wx();
-            if wx.ok || !dark {
+            ceu = wx.ok || !dark;
+            if ceu {
                 let seconds = st.weather_animation.map_or(0.0, |(_, start)| start.elapsed().as_secs_f32());
                 let opacity = if st.vidro_widgets { 0.62 } else { 1.0 };
                 weather_background(dc, &mut st.weather_photos, rf(0.0, 0.0, w_, h), &wx, seconds, opacity);
@@ -1779,6 +1825,10 @@ unsafe fn draw_widget(dc: &Dc, kind: Kind, w_: f32, h: f32, glass: bool) -> (boo
     } else {
         c(1.0, 1.0, 1.0, 0.0)
     };
+    if ceu && !st.vidro_widgets {
+        // o céu do Tempo é opaco: sem a tinta escura atrás, que vazava nos cantos arredondados
+        tint = c(0.0, 0.0, 0.0, 0.0);
+    }
     if st.vidro_widgets {
         // vidro claro (Transparente) ou na cor de destaque (Tingido), o papel de parede aparece
         if est == "tingido" {
@@ -1802,13 +1852,66 @@ fn paint_frame(i: usize, update_backdrop: bool) {
     let sc = ui::scale(wd.wnd);
     let (wpx, hpx) = ((wd.w * sc).round() as i32, (wd.h * sc).round() as i32);
     let Some(dc) = ui::gpu_begin(&mut wd.s, wpx, hpx, sc) else { return };
-    let (kind, ww_, hh_, glass, back) = (wd.kind, wd.w, wd.h, wd.glass, wd.back);
+    // o desenho cobre os pixels inteiros da janela: com 366,5 de largura a última coluna ficava pela metade e o vidro
+    // escuro de trás aparecia como uma risca preta na borda (no céu do Tempo, que é opaco, dava para ver)
+    let (kind, ww_, hh_, glass, back) = (wd.kind, wpx as f32 / sc, hpx as f32 / sc, wd.glass, wd.back);
     let (_, tint) = unsafe { draw_widget(&dc, kind, ww_, hh_, glass) };
     ui::gpu_end(&mut s().w[i].s);
     if glass && update_backdrop {
         backdrop::set(back, wpx as f32, hpx as f32, widget_radius() * sc, tint);
+        if kind == Kind::Weather {
+            // o céu opaco do Tempo não precisa do vidro: a borda serrilhada dele, somada à do céu, escurecia os quatro cantos
+            backdrop::fade(back, if tint.a == 0.0 && !s().vidro_widgets { 0.0 } else { 1.0 }, 1.0, 0.0, 0.0);
+        }
     }
 }
+const MAX_ENTER_CURVE_LEN: usize = 36;
+
+fn workspace_enter_curves(stagger_idx: usize) -> ([f32; MAX_ENTER_CURVE_LEN], [f32; MAX_ENTER_CURVE_LEN], usize) {
+    const SCALES: [f32; 21] = [
+        0.850, 0.870, 0.894, 0.919, 0.944,
+        0.967, 0.986, 1.001, 1.011, 1.017,
+        1.018, 1.017, 1.014, 1.010, 1.007,
+        1.004, 1.002, 1.001, 1.000, 1.000,
+        1.000,
+    ];
+    const ALPHAS: [f32; 21] = [
+        0.00, 0.05, 0.12, 0.21, 0.32,
+        0.44, 0.56, 0.67, 0.77, 0.85,
+        0.91, 0.96, 0.99, 1.00, 1.00,
+        1.00, 1.00, 1.00, 1.00, 1.00,
+        1.00,
+    ];
+    let delay = stagger_idx.min(5) * 3;
+    let total = delay + SCALES.len();
+    let mut sizes = [0.85f32; MAX_ENTER_CURVE_LEN];
+    let mut alpha = [0.0f32; MAX_ENTER_CURVE_LEN];
+    sizes[delay..total].copy_from_slice(&SCALES);
+    alpha[delay..total].copy_from_slice(&ALPHAS);
+    (sizes, alpha, total)
+}
+
+pub fn workspace_enter() {
+    let reduce = !anim::workspace_anims() || s().windows_reduce_motion || weather_sky::windows_reduces_motion();
+    let step_ms = 16.0 * anim::velocidade().max(0.5);
+    for (i, widget) in s().w.iter().filter(|w| w.on && !w.wnd.0.is_null() && unsafe { IsWindowVisible(w.wnd) }.as_bool()).enumerate() {
+        let scale = ui::scale(widget.wnd);
+        let (cx, cy) = (widget.w * scale * 0.5, widget.h * scale * 0.5);
+        if reduce {
+            ui::gpu_motion(&widget.s, 1.0, cx, cy, 1.0);
+            if widget.glass {
+                backdrop::fade(widget.back, 1.0, 1.0, cx, cy);
+            }
+            continue;
+        }
+        let (sizes, alpha, len) = workspace_enter_curves(i);
+        ui::gpu_motion_anim(&widget.s, cx, cy, &sizes[..len], &alpha[..len], step_ms);
+        if widget.glass {
+            backdrop::fade_anim(widget.back, cx, cy, &sizes[..len], &alpha[..len], step_ms);
+        }
+    }
+}
+
 fn paint_all() {
     for i in 0..s().w.len() {
         paint(i);
@@ -1941,6 +2044,86 @@ fn overlaps(i: usize, rc: i32, row: i32) -> bool {
         a0 <= b1 && b0 <= a1 && r0 <= s1 && s0 <= r1
     })
 }
+/// os dois widgets ocupam alguma casa em comum
+fn colidem(a: usize, b: usize) -> bool {
+    let st = s();
+    let (x, y) = (&st.w[a], &st.w[b]);
+    x.rc <= y.rc + cols(y) - 1 && y.rc <= x.rc + cols(x) - 1 && x.row <= y.row + rows(y) - 1 && y.row <= x.row + rows(x) - 1
+}
+/// arrastando por cima de outros widgets: como no Mac, o arrastado fica na casa embaixo do cursor e os que estavam nela
+/// vão para a casa livre mais perto (voltam para a casa deles quando ele sai de cima). Sem lugar para eles, vale a casa
+/// livre mais perto para o arrastado, como antes
+/// a casa mais perto do widget arrastado, ocupada ou não
+fn casa_embaixo(g: &Grid, d: usize, p: POINT) -> (i32, i32) {
+    let st = s();
+    let (mut best, mut trc, mut trow) = (f64::MAX, 0, 0);
+    for r in 0..=max_row(g, &st.w[d]) {
+        for cc in 0..=max_rc(g, &st.w[d]) {
+            let q = cell_px(g, &st.w[d], cc, r);
+            let dist = ((q.x - p.x) as f64).powi(2) + ((q.y - p.y) as f64).powi(2);
+            if dist < best {
+                (best, trc, trow) = (dist, cc, r);
+            }
+        }
+    }
+    (trc, trow)
+}
+/// o cursor parou na casa nova: os outros abrem espaço (chamado pelos quadros enquanto arrasta)
+fn aplica_casa_pendente() {
+    let st = s();
+    let (Some(d), Some((_, desde, p))) = (st.drag, st.casa_pendente) else { return };
+    if !st.dragging || anim::now() - desde < 120.0 {
+        return;
+    }
+    st.casa_pendente = None;
+    let g = grid_now(st.w[d].wnd);
+    abre_espaco(&g, d, p);
+    st.ghost_to = cell_px(&g, &st.w[d], st.target_rc, st.target_row);
+}
+fn abre_espaco(g: &Grid, d: usize, p: POINT) {
+    let st = s();
+    let (mut trc, mut trow) = casa_embaixo(g, d, p);
+    if (trc, trow) == (st.target_rc, st.target_row) {
+        return;
+    }
+    let volta = |st: &mut S| {
+        for j in 0..st.w.len() {
+            if j != d {
+                if let Some(&(rc, row)) = st.casa_antes.get(j) {
+                    (st.w[j].rc, st.w[j].row) = (rc, row);
+                }
+            }
+        }
+    };
+    volta(st);
+    (st.w[d].rc, st.w[d].row) = (trc, trow);
+    let mut cabe = true;
+    for j in 0..st.w.len() {
+        if j == d || !st.w[j].on || st.w[j].rc < 0 || !colidem(d, j) {
+            continue;
+        }
+        let casa = cell_px(g, &st.w[j], st.w[j].rc, st.w[j].row);
+        st.w[j].rc = -1;
+        let (rc, row) = nearest(g, j, casa);
+        if overlaps(j, rc, row) {
+            cabe = false;
+            break;
+        }
+        (st.w[j].rc, st.w[j].row) = (rc, row);
+    }
+    st.w[d].rc = -1;
+    if !cabe {
+        volta(st);
+        (trc, trow) = nearest(g, d, p);
+    }
+    (st.target_rc, st.target_row) = (trc, trow);
+    for j in 0..st.w.len() {
+        if j != d && st.w[j].on && st.w[j].rc >= 0 {
+            let to = cell_px(g, &st.w[j], st.w[j].rc, st.w[j].row);
+            animate_to(j, to);
+        }
+    }
+}
 /// a casa livre mais perto de px (canto superior esquerdo do widget, em px)
 fn nearest(g: &Grid, i: usize, px: POINT) -> (i32, i32) {
     let w = &s().w[i];
@@ -2000,12 +2183,19 @@ fn animate_to(i: usize, to: POINT) {
     unsafe {
         let _ = GetWindowRect(st.w[i].wnd, &mut r);
     }
+    // já indo para lá: não recomeça a mola (arrastando por cima dos outros, cada casa nova recomeçava todas e os widgets
+    // e a sombra davam trancos)
+    if st.moves.iter().any(|m| m.w == i && m.to == to) {
+        return;
+    }
     st.moves.retain(|m| m.w != i);
     if r.left == to.x && r.top == to.y {
         return;
     }
-    st.moves.push(Move { w: i, from: POINT { x: r.left, y: r.top }, to, t0: anim::now() });
-    animate(true);
+    st.moves.push(Move { w: i, from: POINT { x: r.left, y: r.top }, to, t0: anim::now(), px: r.left as f64, py: r.top as f64 });
+    if !st.dragging {
+        animate(true); // arrastando, o relógio dos quadros já está ligado
+    }
 }
 fn paint_ghost(i: usize) {
     let st = s();
@@ -2027,8 +2217,36 @@ fn paint_ghost(i: usize) {
 fn frame() {
     let st = s();
     let now = anim::now();
+    // arrastando: os quadros chegavam a cada ~5 ms, um colado no outro, e a fila nunca esvaziava; o Windows só entrega
+    // o movimento do mouse com a fila vazia, então o widget arrastado ficava parado até 200 ms (os trancos)
+    if st.dragging && now - st.last_frame < 14.0 {
+        return;
+    }
+    aplica_casa_pendente();
     let dur = anim::spring_duration(SPRING_RESPONSE, SPRING_DAMPING);
     let mut i = 0;
+    // arrastando: os empurrados seguem o destino com suavização exponencial; trocar de destino no meio do caminho
+    // mantém a velocidade (a mola recomeçava do zero e dava microtrancos)
+    let dt = 50f64.min(now - st.last_frame).max(0.0);
+    let k = 1.0 - (-dt / 70.0).exp();
+    while st.dragging && i < st.moves.len() {
+        let m = &mut st.moves[i];
+        let (dx, dy) = (m.to.x as f64 - m.px, m.to.y as f64 - m.py);
+        if dx.abs() < 0.75 && dy.abs() < 0.75 {
+            let (w, to) = (m.w, m.to);
+            move_win(w, to.x, to.y);
+            st.moves.remove(i);
+            continue;
+        }
+        m.px += dx * k;
+        m.py += dy * k;
+        let (w, x, y) = (m.w, m.px.round() as i32, m.py.round() as i32);
+        // se soltar no meio do caminho, a mola parte daqui
+        m.from = POINT { x, y };
+        m.t0 = now;
+        move_win(w, x, y);
+        i += 1;
+    }
     while i < st.moves.len() {
         let (w, from, to, t0) = (st.moves[i].w, st.moves[i].from, st.moves[i].to, st.moves[i].t0);
         let t = ((now - t0) / 1000.0) as f32;
@@ -2474,6 +2692,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         st.moves.retain(|mv| mv.w != d);
                         place_at_desktop(d);
                         let g = grid_now(st.w[d].wnd);
+                        st.casa_antes = st.w.iter().map(|w| (w.rc, w.row)).collect();
+                        st.casa_pendente = None;
                         st.target_rc = st.w[d].rc;
                         st.target_row = st.w[d].row;
                         st.w[d].rc = -1; // a casa dele fica livre enquanto arrasta
@@ -2493,7 +2713,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         let p = POINT { x: st.win_start.x + dx, y: st.win_start.y + dy };
                         move_win(d, p.x, p.y);
                         let g = grid_now(st.w[d].wnd);
-                        (st.target_rc, st.target_row) = nearest(&g, d, p);
+                        // como no Mac, os outros só abrem espaço quando o cursor para um instante na casa: passando
+                        // rápido por cima, cada casa movia todos e eles iam e voltavam (os trancos ao arrastar depressa)
+                        let casa = casa_embaixo(&g, d, p);
+                        if casa == (st.target_rc, st.target_row) {
+                            st.casa_pendente = None;
+                        } else if st.casa_pendente.map(|c| c.0) != Some(casa) {
+                            st.casa_pendente = Some((casa, anim::now(), p));
+                        } else if let Some(c) = st.casa_pendente.as_mut() {
+                            c.2 = p;
+                        }
                         st.ghost_to = cell_px(&g, &st.w[d], st.target_rc, st.target_row);
                     }
                 }
@@ -2519,10 +2748,21 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
                         let g = grid_now(st.w[d].wnd);
                         encaixa(d, &g, false); // pego no meio da mola, ele parava fora da casa
                     } else if dragged {
+                        // solto antes do instante de espera: a casa embaixo vale assim mesmo
+                        if let Some((_, _, p)) = st.casa_pendente.take() {
+                            let g = grid_now(st.w[d].wnd);
+                            abre_espaco(&g, d, p);
+                        }
                         // encaixa na casa com a mola
                         st.w[d].rc = st.target_rc;
                         st.w[d].row = st.target_row;
                         save_cell(d);
+                        // os que abriram espaço ficam na casa nova
+                        for j in 0..st.w.len() {
+                            if j != d && st.casa_antes.get(j).is_some_and(|c| *c != (st.w[j].rc, st.w[j].row)) {
+                                save_cell(j);
+                            }
+                        }
                         let g = grid_now(st.w[d].wnd);
                         let to = cell_px(&g, &st.w[d], st.w[d].rc, st.w[d].row);
                         animate_to(d, to);
@@ -2673,7 +2913,6 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 mud_l = m != st.mtime_lembretes;
                 st.mtime_lembretes = m;
             }
-            let mut pulou = false;
             for i in 0..st.w.len() {
                 if !st.w[i].on {
                     continue;
@@ -2685,16 +2924,12 @@ unsafe extern "system" fn timer_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 // o digital sem segundos só muda na virada do minuto (all)
                 let k = st.w[i].kind;
-                if all || k == Kind::Clock || k == Kind::World || (k == Kind::Notes && mud_n) || (k == Kind::Reminders && mud_l) {
-                    if covered(st.w[i].wnd, frente) {
-                        pulou = true;
-                    } else {
+                if widget_due(k, st.w[i].pending_paint, all, mud_n, mud_l) {
+                    st.w[i].pending_paint = covered(st.w[i].wnd, frente);
+                    if !st.w[i].pending_paint {
                         paint(i);
                     }
                 }
-            }
-            if pulou {
-                st.last_minute = -1; // descoberto: o próximo tique pinta todos
             }
             LRESULT(0)
         }
@@ -2863,6 +3098,11 @@ pub fn create(hi: HINSTANCE) -> bool {
     log!("widgets: {} na mesa (tempo de {})", st.w.len(), city());
     true
 }
+/// arrastando um widget ou com algum ainda deslizando para a casa: as janelas estão no meio do caminho
+pub fn movendo() -> bool {
+    let st = s();
+    st.drag.is_some() || !st.moves.is_empty()
+}
 pub fn areas() -> Vec<RECT> {
     s().w
         .iter()
@@ -2972,5 +3212,27 @@ mod testes {
             }
             assert_eq!(botao_musica_em(w_, h, 30.0, 30.0), None); // na capa
         }
+    }
+    #[test]
+    fn workspace_enter_curves_are_staggered_smooth_and_bounded() {
+        let (s0_buf, a0_buf, l0) = workspace_enter_curves(0);
+        let (s2_buf, a2_buf, l2) = workspace_enter_curves(2);
+        let (s5_buf, a5_buf, l5) = workspace_enter_curves(5);
+        let (s9_buf, a9_buf, l9) = workspace_enter_curves(9);
+        let (s0, a0) = (&s0_buf[..l0], &a0_buf[..l0]);
+        let (s2, a2) = (&s2_buf[..l2], &a2_buf[..l2]);
+        let (s5, a5) = (&s5_buf[..l5], &a5_buf[..l5]);
+        let (s9, a9) = (&s9_buf[..l9], &a9_buf[..l9]);
+        assert_eq!(s0.len(), a0.len());
+        assert_eq!(s0.first().copied(), Some(0.85));
+        assert_eq!(a0.first().copied(), Some(0.0));
+        assert_eq!(s0.last().copied(), Some(1.0));
+        assert_eq!(a0.last().copied(), Some(1.0));
+        assert!(s0.iter().copied().fold(0.0f32, f32::max) <= 1.025);
+        assert!(a0.windows(2).all(|w| w[1] >= w[0]));
+        assert_eq!(s2.len(), s0.len() + 6);
+        assert_eq!(a2[..6], [0.0; 6]);
+        assert_eq!(s5, s9);
+        assert_eq!(a5, a9);
     }
 }

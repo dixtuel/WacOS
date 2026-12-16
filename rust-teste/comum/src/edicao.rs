@@ -36,6 +36,10 @@ pub const REG_QUICKTIME: &str = if UNICA { "WacOS QuickTime Player" } else { "Wa
 pub const PROG_PREVIEW: &str = if UNICA { "SequoiaPreview.Image" } else { "WacOSRust.Preview.Image" };
 pub const CAP_PREVIEW: &str = if UNICA { "Software\\SequoiaShell\\Preview\\Capabilities" } else { "Software\\WacOS-Rust\\Preview\\Capabilities" };
 pub const REG_PREVIEW: &str = if UNICA { "WacOS Preview" } else { "WacOS (Rust) Preview" };
+/// TextEdit para texto simples e RTF (Ajustes > Geral > Apps Padrão), como no Mac
+pub const PROG_TEXTEDIT: &str = if UNICA { "SequoiaTextEdit.Document" } else { "WacOSRust.TextEdit.Document" };
+pub const CAP_TEXTEDIT: &str = if UNICA { "Software\\SequoiaShell\\TextEdit\\Capabilities" } else { "Software\\WacOS-Rust\\TextEdit\\Capabilities" };
+pub const REG_TEXTEDIT: &str = if UNICA { "WacOS TextEdit" } else { "WacOS (Rust) TextEdit" };
 /// procurar e instalar versões novas pelo GitHub (no beta as releases são do C++: nunca; na única, sim)
 pub const ATUALIZA_PELO_GITHUB: bool = UNICA;
 

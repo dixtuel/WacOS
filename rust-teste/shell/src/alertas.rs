@@ -139,11 +139,18 @@ fn empilha2() -> bool {
     let f = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
     [0usize, 1].iter().any(|&i| ui::text_width(&f, &label(i)) + 16.0 > bw)
 }
+/// largura dos três botões do alerta largo: 85,5 de piso, e os rótulos compridos (vietnamita, polonês...) alargam todos
+/// por igual em vez de passar por cima do vizinho
+fn wide_bw() -> f32 {
+    let f = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
+    let n = if g().id_third != 0 { 3 } else { 2 };
+    (0..n).map(|i| ui::text_width(&f, &label(i)) + 20.0).fold(85.5f32, f32::max)
+}
 fn aw() -> f32 {
     if leo() {
         L_W
     } else if golden_wide() {
-        404.0
+        404.0f32.max(12.5 + 3.0 * wide_bw() + 2.0 * 8.5 + 12.5)
     } else {
         AW0
     }
@@ -439,7 +446,7 @@ unsafe fn paint_golden_wide(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, 
     }
     let tbtn = fmt(13.0, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_CENTER, false);
     let order = [2usize, 0, 1]; // da esquerda: o terceiro, Cancelar, o de confirmar
-    let (bw, gap, by) = (85.5, 8.5, h - 13.0 - 19.5);
+    let (bw, gap, by) = (wide_bw(), 8.5, h - 13.0 - 19.5);
     let mut x = w_ - 12.5 - 3.0 * bw - 2.0 * gap;
     for &i in &order {
         let r = rf(x, by, x + bw, by + 19.5);
@@ -1140,8 +1147,8 @@ fn take_message(dlg: HWND) {
     show((wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2);
     log!("alertas: caixa de mensagem de {cap} no alerta do Mac ({} botão(ões))", btns.len());
 }
-fn medir() {
-    let st = g();
+/// a largura do texto e as fontes do título e da mensagem do tema atual
+fn formatos() -> (f32, IDWriteTextFormat, IDWriteTextFormat) {
     let inner = if leo() {
         L_W - L_TX - 20.0
     } else if golden_wide() {
@@ -1159,6 +1166,11 @@ fn medir() {
         let al = if golden() { DWRITE_TEXT_ALIGNMENT_LEADING } else { DWRITE_TEXT_ALIGNMENT_CENTER };
         (fmt(13.0, if golden_wide() { DWRITE_FONT_WEIGHT_NORMAL } else { DWRITE_FONT_WEIGHT_BOLD }, al, true), fmt(if golden() { 13.0 } else { 11.0 }, DWRITE_FONT_WEIGHT_NORMAL, al, true))
     };
+    (inner, tt, ti)
+}
+fn medir() {
+    let st = g();
+    let (inner, tt, ti) = formatos();
     st.title_h = text_h(&st.title, &tt, inner);
     st.info_h = text_h(&st.info, &ti, inner);
     st.hover = -1;
@@ -1168,6 +1180,23 @@ fn medir() {
         let i = st.icon_of.clone();
         st.icon_of = "\u{0}".into();
         set_icon(&i);
+    }
+}
+/// issue #605: uma mensagem enorme (a pilha de um erro do .NET) deixava o alerta mais alto que a tela, com o botão fora
+/// dela. O texto da mensagem é cortado (com "…") até o alerta caber em max_h
+fn cortar_info(max_h: f32) {
+    let st = g();
+    let mut n = 0;
+    while panel_h() > max_h && n < 40 {
+        let chars: Vec<char> = st.info.trim_end_matches('…').chars().collect();
+        if chars.len() < 20 {
+            break;
+        }
+        let keep = chars.len() * 4 / 5;
+        st.info = format!("{}…", chars[..keep].iter().collect::<String>().trim_end());
+        let (inner, _, ti) = formatos();
+        st.info_h = text_h(&st.info, &ti, inner);
+        n += 1;
     }
 }
 fn show(mut cx: i32, mut cy: i32) {
@@ -1191,8 +1220,17 @@ fn show(mut cx: i32, mut cy: i32) {
         }
         // a escala do monitor onde vai abrir (a da janela pode ser a de outro monitor ainda: abria cortado)
         let k = if g().foto { sc() } else { ui::scale_mon(MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTOPRIMARY)) };
+        let mut mw = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        let tem_mon = GetMonitorInfoW(MonitorFromPoint(POINT { x: cx, y: cy }, MONITOR_DEFAULTTOPRIMARY), &mut mw).as_bool() && !g().foto;
+        if tem_mon {
+            cortar_info((mw.rcWork.bottom - mw.rcWork.top) as f32 / k * 0.9);
+        }
         let (wpx, hpx) = ((aw() * k).round() as i32, (panel_h() * k).round() as i32);
-        let (x, y) = (cx - wpx / 2, cy - hpx / 2);
+        let (x, mut y) = (cx - wpx / 2, cy - hpx / 2);
+        if tem_mon {
+            // dentro da área de trabalho do monitor: o botão nunca fica fora da tela
+            y = y.min(mw.rcWork.bottom - hpx).max(mw.rcWork.top);
+        }
         let _ = SetWindowPos(st.wnd, HWND_TOPMOST, x, y, wpx, hpx, SWP_NOACTIVATE);
         let _ = SetWindowPos(st.back, st.wnd, x, y, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         shadow_show(x, y, wpx, hpx, k, alert_r());
@@ -1420,6 +1458,20 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _
 unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESULT {
     let st = g();
     match m {
+        // Alt+F4 com o alerta na frente: era o fechar do Windows, que destruía a janela do alerta e deixava a sombra e o
+        // fundo vazios na tela, sem como sair (issue #576). Vale como Cancelar; a janela fica para o próximo alerta
+        WM_SYSCOMMAND if (w_.0 & 0xFFF0) as u32 == SC_CLOSE => {
+            if aberto() {
+                answer(false, false);
+            }
+            LRESULT(0)
+        }
+        WM_CLOSE => {
+            if aberto() {
+                answer(false, false);
+            }
+            LRESULT(0)
+        }
         WM_AL_CHECK => {
             let t = HWND(l.0 as *mut _);
             if IsWindow(t).as_bool() {

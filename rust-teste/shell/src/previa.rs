@@ -54,6 +54,7 @@ struct S {
     alvo: f32,
     fade_t0: u64,
     aberto: bool,
+    fechando: bool,
     rastreando: bool,
     /// o ponteiro sobre o botão de fechar da miniatura em `hover`
     x_hover: bool,
@@ -79,6 +80,10 @@ fn tamanho() -> f32 {
 /// a prévia está na tela (o Dock a faz acompanhar o ícone)
 pub fn aberta() -> bool {
     s().aberto
+}
+/// o temporizador de fechar está contando (ponteiro saiu do painel ou do ícone)
+pub fn fechando() -> bool {
+    s().fechando
 }
 /// ligado nos Ajustes (Mesa e Dock > Prévia das janelas)
 pub fn ligado() -> bool {
@@ -124,7 +129,9 @@ pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
     unsafe {
         let _ = KillTimer(st.wnd, T_FECHA);
     }
-    let mesmo = st.aberto && st.wins.iter().map(|w| w.0).eq(wins.iter().map(|w| w.0));
+    st.fechando = false;
+    let sc = if sc > 0.0 { sc } else { 1.0 };
+    let mesmo = st.aberto && (st.sc - sc).abs() < 0.01 && st.wins.iter().map(|w| w.0).eq(wins.iter().map(|w| w.0));
     if mesmo {
         // a mesma prévia: só acompanha o ícone (a ampliação o move)
         if st.anchor != anchor || st.pos != pos {
@@ -138,12 +145,13 @@ pub fn quer(wins: Vec<(HWND, String)>, anchor: POINT, pos: i32, sc: f32) {
     if !st.aberto && !st.quer.is_empty() && st.quer.iter().map(|w| w.0).eq(wins.iter().take(MAX_JANELAS).map(|w| w.0)) {
         st.anchor = anchor;
         st.pos = pos;
+        st.sc = sc;
         return;
     }
     st.quer = wins.into_iter().take(MAX_JANELAS).collect();
     st.anchor = anchor;
     st.pos = pos;
-    st.sc = if sc > 0.0 { sc } else { 1.0 };
+    st.sc = sc;
     unsafe {
         if st.aberto {
             mostra(); // já aberto: o do vizinho na hora, como no Mac
@@ -161,7 +169,8 @@ pub fn solta() {
     }
     unsafe {
         let _ = KillTimer(st.wnd, T_ABRE);
-        if st.aberto {
+        if st.aberto && !st.fechando {
+            st.fechando = true;
             SetTimer(st.wnd, T_FECHA, 350, None);
         }
     }
@@ -175,6 +184,7 @@ pub fn esconde() {
     }
     st.quer.clear();
     st.aberto = false;
+    st.fechando = false;
     st.hover = -1;
     unsafe {
         let _ = KillTimer(st.wnd, T_ABRE);
@@ -233,6 +243,7 @@ fn esconde_ja() {
     st.wins.clear();
     st.cells.clear();
     st.aberto = false;
+    st.fechando = false;
     st.hover = -1;
     st.rastreando = false;
     st.alfa = 0.0;
@@ -280,8 +291,8 @@ fn posiciona(so_mover: bool) {
         2 => (st.anchor.x - ww - (6.0 * k) as i32, st.anchor.y - hh / 2),
         _ => (st.anchor.x - ww / 2, st.anchor.y - hh - (6.0 * k) as i32),
     };
-    x = x.clamp(area.left + 4, (area.right - ww - 4).max(area.left));
-    y = y.clamp(area.top + 4, (area.bottom - hh - 4).max(area.top));
+    x = x.clamp(area.left + 4, (area.right - ww - 4).max(area.left + 4));
+    y = y.clamp(area.top + 4, (area.bottom - hh - 4).max(area.top + 4));
     if st.pos == 0 && st.alvo > 0.5 {
         y += ((1.0 - st.alfa.clamp(0.0, 1.0)) * 6.0 * k).round() as i32; // entra subindo
     }
@@ -358,6 +369,8 @@ fn mostra() {
         st.hover = -1;
         st.x_hover = false;
         st.aberto = true;
+        st.fechando = false;
+        let _ = KillTimer(st.wnd, T_FECHA);
         SetTimer(st.wnd, T_VIGIA, 250, None);
         // já na tela (outro ícone, ou sumindo): só muda e volta a 1, sem piscar; nova: entra do 0
         let visivel = IsWindowVisible(st.wnd).as_bool() && st.alfa > 0.01;
@@ -526,14 +539,16 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 let _ = GetCursorPos(&mut c);
                 let sob = WindowFromPoint(c);
                 let raiz = GetAncestor(sob, GA_ROOT);
-                let dock = crate::dock::hwnd();
-                if !ponteiro_dentro() && sob != dock && raiz != dock {
+                let no_dock = crate::dock::eh_dock(sob) || crate::dock::eh_dock(raiz);
+                if !ponteiro_dentro() && !no_dock && !st.fechando {
                     log!("dock: prévia fechada (o ponteiro saiu sem aviso)");
                     esconde();
                 }
             } else if w_.0 == T_FECHA {
                 let _ = KillTimer(h, T_FECHA);
+                st.fechando = false;
                 if ponteiro_dentro() {
+                    st.fechando = true;
                     SetTimer(h, T_FECHA, 350, None); // está no painel: confere de novo
                 } else {
                     esconde();
@@ -543,6 +558,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
         }
         WM_MOUSEMOVE => {
             let _ = KillTimer(h, T_FECHA);
+            st.fechando = false;
             if !st.rastreando {
                 let mut tme = TRACKMOUSEEVENT { cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: h, dwHoverTime: 0 };
                 let _ = TrackMouseEvent(&mut tme);
@@ -566,7 +582,10 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
                 st.x_hover = false;
                 let _ = InvalidateRect(h, None, FALSE);
             }
-            SetTimer(h, T_FECHA, 350, None);
+            if st.aberto && !st.fechando {
+                st.fechando = true;
+                SetTimer(h, T_FECHA, 350, None);
+            }
             return LRESULT(0);
         }
         WM_LBUTTONUP => {

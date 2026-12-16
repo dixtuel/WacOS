@@ -154,7 +154,7 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
             }
         }
         // Leopard: a barra de título do 10.5 tem 22 pt (a do Windows, 31): a área do programa sobe
-        if m == WM_NCCALCSIZE && w_.0 != 0 && leopard::on() && !i.custom && !i.tool && !zoomed(h) && !controles::is_alert(h) && get_style(h) as u32 & WS_CAPTION.0 == WS_CAPTION.0 {
+        if m == WM_NCCALCSIZE && w_.0 != 0 && leopard::on() && !i.custom && !i.tool && !zoomed(h) && !controles::is_alert(h) && get_style(h) as u32 & WS_CAPTION.0 == WS_CAPTION.0 && GetMenu(h).0.is_null() {
             let p = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
             let wtop = p.rgrc[0].top; // o topo da janela proposto
             let r = DefSubclassProc(h, m, w_, l);
@@ -318,6 +318,13 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                     if wp.flags.0 & SWP_NOZORDER.0 == 0 {
                         update_shadow(i);
                         keep_above(i);
+                        if !i.cromo && botoes_winui(h, !i.recusa) {
+                            i.n_regiao += 1;
+                        }
+                        if !faixa_no_topo(i) {
+                            i.n_topo += 1;
+                            let _ = SetWindowPos(i.overlay, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                        }
                     }
                     return r;
                 }
@@ -488,6 +495,14 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 r
             }
             WM_NCPAINT if !i.custom && i.rgn.cx != 0 => {
+                // O programa precisa desenhar o menu inteiro antes de receber o destaque do mouse.
+                if !GetMenu(h).0.is_null() {
+                    let r = DefSubclassProc(h, m, w_, l);
+                    if let Some(atual) = info_of(h) {
+                        paint_nc(atual);
+                    }
+                    return r;
+                }
                 paint_nc(i);
                 LRESULT(0)
             }
@@ -497,9 +512,10 @@ pub unsafe extern "system" fn owner_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM,
                 let piscando = i.pisca_ate != 0 && (tick().wrapping_sub(i.pisca_ate) as i32) < 0;
                 let ativo = if piscando && GetForegroundWindow() != h { false } else { w_.0 != 0 };
                 if !i.custom && i.rgn.cx != 0 {
-                    // sem o desenho clássico da barra (lParam -1); pintamos nós
+                    // Com menu local, o app também pinta a ativação dos itens.
                     i.active = ativo;
-                    DefSubclassProc(h, m, w_, LPARAM(-1));
+                    DefSubclassProc(h, m, w_, if GetMenu(h).0.is_null() { LPARAM(-1) } else { l });
+                    let Some(i) = info_of(h) else { return LRESULT(1) };
                     paint_nc(i);
                     paint(i);
                     update_shadow(i);
@@ -707,7 +723,10 @@ pub fn attach(h: HWND, mode: i32) {
             return;
         }
         i.custom = mode == 2;
-        if i.custom {
+        i.recusa = i.custom; // só desenha sobre uma barra própria depois de medir espaço para os botões
+        let phoenix = i.custom && jogos::discord_phoenix(&class_name(h), &exe_name());
+        i.phoenix = phoenix;
+        if i.custom && !phoenix {
             // as cores lembradas deste programa: a faixa já abre na cor da barra dele, sem o cinza #202020 inicial
             for ativa in [false, true] {
                 if let Some(c) = cores_lidas(h, ativa) {
@@ -722,6 +741,12 @@ pub fn attach(h: HWND, mode: i32) {
             vigia_ordem_das_filhas();
         }
         if !i.custom {
+            // WinUI com barra própria de altura padrão (iCloud, 14/12/2026): a filha dos botões do Windows cobre a
+            // barra inteira (784x32 numa janela de 800) e desenha o título do app à esquerda e o fechar à direita,
+            // por cima dos semáforos e do título do Mac. Escondida como no modo 2; o detach devolve
+            if class_name(h) == "WinUIDesktopWin32WindowClass" {
+                let _ = botoes_winui(h, true);
+            }
             // sem título, ícone e botões do Windows (a barra fica só com a cor)
             let flags = WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU;
             let o = WTA_OPTIONS { dwFlags: flags, dwMask: flags };
@@ -763,7 +788,7 @@ pub fn attach(h: HWND, mode: i32) {
             }
         } else {
             i.dark = dark(); // barra própria: os botões do Mac e a faixa por cima dos botões do app
-            i.cromo = class_name(h) == "Chrome_WidgetWin_1" && processo_chromium();
+            i.cromo = (class_name(h) == "Chrome_WidgetWin_1" && processo_chromium()) || phoenix; // a barra do Discord novo é a do antigo
             let _ = SetPropW(h, w!("MacJanelaPropria"), HANDLE(1 as *mut _));
             if exe_name() != "zen.exe" {
                 i.patch_r = *G_ULTIMO_PATCH.get();
@@ -774,7 +799,8 @@ pub fn attach(h: HWND, mode: i32) {
                 refaz_barra(h); // Chrome medido: as abas começam depois dos botões do Mac
             }
         }
-        if i.custom && dc_iniciar() {
+        // Discord novo: o GPUI desenha por DirectComposition por cima das filhas; a faixa vai solta por cima da janela
+        if i.custom && !phoenix && dc_iniciar() {
             // filha sem a superfície comum (desenha por DirectComposition), como a do próprio Chromium
             i.overlay = CreateWindowExW(WS_EX_NOREDIRECTIONBITMAP | WS_EX_NOACTIVATE, w!("MacJanelaBarra"), w!(""), WS_CHILD | WS_CLIPSIBLINGS, 0, 0, 1, 1, h, None, g_mod(), None).unwrap_or_default();
             i.filho = !i.overlay.0.is_null();
@@ -815,9 +841,7 @@ pub fn attach(h: HWND, mode: i32) {
         let mut ctl = 1u32;
         let mut cb = 4u32;
         let _ = RegGetValueW(HKEY_CURRENT_USER, w!("Software\\ShellProprio\\MacJanela"), w!("Controles"), RRF_RT_REG_DWORD, None, Some(&mut ctl as *mut _ as *mut _), Some(&mut cb));
-        // REAPER: os diálogos têm o tema escuro dele: fica só a barra do Mac
-        let own_theme = exe_name() == "reaper.exe";
-        if !i.custom && ctl != 0 && !own_theme && controles::is_dialog(h) {
+        if !i.custom && ctl != 0 && controles::is_dialog(h) && !dialogo_com_controles_nativos() {
             controles::style(h);
         }
         i.rgn = SIZE::default(); // refaz o recorte com tudo já decidido
@@ -831,6 +855,33 @@ pub fn attach(h: HWND, mode: i32) {
         conta(h, &format!("pegou (modo {mode}{})", if i.custom && !i.cromo { ", barra própria fora do Chromium" } else { "" }));
     }
 }
+// REAPER tem tema próprio. No PrintUI, as páginas do driver e as abas (às vezes
+// em várias linhas) precisam das mesmas métricas e pintura. Manter só a barra do Mac.
+fn dialogo_com_controles_nativos() -> bool {
+    match exe_name().as_str() {
+        "reaper.exe" | "printui.exe" => true,
+        "rundll32.exe" => std::env::args_os().nth(1).is_some_and(|arg| entrada_printui(&arg)),
+        _ => false,
+    }
+}
+
+fn entrada_printui(arg: &std::ffi::OsStr) -> bool {
+    let Some(nome) = std::path::Path::new(arg).file_name().and_then(|n| n.to_str()) else { return false };
+    matches!(nome.to_ascii_lowercase().as_str(),
+        "printui.dll,printuientry" | "printui.dll,printuientryw" |
+        "printui.dll,printuientrydpiaware" | "printui.dll,printuientrydpiawarew")
+}
+
+#[test]
+fn somente_entradas_da_folha_de_impressao() {
+    for arg in ["printui.dll,PrintUIEntryDPIAware", "printui.dll,PrintUIEntry", r"C:\Windows\System32\PRINTUI.DLL,PrintUIEntryW"] {
+        assert!(entrada_printui(arg.as_ref()));
+    }
+    for arg in ["shell32.dll,Control_RunDLL", "otherprintui.dll,PrintUIEntry", "printui.dll,Outra", "WacOSWindow32.dll,WacOSHost"] {
+        assert!(!entrada_printui(arg.as_ref()));
+    }
+}
+
 /// todos os itens de cima do menu têm texto (o "ícone" do documento das janelas MDI maximizadas, só imagem, conta)
 unsafe fn menu_com_texto(m: HMENU) -> bool {
     let n = GetMenuItemCount(m);
@@ -853,6 +904,16 @@ pub unsafe fn detach(h: HWND, ip: *mut Info) {
     let i = &mut *ip;
     conta(h, "soltou");
     let _ = botoes_winui(h, false);
+    unsafe extern "system" fn limpa_entrada(c: HWND, _: LPARAM) -> BOOL {
+        crate::guarda(FALSE, || {
+            if class_name(c) == "InputNonClientPointerSource" {
+                let _ = RemoveWindowSubclass(c, Some(entrada_proc), ENTRADA_ID);
+                let _ = SetWindowRgn(c, None, true);
+            }
+            TRUE
+        })
+    }
+    let _ = EnumChildWindows(h, Some(limpa_entrada), LPARAM(0));
     controles::unstyle(h);
     for th in [&mut i.th_grupo, &mut i.th_seta] {
         if *th != 0 {
@@ -1445,6 +1506,54 @@ unsafe extern "system" fn topo_atrasado(ov: HWND, _: u32, id: usize, _: u32) {
         let _ = SetWindowPos(ov, HWND_TOP, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     })
 }
+const ENTRADA_ID: usize = SUBCLASS_ID + 1;
+
+fn entrada_faixas(i: &Info, ov: &RECT) -> (i32, i32) {
+    let sc = scale(i.owner);
+    let w_ = (ov.right - ov.left).max(0);
+    let l = if patch_left(i) > 0.0 { (patch_left(i) * sc).ceil() as i32 } else { 0 };
+    let r = if lights_right(i) && patch_r(i) > 0.0 { (patch_r(i) * sc).ceil() as i32 } else { 0 };
+    (l.clamp(0, w_), r.clamp(0, w_))
+}
+
+unsafe extern "system" fn entrada_proc(e: HWND, m: u32, w_: WPARAM, l: LPARAM, _id: usize, owner_raw: usize) -> LRESULT {
+    crate::guarda(LRESULT(0), || {
+        let owner = HWND(owner_raw as *mut _);
+        match m {
+            WM_NCHITTEST => {
+                if let Some(i) = info_subclass(owner) {
+                    if i.custom && !i.recusa && !i.overlay.0.is_null() && visible(i.overlay) {
+                        let pt = POINT { x: get_x_lparam(l), y: get_y_lparam(l) };
+                        let ov = win_rect(i.overlay);
+                        if pt.y >= ov.top && pt.y < ov.bottom && pt.x >= ov.left && pt.x < ov.right {
+                            let (pl, pr) = entrada_faixas(i, &ov);
+                            if (pl > 0 && pt.x < ov.left + pl) || (pr > 0 && pt.x >= ov.right - pr) {
+                                regiao_da_entrada(i, e);
+                                return LRESULT(HTTRANSPARENT as isize);
+                            }
+                        }
+                    }
+                }
+                DefSubclassProc(e, m, w_, l)
+            }
+            WM_WINDOWPOSCHANGED => {
+                let r = DefSubclassProc(e, m, w_, l);
+                if let Some(i) = info_subclass(owner) {
+                    if i.custom && i.filho && !i.recusa && !i.overlay.0.is_null() && visible(i.overlay) {
+                        regiao_da_entrada(i, e);
+                    }
+                }
+                r
+            }
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(e, Some(entrada_proc), ENTRADA_ID);
+                DefSubclassProc(e, m, w_, l)
+            }
+            _ => DefSubclassProc(e, m, w_, l),
+        }
+    })
+}
+
 /// a faixa filha está acima das filhas do app que desenham. A "InputNonClientPointerSource" do WinUI (WhatsApp) só
 /// recebe o mouse da barra e não desenha nada: fica por cima sem brigar (o WinUI a põe no topo de novo a cada troca), e
 /// a região dela deixa de fora o canto dos botões do Mac, para o clique neles chegar à faixa
@@ -1464,6 +1573,12 @@ pub fn faixa_no_topo(i: &mut Info) -> bool {
         if c != i.overlay {
             return false;
         }
+        if !i.cromo {
+            let next = GetWindow(i.overlay, GW_HWNDNEXT).unwrap_or_default();
+            if !next.0.is_null() && class_name(next) == "InputNonClientPointerSource" {
+                entradas.push(next);
+            }
+        }
         for e in entradas {
             regiao_da_entrada(i, e);
         }
@@ -1471,17 +1586,28 @@ pub fn faixa_no_topo(i: &mut Info) -> bool {
     }
 }
 unsafe fn regiao_da_entrada(i: &mut Info, e: HWND) {
+    if !GetWindowSubclass(e, Some(entrada_proc), ENTRADA_ID, None).as_bool() {
+        let _ = SetWindowSubclass(e, Some(entrada_proc), ENTRADA_ID, i.owner.0 as usize);
+    }
     let (er, ov) = (win_rect(e), win_rect(i.overlay));
-    let sc = scale(i.owner);
-    // o canto dos botões do Mac (e do grupo levado para depois deles), em coordenadas da janela de entrada
-    let fora = RECT { left: ov.left - er.left, top: ov.top - er.top, right: ov.left - er.left + (patch_left(i) * sc).ceil() as i32, bottom: ov.bottom - er.top };
-    // o WinUI repõe a região da janela dele a qualquer momento sem mudar a chave, e o recorte sumia até a janela mudar
-    // de tamanho (botões do Mac visíveis mas mortos; IggY, Discord). Compara com a região que a janela tem agora: igual,
-    // não mexe (nada de SetWindowRgn a cada pintura da faixa); diferente ou sem região, põe de novo
+    if er.right <= er.left || er.bottom <= er.top {
+        return;
+    }
+    let (pl, pr) = entrada_faixas(i, &ov);
     let rg = CreateRectRgn(0, 0, er.right - er.left, er.bottom - er.top);
-    let tira = CreateRectRgn(fora.left, fora.top, fora.right, fora.bottom);
-    let _ = CombineRgn(rg, rg, tira, RGN_DIFF);
-    let _ = DeleteObject(tira);
+    let sub = |l: i32, t: i32, r: i32, b: i32| {
+        if r > l && b > t {
+            let tira = CreateRectRgn(l, t, r, b);
+            let _ = CombineRgn(rg, rg, tira, RGN_DIFF);
+            let _ = DeleteObject(tira);
+        }
+    };
+    if pl > 0 {
+        sub(ov.left - er.left, ov.top - er.top, ov.left - er.left + pl, ov.bottom - er.top);
+    }
+    if pr > 0 {
+        sub(ov.right - er.left - pr, ov.top - er.top, ov.right - er.left, ov.bottom - er.top);
+    }
     let atual = CreateRectRgn(0, 0, 0, 0);
     let igual = GetWindowRgn(e, atual) != GDI_REGION_TYPE(0) && EqualRgn(atual, rg).as_bool();
     let _ = DeleteObject(atual);

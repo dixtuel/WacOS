@@ -55,6 +55,8 @@ const NOT_GAMES: &[&str] = &[
     "epicgameslauncher.exe", "explorer.exe", "applicationframehost.exe", "riot client.exe", "riotclientux.exe", "riotclientuxrender.exe", "riotclientservices.exe", "eadesktop.exe", "ealauncher.exe", "upc.exe", "ubisoftconnect.exe",
     "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe",
     "battle.net.exe", "galaxyclient.exe", "rockstarlauncher.exe", "epicwebhelper.exe", "hoyoplay.exe",
+    // MyDockFinder também é distribuído pelo Steam. Suas janelas e o Launchpad são parte da mesa.
+    "dock_64.exe", "mydock.exe", "dockmod.exe", "dockmod64.exe",
     // o Wallpaper Engine fica em steamapps\common, mas é app de papel de parede: com a janela dele na frente o modo jogo
     // ligava e o vidro real ficava fosco (PR #262)
     "wallpaperui.exe", "wallpaper32.exe", "wallpaper64.exe", "webwallpaper32.exe", "webwallpaper64.exe",
@@ -386,10 +388,23 @@ pub fn minimizar_para(alvo: HWND) {
     }
     let monitor = unsafe { MonitorFromWindow(alvo, MONITOR_DEFAULTTONEAREST) };
     let Some(game) = fullscreen_window_on_monitor(pid, monitor) else { return };
+    // Tela cheia exclusiva (ou "sempre em cima") não larga a tela só com outro app ativado: minimiza, como sempre. O sem
+    // borda comum fica: a outra janela o cobre, como no Alt+Tab do Windows. Minimizar fazia o jogo refazer a tela na volta
+    // (às vezes do tamanho errado, ou sem voltar)
+    let em_cima = unsafe { GetWindowLongW(game, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 != 0;
+    if !em_cima && EXCLUSIVE_WINDOW.load(Ordering::Relaxed) != game.0 as isize {
+        return;
+    }
     if unsafe { ShowWindowAsync(game, SW_SHOWMINNOACTIVE).as_bool() } {
         FULLSCREEN_WINDOW.store(game.0 as isize, Ordering::Relaxed);
         log!("game mode: requested minimizing {} to switch apps", s().name);
     }
+}
+
+/// a janela é do jogo do modo jogo
+pub fn e_do_jogo(h: HWND) -> bool {
+    let pid = GAME_PID.load(Ordering::Relaxed);
+    pid != 0 && window_pid(h) == pid
 }
 
 pub fn na_frente() -> bool {
@@ -411,6 +426,13 @@ pub fn use_windows_switcher(prefer_mac_for_games: bool) -> bool {
 mod switching_tests {
     use super::*;
     use comum::windows::core::w;
+
+    #[test]
+    fn steam_desktop_dock_processes_are_excluded_from_game_detection() {
+        for exe in ["dock_64.exe", "mydock.exe", "dockmod.exe", "dockmod64.exe"] {
+            assert!(NOT_GAMES.contains(&exe));
+        }
+    }
 
     #[test]
     fn prefers_the_minimized_game_over_its_launcher() {

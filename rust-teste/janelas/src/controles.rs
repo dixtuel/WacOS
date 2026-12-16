@@ -96,6 +96,7 @@ const NM_CUSTOMDRAW_: u32 = (-12i32) as u32;
 const CDDS_PREPAINT: u32 = 1;
 const CDDS_ITEMPREPAINT: u32 = 0x10001;
 const CDRF_DODEFAULT: isize = 0;
+const CDRF_NEWFONT: isize = 2;
 const CDRF_SKIPDEFAULT: isize = 4;
 const CDRF_NOTIFYITEMDRAW: isize = 0x20;
 const TBCD_THUMB: usize = 2;
@@ -1458,6 +1459,16 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM, _: us
                         let _ = EndPaint(h, &ps);
                         return LRESULT(0);
                     }
+                    // msinfo32.exe repinta o fundo do diálogo (#32770) com COLOR_BTNFACE no WM_PAINT,
+                    // deixando a barra "Find" e o divisor brancos mesmo com WM_ERASEBKGND escuro.
+                    if crate::mj::exe_name() == "msinfo32.exe" {
+                        let mut ps = PAINTSTRUCT::default();
+                        let dc = BeginPaint(h, &mut ps);
+                        FillRect(dc, &ps.rcPaint, brush(base_of(h)));
+                        paint_groups(h, dc);
+                        let _ = EndPaint(h, &ps);
+                        return LRESULT(0);
+                    }
                 }
                 WM_ERASEBKGND => {
                     let dc = HDC(w_.0 as *mut _);
@@ -1513,6 +1524,19 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM, _: us
             return DefSubclassProc(h, m, w_, l);
         }
         if typ == T_EDIT || typ == T_LIST {
+            if typ == T_LIST && m == WM_NOTIFY && dark() {
+                let nm = &*(l.0 as *const Nmhdr);
+                if nm.code == NM_CUSTOMDRAW_ && class_of(nm.from) == "SysHeader32" {
+                    let cd = &*(l.0 as *const NmCustomDraw);
+                    if cd.stage == CDDS_PREPAINT {
+                        return LRESULT(CDRF_NOTIFYITEMDRAW);
+                    }
+                    if cd.stage == CDDS_ITEMPREPAINT {
+                        SetTextColor(cd.hdc, COLORREF(colors().text));
+                        return LRESULT(CDRF_NEWFONT);
+                    }
+                }
+            }
             if m == WM_NCPAINT {
                 let r = DefSubclassProc(h, m, w_, l);
                 paint_field_frame(h);
@@ -1622,6 +1646,13 @@ fn sub(h: HWND, typ: usize) {
 
 pub fn is_dialog(h: HWND) -> bool {
     class_of(h) == "#32770"
+}
+pub fn styled_bg(h: HWND) -> Option<u32> {
+    if is_dialog(h) && unsafe { !GetPropW(h, w!("MacCtl")).0.is_null() } {
+        Some(base_of(h))
+    } else {
+        None
+    }
 }
 pub fn is_alert(h: HWND) -> bool {
     has_alert(h)

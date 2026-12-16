@@ -57,6 +57,7 @@ struct App {
     edit: HWND,
     path: String,
     plain: bool,
+    encoding: TextEncoding,
     btns: Vec<(B, RectF)>,
     hover: i32,
     spacing: f32,
@@ -210,28 +211,73 @@ fn layout() {
 fn ext_lower(p: &str) -> String {
     std::path::Path::new(p).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default()
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum TextEncoding {
+    Utf8,
+    #[default]
+    Utf8Bom,
+    Utf16Le,
+}
+impl TextEncoding {
+    fn detect(prefix: &[u8]) -> Self {
+        if prefix.starts_with(&[0xff, 0xfe]) {
+            Self::Utf16Le
+        } else if prefix.starts_with(&[0xef, 0xbb, 0xbf]) {
+            Self::Utf8Bom
+        } else {
+            Self::Utf8
+        }
+    }
+    fn bom(self) -> &'static [u8] {
+        match self {
+            Self::Utf8 => &[],
+            Self::Utf8Bom => &[0xef, 0xbb, 0xbf],
+            Self::Utf16Le => &[0xff, 0xfe],
+        }
+    }
+    fn format(self) -> u32 {
+        match self {
+            Self::Utf16Le => SF_TEXT | SF_UNICODE,
+            _ => SF_TEXT | SF_USECODEPAGE | (65001 << 16),
+        }
+    }
+}
+
+#[test]
+fn plain_text_encoding_round_trip() {
+    for enc in [TextEncoding::Utf8, TextEncoding::Utf8Bom, TextEncoding::Utf16Le] {
+        let mut bytes = enc.bom().to_vec();
+        bytes.extend_from_slice(if enc == TextEncoding::Utf16Le { &[0x2d, 0x4e] } else { &[0xe4, 0xb8, 0xad] });
+        let detected = TextEncoding::detect(&bytes[..bytes.len().min(3)]);
+        assert_eq!(detected, enc);
+        assert_eq!(detected.format(), enc.format());
+        assert_eq!(TextEncoding::detect(enc.bom()), enc);
+    }
+    assert_eq!(TextEncoding::detect(b"x"), TextEncoding::Utf8);
+    assert_eq!(TextEncoding::Utf16Le.format(), SF_TEXT | SF_UNICODE);
+}
+
 fn load_file(p: &str) -> bool {
     unsafe {
         let w_ = wz(p);
         let Ok(f) = CreateFileW(pc(&w_), FILE_GENERIC_READ.0, FILE_SHARE_READ | FILE_SHARE_WRITE, None, OPEN_EXISTING, FILE_FLAGS_AND_ATTRIBUTES(0), None) else { return false };
         let plain = ext_lower(p) != "rtf";
-        let mut fmt = if plain { SF_TEXT | SF_USECODEPAGE | (65001 << 16) } else { SF_RTF };
+        let mut encoding = TextEncoding::default();
         if plain {
-            let mut bom = [0u8; 2];
+            let mut prefix = [0u8; 3];
             let mut n = 0u32;
-            if ReadFile(f, Some(&mut bom), Some(&mut n), None).is_err() {
+            if ReadFile(f, Some(&mut prefix), Some(&mut n), None).is_err() {
                 let _ = CloseHandle(f);
                 return false;
             }
-            if n == 2 && bom == [0xFF, 0xFE] {
-                fmt = SF_TEXT | SF_UNICODE;
-            } else {
-                if SetFilePointer(f, 0, None, FILE_BEGIN) == u32::MAX {
-                    let _ = CloseHandle(f);
-                    return false;
-                }
+            encoding = TextEncoding::detect(&prefix[..n as usize]);
+            // O RichEdit recebe só o conteúdo. O BOM é gravado separadamente ao salvar.
+            if SetFilePointer(f, encoding.bom().len() as i32, None, FILE_BEGIN) == u32::MAX {
+                let _ = CloseHandle(f);
+                return false;
             }
         }
+        let fmt = if plain { encoding.format() } else { SF_RTF };
         send(EM_SETTEXTMODE, if plain { TM_PLAINTEXT.0 } else { TM_RICHTEXT.0 } as usize, 0);
         let mut es = EDITSTREAM { dwCookie: f.0 as usize, dwError: 0, pfnCallback: Some(read_cb) };
         send(EM_STREAMIN, fmt as usize, &mut es as *mut _ as isize);
@@ -241,6 +287,7 @@ fn load_file(p: &str) -> bool {
             return false;
         }
         a().plain = plain;
+        a().encoding = encoding;
         a().path = p.to_string();
         apply_theme();
         send(EM_SETMODIFY, 0, 0);
@@ -273,14 +320,16 @@ fn save_to(p: &str) -> bool {
             return false;
         };
         let rtf = ext_lower(p) == "rtf";
+        let encoding = a().encoding;
+        let bom = encoding.bom();
         let mut bom_ok = true;
-        if !rtf {
+        if !rtf && !bom.is_empty() {
             let mut wr = 0u32;
-            bom_ok = WriteFile(f, Some(&[0xEF, 0xBB, 0xBF]), Some(&mut wr), None).is_ok() && wr == 3;
+            bom_ok = WriteFile(f, Some(bom), Some(&mut wr), None).is_ok() && wr as usize == bom.len();
         }
         let mut es = EDITSTREAM { dwCookie: f.0 as usize, dwError: 0, pfnCallback: Some(write_cb) };
         if bom_ok {
-            send(EM_STREAMOUT, if rtf { SF_RTF } else { SF_TEXT | SF_USECODEPAGE | (65001 << 16) } as usize, &mut es as *mut _ as isize);
+            send(EM_STREAMOUT, if rtf { SF_RTF } else { encoding.format() } as usize, &mut es as *mut _ as isize);
         }
         let stream_ok = bom_ok && es.dwError == 0;
         let flush_ok = FlushFileBuffers(f).is_ok();

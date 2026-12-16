@@ -12,6 +12,14 @@ pub static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
 pub fn reduce_motion() -> bool {
     REDUCE_MOTION.load(Ordering::Relaxed)
 }
+/// Ajustes > Mesa e Dock > Área de Trabalho > Animar transições entre áreas de trabalho (`animar_espacos`, padrão "1")
+pub static WORKSPACE_ANIMS: AtomicBool = AtomicBool::new(true);
+pub fn workspace_anims_enabled(setting_val: &str, reduce: bool) -> bool {
+    setting_val.trim() != "0" && !reduce
+}
+pub fn workspace_anims() -> bool {
+    WORKSPACE_ANIMS.load(Ordering::Relaxed) && !reduce_motion()
+}
 pub const PANEL_OUT_MS: f64 = 150.0;
 /// Ajustes > Mesa e Dock > Velocidade das animações (anim_velocidade, em %: 100 = como sempre, 50 = na metade do tempo,
 /// 200 = no dobro): multiplica a duração do gênio/escala e das animações de abrir, fechar e ampliar janelas. Com Reduzir
@@ -403,5 +411,20 @@ mod spring_motion_tests {
         assert_eq!(v, 0.5);
         assert_eq!(s.velocity, 0.0);
         assert!(s.is_settled());
+    }
+}
+
+#[cfg(test)]
+mod anim_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_anims_enabled_respects_setting_and_reduce_motion() {
+        assert!(workspace_anims_enabled("1", false));
+        assert!(workspace_anims_enabled("", false));
+        assert!(!workspace_anims_enabled("0", false));
+        assert!(!workspace_anims_enabled(" 0 ", false));
+        assert!(!workspace_anims_enabled("1", true));
+        assert!(!workspace_anims_enabled("0", true));
     }
 }

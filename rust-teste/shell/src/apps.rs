@@ -407,6 +407,21 @@ const CHROME_STABLE: &str = r"\google\chrome\application\chrome.exe";
 fn chrome_install(exe: &str) -> &str {
     if exe.ends_with(CHROME_STABLE) { CHROME_STABLE } else { exe }
 }
+/// a web app (PWA) installed by the browser: the window belongs to chrome.exe/msedge.exe, but it is another app, with its
+/// own icon and name. Chrome and the like use "Chrome._crx_<id>"; Edge installs a package ("...!App")
+fn app_da_web(id: &str, exe: &str) -> bool {
+    let exe = lower(exe);
+    if !id.starts_with("aumid:") || !is_shared_browser_exe(&exe) {
+        return false;
+    }
+    let id = lower(id);
+    id.contains("._crx_") || id.contains("._app_") || (base_name(&exe) == "msedge.exe" && id.contains('!') && !id.contains("microsoftedge"))
+}
+/// the name is still the .exe's ("chrome"): the real one comes later, from a thread
+fn nome_provisorio(a: &App) -> bool {
+    let e = lower(base_name(&a.exe));
+    a.name.is_empty() || lower(&a.name) == e.strip_suffix(".exe").unwrap_or(&e)
+}
 /// uma propriedade de texto da janela (AppUserModel)
 fn window_property(h: HWND, key: &PROPERTYKEY) -> String {
     unsafe {
@@ -1005,6 +1020,12 @@ pub fn refresh() -> bool {
                         if a.pinned {
                             save();
                         }
+                        if app_da_web(&a.id, &a.exe) {
+                            // with the right name, the icon chosen by the user or the theme's one can be found
+                            a.icon.clear();
+                            a.mac = false;
+                            crate::dock::apps_changed(&[id2.clone()]);
+                        }
                         crate::dock::update();
                     }
                 }));
@@ -1450,6 +1471,11 @@ pub fn reload_icons() {
     notificacoes::icons_changed();
 }
 fn pack_icon_for(a: &App) -> String {
+    // PWA: the theme icon (or the user's) only by its own name; by the .exe they all became Google Chrome
+    let web = app_da_web(&a.id, &a.exe);
+    if web && nome_provisorio(a) {
+        return String::new();
+    }
     // ícone escolhido pelo usuário vem antes de tudo
     let own = custom_icon(if a.finder { "Finder" } else { &a.name }, if a.finder { "" } else if a.exe.is_empty() { &a.id } else { &a.exe });
     if !own.is_empty() {
@@ -1520,7 +1546,7 @@ fn pack_icon_for(a: &App) -> String {
     }
     // issue #84: navegadores feitos sobre o Chromium (Helium, Chromium, Ungoogled...) também se chamam chrome.exe e
     // ganhavam o ícone do Google Chrome. O chrome.exe só vale como Chrome dentro de uma pasta do Google.
-    if norm(&exe_base) == "chrome" && !lower(&a.exe).contains("\\google\\") {
+    if web || (norm(&exe_base) == "chrome" && !lower(&a.exe).contains("\\google\\")) {
         exe_base.clear();
     }
     // PR #277: os nossos apps (WacOS<App>.exe) têm o nome na língua do WacOS ("Danh bạ", "Lembretes"), que não é o nome
@@ -1597,7 +1623,7 @@ pub fn ensure_icon(a: &mut App, px: i32) {
         (a.iw, a.ih, a.icon, a.mac) = (i.w, i.h, i.px, false);
         return;
     }
-    let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
+    let img = ui::shell_image(&a.launch, px, true).or_else(|| ui::shell_image(&a.launch, px, false)).or_else(|| if app_da_web(&a.id, &a.exe) { a.wins.iter().find_map(|w| crate::espacos::icon_px(w.hwnd)) } else { None }).or_else(|| if a.exe.is_empty() { None } else { ui::shell_image(&a.exe, px, true) });
     if let Some(mut i) = img {
         ui::trim_to_square(&mut i);
         (a.iw, a.ih, a.icon) = (i.w, i.h, i.px);
@@ -2053,80 +2079,99 @@ fn heal(a: &mut App) -> bool {
     true
 }
 /// abrir mexe com o disco e com o ativador: tudo numa thread com uma cópia do app (issue #32)
-// espera_abrir (issues #268 e #254): o app aberto pelo Spotlight/atalho aparecia na frente por um instante e voltava
-// para trás (o Windows devolvia a frente ao app de antes quando o Spotlight sumia, ou o app nem ganhava a frente quando
-// abria por outro processo). Ao abrir: a primeira janela de app que aparecer nos próximos 8 s fica na frente por 1,5 s.
+// A recuperação do Spotlight só devolve a frente a uma janela que já a recebeu
+// durante a abertura. Uma janela apenas mostrada em segundo plano não é candidata.
 static ABRINDO: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-static ABRIU: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
-static ABRIU_EM: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static ABRINDO_EV: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static FOCUS_SWITCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
-    use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
-    let h = HWND(ABRIU.load(Ordering::Relaxed) as *mut c_void);
-    let clicou = GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0;
-    if h.0.is_null() || !IsWindow(h).as_bool() || !IsWindowVisible(h).as_bool() || IsIconic(h).as_bool() || clicou
-        || GetTickCount64() - ABRIU_EM.load(Ordering::Relaxed) > 3000
-    {
-        let _ = KillTimer(None, id);
-        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
-        return;
-    }
-    let fg = GetForegroundWindow();
-    let (mut pa, mut pf) = (0u32, 0u32);
-    GetWindowThreadProcessId(h, Some(&mut pa));
-    if !fg.0.is_null() {
-        GetWindowThreadProcessId(fg, Some(&mut pf));
-    }
-    if fg == h || pf == pa {
-        return; // na frente (ou outra janela dele, como a principal depois da de abertura)
-    }
-    let mut c = [0u16; 64];
-    let n = if fg.0.is_null() { 0 } else { GetClassNameW(fg, &mut c) };
-    let cls = String::from_utf16_lossy(&c[..n.max(0) as usize]);
-    if !fg.0.is_null() && shell::nossa(fg) && GetAncestor(fg, GA_ROOT) == fg && IsWindowVisible(fg).as_bool() && !cls.starts_with("ShellSpotlight") {
-        return; // um painel nosso aberto depois (menu, Launchpad): fica
-    }
-    if ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
-        return; // The user already selected a different window.
-    }
-    log!("apps: o app aberto foi para trás (frente: {cls}); trazendo de volta");
-    let _ = KillTimer(None, id);
-    shell::traz_pra_frente(h);
+static ENTRADA_ABRIR: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+#[derive(Clone, Copy)]
+struct VigiaAbertura {
+    timer: usize,
+    h: HWND,
+    entrada: u32,
+    inicio: u64,
+    switches: u64,
 }
-unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, obj: i32, _: i32, _: u32, _: u32) {
+impl VigiaAbertura {
+    fn vigente(self, agora: u64, entrada: Option<u32>, switches: u64) -> bool {
+        self.switches == switches && agora - self.inicio <= 3000 && entrada == Some(self.entrada)
+    }
+}
+thread_local! {
+    static VIGIA: std::cell::Cell<Option<VigiaAbertura>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn launch_retry_stops_after_input_switch_or_timeout() {
+    let v = VigiaAbertura { timer: 1, h: HWND::default(), entrada: 99, inicio: 100, switches: 2 };
+    assert!(v.vigente(3100, Some(99), 2));
+    assert!(!v.vigente(200, Some(100), 2));
+    assert!(!v.vigente(200, None, 2));
+    assert!(!v.vigente(200, Some(99), 3));
+    assert!(!v.vigente(3101, Some(99), 2));
+}
+
+fn ultima_entrada() -> Option<u32> {
+    use comum::windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+    let mut info = LASTINPUTINFO { cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32, ..Default::default() };
+    unsafe { GetLastInputInfo(&mut info) }.as_bool().then_some(info.dwTime)
+}
+
+unsafe extern "system" fn vigia_abriu(_: HWND, _: u32, id: usize, _: u32) {
+    let Some(vigia) = VIGIA.get() else { return };
+    if id != vigia.timer {
+        return;
+    }
+    let h = vigia.h;
+    let fg = GetForegroundWindow();
+    let vigente = vigia.vigente(GetTickCount64(), ultima_entrada(), FOCUS_SWITCHES.load(Ordering::SeqCst))
+        && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool();
+    if vigente && fg == h {
+        return;
+    }
+    let _ = KillTimer(None, id);
+    VIGIA.set(None);
+    if vigente && shell::nossa(fg) && shell::class_name(fg).starts_with("ShellSpotlight") {
+        let _ = SetForegroundWindow(h);
+    }
+}
+unsafe extern "system" fn abriu_janela(_: comum::windows::Win32::UI::Accessibility::HWINEVENTHOOK, _: u32, h: HWND, _: i32, _: i32, _: u32, evento: u32) {
     let switches = FOCUS_SWITCHES.load(Ordering::SeqCst);
-    let launch_started_at = ABRINDO.load(Ordering::SeqCst);
-    if obj != OBJID_WINDOW.0 || h.0.is_null() || launch_started_at == 0 {
+    let inicio = ABRINDO.load(Ordering::SeqCst);
+    if inicio == 0 || h.0.is_null() || (evento.wrapping_sub(inicio as u32) as i32) < 0 {
         return;
     }
-    if GetTickCount64() - launch_started_at > 8000 {
-        ABRINDO.store(0, Ordering::Relaxed);
+    let entrada = ENTRADA_ABRIR.load(Ordering::Relaxed);
+    if GetTickCount64() - inicio > 8000 || ultima_entrada() != Some(entrada) {
+        let _ = ABRINDO.compare_exchange(inicio, 0, Ordering::Relaxed, Ordering::Relaxed);
         return;
     }
-    if GetAncestor(h, GA_ROOT) != h || shell::nossa(h) || !is_taskbar_window(h) {
+    if GetForegroundWindow() != h || GetAncestor(h, GA_ROOT) != h || !is_taskbar_window(h) {
         return;
     }
-    if ABRINDO.compare_exchange(launch_started_at, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+    if ABRINDO.compare_exchange(inicio, 0, Ordering::Relaxed, Ordering::Relaxed).is_err() {
         return;
     }
-    ABRIU.store(h.0 as isize, Ordering::Relaxed);
-    if FOCUS_SWITCHES.load(Ordering::SeqCst) != switches {
-        let _ = ABRIU.compare_exchange(h.0 as isize, 0, Ordering::Relaxed, Ordering::Relaxed);
-        return;
+    let timer = SetTimer(None, 0, 100, Some(vigia_abriu));
+    if timer != 0 {
+        VIGIA.set(Some(VigiaAbertura { timer, h, entrada, inicio: GetTickCount64(), switches }));
     }
-    ABRIU_EM.store(GetTickCount64(), Ordering::Relaxed);
-    SetTimer(None, 0, 100, Some(vigia_abriu));
 }
 pub fn espera_abrir() {
     use comum::windows::Win32::UI::Accessibility::SetWinEventHook;
-    ABRINDO.store(unsafe { GetTickCount64() }, Ordering::Relaxed);
+    if let Some(vigia) = VIGIA.take() {
+        unsafe { let _ = KillTimer(None, vigia.timer); }
+    }
+    cancel_launch_focus();
+    let Some(entrada) = ultima_entrada() else { return };
+    ENTRADA_ABRIR.store(entrada, Ordering::Relaxed);
+    ABRINDO.store(unsafe { GetTickCount64() }, Ordering::SeqCst);
     if ABRINDO_EV.load(Ordering::Relaxed) == 0 {
-        let ev = unsafe { SetWinEventHook(EVENT_OBJECT_SHOW, EVENT_OBJECT_SHOW, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
+        let ev = unsafe { SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
         ABRINDO_EV.store(ev.0 as isize, Ordering::Relaxed);
-        // os apps com a animação de abrir (Terminal, Calculadora, Monitor...) aparecem escondidos (DWMWA_CLOAK) e só
-        // depois descobrem: no EVENT_OBJECT_SHOW a janela ainda está escondida e o is_taskbar_window recusa. Sem ouvir o
-        // EVENT_OBJECT_UNCLOAKED, o app aberto pelo Dock ou pelo Spotlight ficava atrás da janela da frente
+        // A janela em primeiro plano ainda pode estar oculta durante a animação de abertura.
         unsafe { SetWinEventHook(EVENT_OBJECT_UNCLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(abriu_janela), 0, 0, WINEVENT_OUTOFCONTEXT | shell::sem_proprio()) };
     }
 }
@@ -2134,7 +2179,6 @@ pub fn espera_abrir() {
 pub fn cancel_launch_focus() {
     ABRINDO.store(0, Ordering::SeqCst);
     FOCUS_SWITCHES.fetch_add(1, Ordering::SeqCst);
-    ABRIU.store(0, Ordering::Relaxed);
 }
 
 pub fn launch(a: &mut App, args: &str) {
@@ -2795,6 +2839,23 @@ mod dock_match_tests {
         assert!(icon_exe_from_metadata("Browser.WebMail", r"C:\Browser\msedge_proxy.exe").is_empty());
         assert!(icon_exe_from_metadata("Broken.Shortcut", "not-a-path.exe").is_empty());
         assert_eq!(custom_keys("Word", &icon_exe_from_metadata("Unknown", "")), vec!["Word"]);
+    }
+
+    #[test]
+    fn pwas_are_not_the_browser() {
+        let chrome = r"c:\program files\google\chrome\application\chrome.exe";
+        let edge = r"c:\program files (x86)\microsoft\edge\application\msedge.exe";
+        assert!(app_da_web("aumid:chrome._crx_webapp", chrome));
+        assert!(app_da_web("aumid:www.example.com-12345678_abcdefghjkmnp!app", edge));
+        assert!(!app_da_web("aumid:chrome", chrome));
+        assert!(!app_da_web("aumid:chrome.userdata.profile1", chrome));
+        assert!(!app_da_web("aumid:msedge", edge));
+        assert!(!app_da_web("aumid:microsoft.microsoftedge.stable_8wekyb3d8bbwe!app", edge));
+        assert!(!app_da_web("aumid:mozilla.firefox_n80bbvh6b1yt2!app", r"c:\program files\windowsapps\firefox\firefox.exe"));
+        let mut a = App { id: "aumid:chrome._crx_x".into(), exe: chrome.into(), name: "chrome".into(), ..Default::default() };
+        assert!(nome_provisorio(&a));
+        a.name = "Outlook (PWA)".into();
+        assert!(!nome_provisorio(&a));
     }
 
     #[test]

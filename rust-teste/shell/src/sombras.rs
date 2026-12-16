@@ -5,13 +5,17 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Dwm::*;
 use comum::windows::Win32::Graphics::Gdi::*;
+use comum::windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
+use comum::windows::Win32::System::Threading::GetCurrentProcessId;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::HiDpi::GetDpiForWindow;
+use comum::windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
@@ -110,7 +114,9 @@ impl Sombra {
             return;
         }
         let o = self.owner;
-        if !IsWindow(o).as_bool() || !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || IsZoomed(o).as_bool() {
+        let mut cloaked = 0u32;
+        let _ = DwmGetWindowAttribute(o, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+        if !IsWindow(o).as_bool() || !IsWindowVisible(o).as_bool() || IsIconic(o).as_bool() || IsZoomed(o).as_bool() || cloaked != 0 {
             let _ = ShowWindow(self.wnd, SW_HIDE);
             return;
         }
@@ -180,11 +186,24 @@ impl Sombra {
 
 struct S {
     sombras: HashMap<isize, Sombra>,
-    hooks: [HWINEVENTHOOK; 3],
+    hooks: [HWINEVENTHOOK; 4],
+    vdm: Option<IVirtualDesktopManager>,
+    enum_active_guid: Option<GUID>,
+    hidden_ext_sombras: HashMap<isize, isize>,
+    switching_until: Option<Instant>,
+    resync_timer: usize,
 }
 static SS: Global<Option<S>> = Global::new(None);
 fn s() -> &'static mut S {
-    SS.get().get_or_insert_with(|| S { sombras: HashMap::new(), hooks: [HWINEVENTHOOK::default(); 3] })
+    SS.get().get_or_insert_with(|| S {
+        sombras: HashMap::new(),
+        hooks: [HWINEVENTHOOK::default(); 4],
+        vdm: None,
+        enum_active_guid: None,
+        hidden_ext_sombras: HashMap::new(),
+        switching_until: None,
+        resync_timer: 0,
+    })
 }
 
 const FORA: [&str; 9] = ["Shell_TrayWnd", "ArquivosJanela", "AjustesJanela", "MonitorAtividadeJanela", "TerminalMacJanela", "CalculadoraJanela", "NotasJanela", "NotasRapidaJanela", "MacJanelaBarra"];
@@ -255,16 +274,73 @@ fn eligible(h: HWND) -> bool {
         r.right - r.left >= 200 && r.bottom - r.top >= 120
     }
 }
+fn ensure_vdm(st: &mut S) {
+    if st.vdm.is_none() {
+        st.vdm = unsafe { CoCreateInstance(&VirtualDesktopManager, None, CLSCTX_ALL).ok() };
+    }
+}
+
+fn guid_from_bytes(b: [u8; 16]) -> GUID {
+    GUID::from_values(
+        u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+        u16::from_le_bytes([b[4], b[5]]),
+        u16::from_le_bytes([b[6], b[7]]),
+        [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]],
+    )
+}
+
+fn window_on_active_desktop(win_guid: Option<GUID>, active_guid: Option<GUID>, vdm_on_cur: Option<bool>) -> Option<bool> {
+    if let (Some(g), Some(cur)) = (win_guid.filter(|g| *g != GUID::zeroed()), active_guid) {
+        return Some(g == cur);
+    }
+    vdm_on_cur
+}
+
+fn is_on_current_desktop(vdm: Option<&IVirtualDesktopManager>, active_guid: Option<GUID>, h: HWND) -> Option<bool> {
+    let vdm = vdm?;
+    let win_guid = unsafe { vdm.GetWindowDesktopId(h).ok() };
+    let vdm_on_cur = if win_guid.filter(|g| *g != GUID::zeroed()).is_some() && active_guid.is_some() {
+        None
+    } else {
+        unsafe { vdm.IsWindowOnCurrentVirtualDesktop(h).ok() }.map(|b| b.as_bool())
+    };
+    window_on_active_desktop(win_guid, active_guid, vdm_on_cur)
+}
+
+fn eligible_on_desktop(h: HWND, vdm: Option<&IVirtualDesktopManager>, active_guid: Option<GUID>) -> bool {
+    eligible(h) && should_keep_shadow_on_switch(true, is_on_current_desktop(vdm, active_guid, h))
+}
+
+fn external_shadow_class(cls: &[u16]) -> Option<&'static str> {
+    ["ArquivosSombra", "MacJanelaSombra"]
+        .into_iter()
+        .find(|name| cls.iter().copied().eq(name.encode_utf16()))
+}
+
+unsafe fn class_name_of(h: HWND) -> Option<&'static str> {
+    let mut cls = [0u16; 64];
+    let n = GetClassNameW(h, &mut cls);
+    external_shadow_class(&cls[..n.max(0) as usize])
+}
+
 fn active(h: HWND) -> bool {
     unsafe {
         let f = GetForegroundWindow();
         !f.0.is_null() && GetAncestor(f, GA_ROOTOWNER) == GetAncestor(h, GA_ROOTOWNER)
     }
 }
-fn handle(h: HWND) {
+
+fn handle_with_desktop(h: HWND, active_guid: Option<GUID>) {
     let st = s();
     let key = h.0 as isize;
     if !eligible(h) {
+        if let Some(mut x) = st.sombras.remove(&key) {
+            x.destroy();
+        }
+        return;
+    }
+    ensure_vdm(st);
+    if !should_keep_shadow_on_switch(true, is_on_current_desktop(st.vdm.as_ref(), active_guid, h)) {
         if let Some(mut x) = st.sombras.remove(&key) {
             x.destroy();
         }
@@ -279,11 +355,29 @@ fn handle(h: HWND) {
     x.dark = ui::dark();
     unsafe { x.update(active(h)) };
 }
+
+fn handle(h: HWND) {
+    if !eligible(h) {
+        if let Some(mut x) = s().sombras.remove(&(h.0 as isize)) {
+            x.destroy();
+        }
+        return;
+    }
+    let active_guid = crate::espacos::active_id().map(guid_from_bytes);
+    handle_with_desktop(h, active_guid);
+}
+
 fn update_all() {
     let st = s();
+    if st.sombras.is_empty() {
+        return;
+    }
+    let active_guid = crate::espacos::active_id().map(guid_from_bytes);
+    ensure_vdm(st);
+    let vdm = st.vdm.as_ref();
     st.sombras.retain(|&k, x| {
         let h = HWND(k as *mut _);
-        if !eligible(h) {
+        if !eligible_on_desktop(h, vdm, active_guid) {
             x.destroy();
             return false;
         }
@@ -293,20 +387,230 @@ fn update_all() {
         true
     });
 }
+
+struct ExtShadowScan {
+    only_visible: bool,
+    out: Vec<(HWND, &'static str)>,
+}
+
+unsafe extern "system" fn collect_ext_shadow_cb(h: HWND, l: LPARAM) -> BOOL {
+    let scan = &mut *(l.0 as *mut ExtShadowScan);
+    if scan.only_visible && !IsWindowVisible(h).as_bool() {
+        return TRUE;
+    }
+    let ex = WINDOW_EX_STYLE(GetWindowLongW(h, GWL_EXSTYLE) as u32);
+    if !ex.contains(WS_EX_TOOLWINDOW | WS_EX_LAYERED) {
+        return TRUE;
+    }
+    if let Some(cls) = class_name_of(h) {
+        scan.out.push((h, cls));
+    }
+    TRUE
+}
+
+unsafe fn collect_external_shadows(only_visible: bool) -> Vec<(HWND, &'static str)> {
+    let mut scan = ExtShadowScan { only_visible, out: Vec::new() };
+    let _ = EnumWindows(Some(collect_ext_shadow_cb), LPARAM(&mut scan as *mut _ as isize));
+    scan.out
+}
+
+struct OwnerCandidateScan {
+    shadow_wnd: HWND,
+    target_pid: u32,
+    target_tid: u32,
+    sx: i64,
+    sy: i64,
+    best_same_tid: Option<(i64, HWND)>,
+    best_any_tid: Option<(i64, HWND)>,
+}
+
+unsafe extern "system" fn find_owner_cb(w: HWND, l: LPARAM) -> BOOL {
+    let cx = &mut *(l.0 as *mut OwnerCandidateScan);
+    if w == cx.shadow_wnd || !IsWindowVisible(w).as_bool() || GetAncestor(w, GA_ROOT) != w {
+        return TRUE;
+    }
+    let mut pid = 0u32;
+    let tid = GetWindowThreadProcessId(w, Some(&mut pid));
+    if pid != cx.target_pid {
+        return TRUE;
+    }
+    let ex = WINDOW_EX_STYLE(GetWindowLongW(w, GWL_EXSTYLE) as u32);
+    if ex.contains(WS_EX_TOOLWINDOW) {
+        return TRUE;
+    }
+    let mut r = RECT::default();
+    if GetWindowRect(w, &mut r).is_err() {
+        return TRUE;
+    }
+    let dx = ((r.left as i64 + r.right as i64) / 2) - cx.sx;
+    let dy = ((r.top as i64 + r.bottom as i64) / 2) - cx.sy;
+    let dist = dx * dx + dy * dy;
+    let slot = if tid == cx.target_tid { &mut cx.best_same_tid } else { &mut cx.best_any_tid };
+    if slot.is_none_or(|(best, _)| dist < best) {
+        *slot = Some((dist, w));
+    }
+    TRUE
+}
+
+unsafe fn resolve_external_shadow_owner(shadow_wnd: HWND, cls: &str, cached: &HashMap<isize, isize>) -> Option<HWND> {
+    let prop = HWND(GetPropW(shadow_wnd, w!("MacSombraDono")).0);
+    if !prop.0.is_null() && IsWindow(prop).as_bool() {
+        return Some(prop);
+    }
+    let own = GetWindow(shadow_wnd, GW_OWNER).unwrap_or_default();
+    if !own.0.is_null() && IsWindow(own).as_bool() {
+        return Some(own);
+    }
+    if let Some(&c) = cached.get(&(shadow_wnd.0 as isize)) {
+        let ch = HWND(c as *mut _);
+        if !ch.0.is_null() && IsWindow(ch).as_bool() {
+            return Some(ch);
+        }
+    }
+    if cls != "ArquivosSombra" {
+        return None;
+    }
+    let mut pid = 0u32;
+    let tid = GetWindowThreadProcessId(shadow_wnd, Some(&mut pid));
+    if pid == 0 || pid == GetCurrentProcessId() {
+        return None;
+    }
+    let prev = GetWindow(shadow_wnd, GW_HWNDPREV).unwrap_or_default();
+    if !prev.0.is_null() && IsWindow(prev).as_bool() && IsWindowVisible(prev).as_bool() {
+        let mut prev_pid = 0u32;
+        GetWindowThreadProcessId(prev, Some(&mut prev_pid));
+        let ex = WINDOW_EX_STYLE(GetWindowLongW(prev, GWL_EXSTYLE) as u32);
+        if prev_pid == pid && GetAncestor(prev, GA_ROOT) == prev && !ex.contains(WS_EX_TOOLWINDOW) {
+            return Some(prev);
+        }
+    }
+    let mut sr = RECT::default();
+    if GetWindowRect(shadow_wnd, &mut sr).is_err() {
+        return None;
+    }
+    let mut scan = OwnerCandidateScan {
+        shadow_wnd,
+        target_pid: pid,
+        target_tid: tid,
+        sx: (sr.left as i64 + sr.right as i64) / 2,
+        sy: (sr.top as i64 + sr.bottom as i64) / 2,
+        best_same_tid: None,
+        best_any_tid: None,
+    };
+    let _ = EnumWindows(Some(find_owner_cb), LPARAM(&mut scan as *mut _ as isize));
+    scan.best_same_tid.or(scan.best_any_tid).map(|(_, w)| w)
+}
+
+unsafe fn owner_should_have_ext_shadow(owner: HWND, vdm: Option<&IVirtualDesktopManager>, active_guid: Option<GUID>) -> bool {
+    if !IsWindow(owner).as_bool() || !IsWindowVisible(owner).as_bool() || IsIconic(owner).as_bool() || IsZoomed(owner).as_bool() {
+        return false;
+    }
+    let mut cloaked = 0u32;
+    let _ = DwmGetWindowAttribute(owner, DWMWA_CLOAKED, &mut cloaked as *mut _ as *mut _, 4);
+    if cloaked != 0 {
+        return false;
+    }
+    let mut vis = RECT::default();
+    if DwmGetWindowAttribute(owner, DWMWA_EXTENDED_FRAME_BOUNDS, &mut vis as *mut _ as *mut _, std::mem::size_of::<RECT>() as u32).is_err() {
+        let _ = GetWindowRect(owner, &mut vis);
+    }
+    let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool()
+        && vis.left <= mi.rcMonitor.left
+        && vis.top <= mi.rcMonitor.top
+        && vis.right >= mi.rcMonitor.right
+        && vis.bottom >= mi.rcMonitor.bottom
+    {
+        return false;
+    }
+    is_on_current_desktop(vdm, active_guid, owner) != Some(false)
+}
+
+unsafe fn sync_external_shadows(st: &mut S, active_guid: Option<GUID>) {
+    st.hidden_ext_sombras.retain(|&sw, &mut ow| {
+        IsWindow(HWND(sw as *mut _)).as_bool() && IsWindow(HWND(ow as *mut _)).as_bool()
+    });
+    for (w, cls) in collect_external_shadows(false) {
+        let Some(owner) = resolve_external_shadow_owner(w, &cls, &st.hidden_ext_sombras) else { continue };
+        let key = w.0 as isize;
+        if !owner_should_have_ext_shadow(owner, st.vdm.as_ref(), active_guid) {
+            if IsWindowVisible(w).as_bool() {
+                let _ = ShowWindowAsync(w, SW_HIDE);
+                st.hidden_ext_sombras.insert(key, owner.0 as isize);
+            }
+        } else if st.hidden_ext_sombras.remove(&key).is_some() && !IsWindowVisible(w).as_bool() {
+            let _ = SetWindowPos(w, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+
+unsafe fn hide_external_shadow_for_owner(st: &mut S, owner: HWND) {
+    if !IsWindow(owner).as_bool() || GetAncestor(owner, GA_ROOT) != owner {
+        return;
+    }
+    for (w, cls) in collect_external_shadows(true) {
+        if resolve_external_shadow_owner(w, &cls, &st.hidden_ext_sombras) == Some(owner) {
+            let _ = ShowWindowAsync(w, SW_HIDE);
+            st.hidden_ext_sombras.insert(w.0 as isize, owner.0 as isize);
+        }
+    }
+}
+
+unsafe fn restore_external_shadow_for_owner(st: &mut S, owner: HWND, active_guid: Option<GUID>) {
+    if !owner_should_have_ext_shadow(owner, st.vdm.as_ref(), active_guid) {
+        return;
+    }
+    let owner_key = owner.0 as isize;
+    let to_restore: Vec<HWND> = st
+        .hidden_ext_sombras
+        .iter()
+        .filter_map(|(&sw, &ow)| (ow == owner_key).then_some(HWND(sw as *mut _)))
+        .collect();
+    for w in to_restore {
+        st.hidden_ext_sombras.remove(&(w.0 as isize));
+        if IsWindow(w).as_bool() && !IsWindowVisible(w).as_bool() {
+            let _ = SetWindowPos(w, owner, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_ASYNCWINDOWPOS);
+        }
+    }
+}
+
 unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
     if obj != OBJID_WINDOW.0 || child != CHILDID_SELF as i32 || h.0.is_null() {
         return;
     }
     if ev == EVENT_SYSTEM_FOREGROUND {
+        if s().switching_until.is_some_and(|u| Instant::now() < u) {
+            return;
+        }
         handle(h);
         update_all(); // ativa/inativa e a ordem mudaram
         return;
     }
     if ev == EVENT_OBJECT_DESTROY {
-        if let Some(mut x) = s().sombras.remove(&(h.0 as isize)) {
+        let st = s();
+        if let Some(mut x) = st.sombras.remove(&(h.0 as isize)) {
             x.destroy();
         }
+        let hi = h.0 as isize;
+        st.hidden_ext_sombras.retain(|&sw, &mut ow| sw != hi && ow != hi);
         return;
+    }
+    if ev == EVENT_OBJECT_CLOAKED {
+        let st = s();
+        if let Some(mut x) = st.sombras.remove(&(h.0 as isize)) {
+            x.destroy();
+        }
+        hide_external_shadow_for_owner(st, h);
+        return;
+    }
+    if s().switching_until.is_some_and(|u| Instant::now() < u) {
+        return;
+    }
+    if ev == EVENT_OBJECT_UNCLOAKED && s().hidden_ext_sombras.values().any(|&ow| ow == h.0 as isize) {
+        let active_guid = crate::espacos::active_id().map(guid_from_bytes);
+        let st = s();
+        ensure_vdm(st);
+        restore_external_shadow_for_owner(st, h, active_guid);
     }
     if GetAncestor(h, GA_ROOT) != h {
         return;
@@ -314,7 +618,8 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
     handle(h);
 }
 unsafe extern "system" fn enum_cb(h: HWND, _: LPARAM) -> BOOL {
-    handle(h);
+    let active_guid = s().enum_active_guid;
+    handle_with_desktop(h, active_guid);
     TRUE
 }
 pub fn start() {
@@ -327,12 +632,100 @@ pub fn start() {
         st.hooks[0] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, None, Some(on_event), 0, 0, f);
         st.hooks[1] = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND, None, Some(on_event), 0, 0, f);
         st.hooks[2] = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_HIDE, None, Some(on_event), 0, 0, f); // destruir, mostrar, esconder
+        st.hooks[3] = SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_event), 0, 0, f);
     }
     jogo::gancho_posicao(on_event, f); // sai no modo jogo (jogo.rs)
+    st.enum_active_guid = crate::espacos::active_id().map(guid_from_bytes);
     unsafe {
         let _ = EnumWindows(Some(enum_cb), LPARAM(0));
     }
+    s().enum_active_guid = None;
 }
+fn should_keep_shadow_on_switch(eligible: bool, on_current_desktop: Option<bool>) -> bool {
+    eligible && on_current_desktop.unwrap_or(true)
+}
+
+unsafe extern "system" fn resync_timer_proc(_: HWND, _: u32, id: usize, _: u32) {
+    let st = s();
+    let timer_id = if st.resync_timer != 0 { st.resync_timer } else { id };
+    if timer_id != 0 {
+        let _ = KillTimer(None, timer_id);
+    }
+    st.resync_timer = 0;
+    if st.hooks[0].is_invalid() {
+        return;
+    }
+    sync_workspace_now(false);
+}
+
+fn schedule_resync(st: &mut S) {
+    unsafe {
+        if st.resync_timer != 0 {
+            let _ = KillTimer(None, st.resync_timer);
+            st.resync_timer = 0;
+        }
+        st.resync_timer = SetTimer(None, 0, 120, Some(resync_timer_proc));
+    }
+}
+
+/// Esconde sombras antes da troca de área virtual para evitar rastro visual entre mesas.
+pub fn prepare_workspace_switch() {
+    let st = s();
+    if st.hooks[0].is_invalid() {
+        return;
+    }
+    unsafe {
+        for x in st.sombras.values() {
+            if !x.wnd.0.is_null() {
+                let _ = ShowWindow(x.wnd, SW_HIDE);
+            }
+        }
+        for (w, cls) in collect_external_shadows(true) {
+            if let Some(owner) = resolve_external_shadow_owner(w, &cls, &st.hidden_ext_sombras) {
+                let _ = ShowWindowAsync(w, SW_HIDE);
+                st.hidden_ext_sombras.insert(w.0 as isize, owner.0 as isize);
+            }
+        }
+    }
+    st.switching_until = Some(Instant::now() + Duration::from_millis(250));
+}
+
+fn sync_workspace_now(arm_followup: bool) {
+    let st = s();
+    if st.hooks[0].is_invalid() {
+        return;
+    }
+    st.switching_until = None;
+    let active_guid = crate::espacos::active_id().map(guid_from_bytes);
+    ensure_vdm(st);
+    let vdm = st.vdm.as_ref();
+    st.sombras.retain(|&k, x| {
+        let h = HWND(k as *mut _);
+        if !eligible_on_desktop(h, vdm, active_guid) {
+            x.destroy();
+            return false;
+        }
+        x.tahoe = liquid::on();
+        x.dark = ui::dark();
+        unsafe { x.update(active(h)) };
+        true
+    });
+    st.enum_active_guid = active_guid;
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(0));
+        sync_external_shadows(s(), active_guid);
+    }
+    s().enum_active_guid = None;
+    if arm_followup {
+        schedule_resync(s());
+    }
+}
+
+/// Sincroniza sombras na troca de área virtual: remove sombras de janelas em outra área e restaura as da atual.
+pub fn workspace_changed() {
+    sync_workspace_now(true);
+}
+
 /// o gancho de posição voltou (o jogo saiu da frente): as sombras vão para onde as janelas estão agora
 pub fn refresca() {
     if s().hooks[0].is_invalid() {
@@ -342,6 +735,15 @@ pub fn refresca() {
 }
 pub fn stop() {
     let st = s();
+    if st.resync_timer != 0 {
+        unsafe {
+            let _ = KillTimer(None, st.resync_timer);
+        }
+        st.resync_timer = 0;
+    }
+    st.switching_until = None;
+    st.enum_active_guid = None;
+    st.hidden_ext_sombras.clear();
     for hk in st.hooks.iter_mut() {
         if !hk.is_invalid() {
             unsafe {
@@ -355,4 +757,50 @@ pub fn stop() {
         x.destroy();
     }
     st.sombras.clear();
+    st.vdm = None;
+}
+
+#[cfg(test)]
+mod sombras_tests {
+    use super::*;
+
+    #[test]
+    fn should_keep_shadow_on_switch_filters_other_desktops_and_ineligible() {
+        assert!(should_keep_shadow_on_switch(true, Some(true)));
+        assert!(!should_keep_shadow_on_switch(true, Some(false)));
+        assert!(!should_keep_shadow_on_switch(false, Some(true)));
+        assert!(should_keep_shadow_on_switch(true, None));
+    }
+
+    #[test]
+    fn guid_from_bytes_and_window_on_active_desktop_prefer_guid_match() {
+        let bytes = [
+            0x78, 0x56, 0x34, 0x12, // Data1 LE
+            0xBC, 0x9A, // Data2 LE
+            0xF0, 0xDE, // Data3 LE
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, // Data4 BE
+        ];
+        let g1 = guid_from_bytes(bytes);
+        assert_eq!(g1, GUID::from_values(0x1234_5678, 0x9ABC, 0xDEF0, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88]));
+        let g2 = GUID::from_u128(0xAAAA_BBBB_CCCC_DDDD_1111_2222_3333_4444);
+
+        // Even when stale vdm_on_cur says Some(true), mismatched GUIDs reject immediately.
+        assert_eq!(window_on_active_desktop(Some(g1), Some(g2), Some(true)), Some(false));
+        assert_eq!(window_on_active_desktop(Some(g1), Some(g1), Some(false)), Some(true));
+        // Falls back to vdm_on_cur when window GUID is missing/zeroed or active GUID is unknown.
+        assert_eq!(window_on_active_desktop(Some(GUID::zeroed()), Some(g1), Some(false)), Some(false));
+        assert_eq!(window_on_active_desktop(None, Some(g1), Some(true)), Some(true));
+        assert_eq!(window_on_active_desktop(Some(g1), None, Some(false)), Some(false));
+    }
+
+    #[test]
+    fn is_external_shadow_class_matches_known_shadow_classes_only() {
+        for name in ["ArquivosSombra", "MacJanelaSombra"] {
+            assert_eq!(external_shadow_class(&name.encode_utf16().collect::<Vec<_>>()), Some(name));
+        }
+        for name in ["ShellSombra", "AjustesJanela", "ArquivosSombraX", ""] {
+            assert_eq!(external_shadow_class(&name.encode_utf16().collect::<Vec<_>>()), None);
+        }
+        assert_eq!(external_shadow_class(&[0xD800]), None);
+    }
 }

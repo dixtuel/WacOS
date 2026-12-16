@@ -210,6 +210,68 @@ struct Entry {
     last_rect: RECT,
     /// vidro real: a montagem do fundo usada no último desenho (0 = desenhar de novo)
     rg_gen: u64,
+    ws_glass_cache: Vec<(GlassCacheKey, ID2D1Bitmap1)>,
+}
+
+const WS_GLASS_CACHE_MAX: usize = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct GlassCacheKey {
+    papel_key: usize,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    rad_q: i32,
+    tint_rgba: u32,
+    style_sig: u64,
+    lentes_hash: u64,
+}
+
+fn pack_cor(c: Cor) -> u32 {
+    let u = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    (u(c.a) << 24) | (u(c.r) << 16) | (u(c.g) << 8) | u(c.b)
+}
+
+fn style_sig_for(s: Style, dark: bool, cromatico: i32) -> u64 {
+    let flags = (s.liquid as u64)
+        | ((s.tinted as u64) << 1)
+        | ((s.reduce as u64) << 2)
+        | ((s.gpu as u64) << 3)
+        | ((dark as u64) << 4)
+        | (((cromatico > 0) as u64) << 5);
+    let ref_q = (s.refraction.clamp(0.0, 1.0) * 1000.0).round() as u64;
+    let tk_q = (s.tint_k.clamp(0.0, 1.0) * 1000.0).round() as u64;
+    flags | (ref_q << 16) | (tk_q << 32)
+}
+
+fn hash_lentes(lentes: &[(RectF, f32)]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for (r, rad) in lentes {
+        for v in [r.left, r.top, r.right, r.bottom, *rad] {
+            for &b in &((v * 16.0).round() as i32).to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+    }
+    h
+}
+
+fn glass_cache_lru_get<T: Clone>(cache: &mut Vec<(GlassCacheKey, T)>, key: GlassCacheKey) -> Option<T> {
+    let pos = cache.iter().position(|(k, _)| *k == key)?;
+    let item = cache.remove(pos);
+    let val = item.1.clone();
+    cache.push(item);
+    Some(val)
+}
+
+fn glass_cache_lru_insert<T>(cache: &mut Vec<(GlassCacheKey, T)>, key: GlassCacheKey, val: T, max_entries: usize) {
+    cache.retain(|(k, _)| *k != key);
+    cache.push((key, val));
+    while cache.len() > max_entries.max(1) {
+        cache.remove(0);
+    }
 }
 struct Estado {
     dq: Option<DispatcherQueueController>,
@@ -624,6 +686,7 @@ pub fn reload() {
     // menus (barra de menus, Dock, Central): o vidro dos menus de contexto
     ctxmenu::set_glass(ctxmenu::Glass { liquid: s.liquid && !s.reduce, golden: s.golden, leopard: s.leopard, alpha: Some(menu_alpha) });
     for e in st().entries.values_mut() {
+        e.ws_glass_cache.clear();
         if let Err(x) = apply(e) {
             log!("vidro: erro ao reaplicar ({:08X} {})", x.code().0 as u32, x.message());
         }
@@ -733,6 +796,7 @@ pub fn attach(h: HWND) -> bool {
             surf_h: 0,
             last_rect: RECT::default(),
             rg_gen: 0,
+            ws_glass_cache: Vec::new(),
         };
         s.entries.insert(h.0 as isize, e);
         if STYLE.get().real && !rg::active() {
@@ -1096,6 +1160,54 @@ pub fn soft_blur(sigma: f32) -> Option<CompositionBrush> {
         b.cast()
     })();
     r.or_else(|_| comp.CreateHostBackdropBrush()?.cast()).ok()
+}
+
+#[cfg(test)]
+mod backdrop_cache_tests {
+    use super::*;
+
+    #[test]
+    fn glass_cache_key_changes_with_workspace_position_or_style() {
+        let base_style = Style {
+            liquid: true,
+            tinted: false,
+            refraction: 0.6,
+            reduce: false,
+            tint_k: 0.5,
+            real: true,
+            gpu: true,
+            ..Default::default()
+        };
+        let k1 = GlassCacheKey {
+            papel_key: 111,
+            x: 20,
+            y: 40,
+            w: 300,
+            h: 200,
+            rad_q: 88,
+            tint_rgba: pack_cor(col(0.2, 0.3, 0.4, 0.5)),
+            style_sig: style_sig_for(base_style, true, 1),
+            lentes_hash: hash_lentes(&[(rf(1.0, 2.0, 49.0, 50.0), 10.0)]),
+        };
+        let k2 = GlassCacheKey { papel_key: 222, ..k1 };
+        let k3 = GlassCacheKey { x: 24, ..k1 };
+        let k4 = GlassCacheKey {
+            lentes_hash: hash_lentes(&[(rf(1.0, 2.0, 52.0, 50.0), 10.0)]),
+            ..k1
+        };
+        assert_ne!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
+
+        let mut lru = Vec::new();
+        glass_cache_lru_insert(&mut lru, k1, 10u32, 2);
+        glass_cache_lru_insert(&mut lru, k2, 20u32, 2);
+        assert_eq!(glass_cache_lru_get(&mut lru, k1), Some(10u32));
+        glass_cache_lru_insert(&mut lru, k3, 30u32, 2);
+        assert!(glass_cache_lru_get(&mut lru, k2).is_none());
+        assert_eq!(glass_cache_lru_get(&mut lru, k1), Some(10u32));
+        assert_eq!(glass_cache_lru_get(&mut lru, k3), Some(30u32));
+    }
 }
 
 include!("backdrop_rg.rs");

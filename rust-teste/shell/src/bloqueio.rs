@@ -1,9 +1,4 @@
-//! bloqueio.cpp: a tela de bloqueio do macOS (Win+L, menu da Apple → Bloquear Tela, tela apagada) e o bloqueio do Windows.
-//! Desde 21/11/2026 (a pedido do usuário) o Shell não cria mais a tela: bloquear usa o do Windows (LockWorkStation).
-//! O que segue ativo: a política DisableLockWorkstation (o Win+L chega ao Shell) só enquanto ele roda, o vigia em outro
-//! processo (--vigia: o Shell sumiu sem avisar → apaga a política e, com a tela travada, bloqueia o Windows) e o
-//! bloqueio na saída/queda. A tela do Mac continua aqui (desenho, senha conferida com LogonUserW ou a senha própria em
-//! PBKDF2, Windows Hello), como no C++, e sai na foto (--painel=bloqueio[:senha|erro]).
+//! O Windows faz o bloqueio real. A interface do Shell permanece disponível para prévia.
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
@@ -52,7 +47,6 @@ const AVATAR: f32 = 53.0;
 const PBKDF2_ITER: u64 = 200_000;
 /// GUID_CONSOLE_DISPLAY_STATE (a tela acendeu/apagou)
 const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID::from_u128(0x6fe69556_704a_47a0_8f24_c28d936fda47);
-const POL_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System");
 
 static PHASE: AtomicI32 = AtomicI32::new(HIDDEN);
 static HELLO_OK: AtomicBool = AtomicBool::new(false);
@@ -95,8 +89,6 @@ struct S {
     msg: String,
     end_event: HANDLE,
     locked_event: HANDLE,
-    /// fomos nós que ligamos o DisableLockWorkstation (desligar ao sair)
-    policy_set: bool,
     power_rc: RectF,
     menu_rc: RectF,
 }
@@ -107,28 +99,8 @@ fn s() -> &'static mut S {
 fn phase() -> i32 {
     PHASE.load(Ordering::SeqCst)
 }
-/// o Windows trata o Win+L antes de qualquer gancho: a política do usuário DisableLockWorkstation fica ligada SÓ enquanto
-/// o Shell roda; ao sair, cair ou ser encerrado (vigia), ela é apagada antes de bloquear o Windows de verdade
-fn policy_off() {
-    unsafe {
-        let mut k = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, POL_KEY, 0, KEY_SET_VALUE | KEY_QUERY_VALUE, &mut k).is_err() {
-            return;
-        }
-        let _ = RegDeleteValueW(k, w!("DisableLockWorkstation"));
-        let (mut vals, mut subs) = (1u32, 1u32);
-        let _ = RegQueryInfoKeyW(k, PWSTR::null(), None, None, Some(&mut subs), None, None, Some(&mut vals), None, None, None, None);
-        let _ = RegCloseKey(k);
-        if vals == 0 && subs == 0 {
-            let _ = RegDeleteKeyW(HKEY_CURRENT_USER, POL_KEY); // a chave não existia antes: não deixa rastro
-        }
-    }
-}
-/// bloqueio de verdade: a política precisa estar desligada, senão o LockWorkStation falha; com a política ligada pelo
-/// administrador, desconectar a sessão leva à tela de login do Windows do mesmo jeito
+/// Bloqueio real pelo Windows.
 fn lock_windows() {
-    policy_off();
-    s().policy_set = false;
     unsafe {
         if LockWorkStation().is_err() {
             let _ = WTSDisconnectSession(WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, false);
@@ -264,7 +236,14 @@ fn load_user() {
 }
 // ---- texto
 fn lay(t: &str, fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, box_w: f32, wrap: bool) -> Option<IDWriteTextLayout> {
-    let tf = cjk::format(ui::dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br").or_else(|| cjk::format(ui::dw(), &ui::family(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br"))?;
+    lay_stretch(t, fam, size, wt, DWRITE_FONT_STRETCH_NORMAL, box_w, wrap)
+}
+fn lay_stretch(t: &str, fam: &str, size: f32, wt: DWRITE_FONT_WEIGHT, stretch: DWRITE_FONT_STRETCH, box_w: f32, wrap: bool) -> Option<IDWriteTextLayout> {
+    let tf = unsafe {
+        let (wf, wl) = (wz(fam), wz("pt-br"));
+        ui::dw().CreateTextFormat(pc(&wf), None, wt, DWRITE_FONT_STYLE_NORMAL, stretch, size, pc(&wl)).ok()
+    }.or_else(|| cjk::format(ui::dw(), fam, wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br"))
+     .or_else(|| cjk::format(ui::dw(), &ui::family(), wt, DWRITE_FONT_STYLE_NORMAL, size, "pt-br"))?;
     unsafe {
         let _ = comum::cjk::alinhar(&tf, DWRITE_TEXT_ALIGNMENT_CENTER);
         let _ = comum::cjk::quebrar(&tf, if wrap { DWRITE_WORD_WRAPPING_WRAP } else { DWRITE_WORD_WRAPPING_NO_WRAP });
@@ -427,6 +406,9 @@ unsafe fn glyph(dc: &ID2D1DeviceContext, br: &ID2D1SolidColorBrush, g: u16, size
 /// Tahoe: o relógio de vidro: algarismos finos, translúcidos (o papel de parede aparece através deles, clareado), com um
 /// fio de luz na borda de cada algarismo e uma sombra suave embaixo
 unsafe fn glass_text(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, base: f32, vib: Option<&ID2D1BitmapBrush1>, a: f32) {
+    glass_text_ex(dc, l, cx, base, vib, a, false);
+}
+unsafe fn glass_text_ex(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, base: f32, vib: Option<&ID2D1BitmapBrush1>, a: f32, outline_only: bool) {
     let Ok(white) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else { return };
     let mut tr_ = mat::ident();
     dc.GetTransform(&mut tr_);
@@ -454,13 +436,15 @@ unsafe fn glass_text(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, ba
         }
     }
     dc.SetTransform(&tr_);
-    // corpo: o papel de parede (desfocado e clareado) através do algarismo, mais um véu branco leve
-    if let Some(v) = vib {
-        v.SetOpacity(0.55 * a);
-        draw_at(dc, l, cx, base, &v.cast().unwrap());
+    if !outline_only {
+        // corpo: o papel de parede (desfocado e clareado) através do algarismo, mais um véu branco leve
+        if let Some(v) = vib {
+            v.SetOpacity(0.55 * a);
+            draw_at(dc, l, cx, base, &v.cast().unwrap());
+        }
+        white.SetOpacity(if vib.is_some() { 0.30 } else { 0.62 } * a);
+        draw_at(dc, l, cx, base, &white.cast().unwrap());
     }
-    white.SetOpacity(if vib.is_some() { 0.30 } else { 0.62 } * a);
-    draw_at(dc, l, cx, base, &white.cast().unwrap());
     dc.SetTransform(&mat::ident());
     if let Some(mk) = &mask {
         // o fio de luz: a máscara menos ela mesma encolhida
@@ -474,7 +458,8 @@ unsafe fn glass_text(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, ba
                 ring.SetInput(1, &eo, true);
             }
             set_u32(&ring, 0, D2D1_PROPERTY_TYPE_ENUM, D2D1_COMPOSITE_MODE_DESTINATION_OUT.0 as u32);
-            let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: 0.72 * a, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+            let ring_op = if outline_only { 0.90 * a } else { 0.72 * a };
+            let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: ring_op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
             dc.PushLayer(&lp, None);
             if let Ok(img) = ring.GetOutput() {
                 dc.DrawImage(&img, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
@@ -490,17 +475,72 @@ unsafe fn glass_text(dc: &ID2D1DeviceContext, l: &IDWriteTextLayout, cx: f32, ba
 fn serif_style() -> bool {
     shell::setting("bloqueio_estilo", "serifa") != "classico"
 }
+fn clock_preset() -> String {
+    shell::setting("bloqueio_estilo_relogio", "serif")
+}
+fn clamp_clock_weight(raw: &str) -> i32 {
+    raw.trim().parse::<i32>().unwrap_or(700).clamp(100, 900)
+}
+fn clamp_clock_scale(raw: &str) -> f32 {
+    raw.trim().parse::<f32>().unwrap_or(100.0).clamp(70.0, 140.0) / 100.0
+}
+fn clock_weight() -> DWRITE_FONT_WEIGHT {
+    DWRITE_FONT_WEIGHT(clamp_clock_weight(&shell::setting("bloqueio_peso", "700")))
+}
+fn clock_scale() -> f32 {
+    clamp_clock_scale(&shell::setting("bloqueio_tam", "100"))
+}
+fn show_clock() -> bool {
+    shell::setting("bloqueio_relogio", "1") != "0"
+}
+fn glass_clock() -> bool {
+    shell::setting("bloqueio_vidro", "glass") != "solid"
+}
+fn show_user_name() -> bool {
+    shell::setting("bloqueio_nome", "0") == "1"
+}
+fn resolve_clock_family(preset: &str, own: &str) -> String {
+    if !own.is_empty() && comum::app2d::has_font(own) {
+        return own.to_string();
+    }
+    let pick = |primary: &str, fallback: &str| -> String {
+        if comum::app2d::has_font(primary) { primary.into() } else { fallback.into() }
+    };
+    match preset {
+        "rounded" => pick("SF Pro Rounded", "SF Pro Display"),
+        "sans" => pick("SF Pro Display", "Segoe UI"),
+        "condensed" => pick("Stencil", "Bahnschrift"),
+        "slab" => pick("Rockwell", "Cambria"),
+        "outline" => pick("SF Pro Display", "Segoe UI"),
+        _ => pick("New York", "Georgia"),
+    }
+}
+fn net_icon() -> u16 {
+    use comum::windows::Win32::NetworkManagement::IpHelper::*;
+    unsafe {
+        let mut sz = 16 * 1024u32;
+        let mut buf = vec![0u8; sz as usize];
+        let mut rc = GetAdaptersInfo(Some(buf.as_mut_ptr() as *mut IP_ADAPTER_INFO), &mut sz);
+        if rc == ERROR_BUFFER_OVERFLOW.0 {
+            buf.resize(sz as usize, 0);
+            rc = GetAdaptersInfo(Some(buf.as_mut_ptr() as *mut IP_ADAPTER_INFO), &mut sz);
+        }
+        if rc == 0 {
+            let mut a = buf.as_ptr() as *const IP_ADAPTER_INFO;
+            while !a.is_null() {
+                let ad = &*a;
+                let gw = std::ffi::CStr::from_ptr(ad.GatewayList.IpAddress.String.as_ptr() as *const i8).to_string_lossy();
+                if ad.Type == MIB_IF_TYPE_ETHERNET && !gw.is_empty() && gw != "0.0.0.0" {
+                    return 0xE839;
+                }
+                a = ad.Next;
+            }
+        }
+    }
+    0xE701
+}
 fn serif_family() -> String {
-    // bloqueio_fonte (Ajustes > Tela Bloqueada): uma família escolhida; vazia/ausente = New York, senão Georgia
-    let own = shell::setting("bloqueio_fonte", "");
-    if !own.is_empty() && comum::app2d::has_font(&own) {
-        return own;
-    }
-    if comum::app2d::has_font("New York") {
-        "New York".into()
-    } else {
-        "Georgia".into()
-    }
+    resolve_clock_family(&clock_preset(), &shell::setting("bloqueio_fonte", ""))
 }
 fn field_w() -> f32 {
     if serif_style() {
@@ -526,6 +566,9 @@ fn avatar_d() -> f32 {
 /// geometria do bloco de baixo (DIPs): (cx, centro da foto, linha de base do nome, topo do campo)
 fn geo(w_: f32, h: f32) -> (f32, f32, f32, f32) {
     if serif_style() {
+        if show_user_name() {
+            return (w_ / 2.0, h - 158.0, h - 118.0, h - 99.0);
+        }
         return (w_ / 2.0, h - 139.0, h - 139.0, h - 99.0);
     }
     (w_ / 2.0, h - 164.0, h - 115.0, h - 100.5)
@@ -607,14 +650,16 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         None => br.cast().unwrap(),
     };
     if serif_style() {
-        // macOS 26 com o relógio em serifa: cadeado no alto, data e hora em serifa negrito com a tinta do papel de
-        // parede (azul clarinho translúcido), e a bateria embaixo do relógio
+        // macOS 26 com relógio personalizável: cadeado no alto, data e hora com estilo/peso/tamanho e vidro ou sólido
+        let preset = clock_preset();
         let fam = serif_family();
+        let wt = clock_weight();
+        let sc = clock_scale();
         br.SetColor(&col(1.0, 1.0, 1.0, 0.85 * top_a));
         dc.SetTransform(&base);
         glyph(dc, &br, 0xE72E, 12.0, pt(ww / 2.0, 14.0));
         dc.SetTransform(&mat::mul(&mm, &base));
-        let paint = |l: &IDWriteTextLayout, base_y: f32, body: f32, veil: f32| {
+        let paint_solid = |l: &IDWriteTextLayout, base_y: f32, body: f32, veil: f32| {
             if vib.is_some() {
                 ink.SetOpacity(body * top_a);
                 draw_at(dc, l, ww / 2.0, base_y, &ink);
@@ -624,17 +669,35 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
             }
             draw_at(dc, l, ww / 2.0, base_y, &br.cast().unwrap());
         };
-        if let Some(l) = lay(&date_text(), &fam, 30.0, DWRITE_FONT_WEIGHT_BOLD, ww, false) {
-            paint(&l, 114.0, 0.95, 0.16);
-        }
-        if let Some(l) = lay(&time_text(), &fam, 150.0, DWRITE_FONT_WEIGHT_BOLD, ww, false) {
-            paint(&l, 244.0, 0.95, 0.14);
-        }
-        let bat = if shell::setting("bloqueio_bateria", "1") == "1" { battery_line() } else { String::new() };
-        if !bat.is_empty() {
-            if let Some(l) = lay(&bat, "SF Pro Text", 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, ww, false) {
-                br.SetColor(&col(1.0, 1.0, 1.0, 0.88 * top_a));
-                draw_at(dc, &l, ww / 2.0, 278.0, &br.cast().unwrap());
+        if show_clock() {
+            let base_clock = match preset.as_str() {
+                "condensed" => 130.0,
+                "serif" | "slab" => 122.0,
+                _ => 124.0,
+            };
+            let clock_size = base_clock * sc;
+            let date_base = 116.0;
+            let clock_base = date_base + clock_size * 0.88;
+            let bat_base = clock_base + 30.0;
+            if let Some(l) = lay(&date_text(), "SF Pro Display", 24.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, ww, false) {
+                paint_solid(&l, date_base, 0.95, 0.16);
+            }
+            let stretch = if preset == "condensed" && fam != "Stencil" { DWRITE_FONT_STRETCH_CONDENSED } else { DWRITE_FONT_STRETCH_NORMAL };
+            if let Some(l) = lay_stretch(&time_text(), &fam, clock_size, wt, stretch, ww, false) {
+                if preset == "outline" {
+                    glass_text_ex(dc, &l, ww / 2.0, clock_base, vib.as_ref(), top_a, true);
+                } else if glass_clock() {
+                    glass_text_ex(dc, &l, ww / 2.0, clock_base, vib.as_ref(), top_a, false);
+                } else {
+                    paint_solid(&l, clock_base, 0.95, 0.14);
+                }
+            }
+            let bat = if shell::setting("bloqueio_bateria", "1") == "1" { battery_line() } else { String::new() };
+            if !bat.is_empty() {
+                if let Some(l) = lay(&bat, "SF Pro Text", 14.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, ww, false) {
+                    br.SetColor(&col(1.0, 1.0, 1.0, 0.88 * top_a));
+                    draw_at(dc, &l, ww / 2.0, bat_base, &br.cast().unwrap());
+                }
             }
         }
     } else if tahoe_lock() {
@@ -664,28 +727,30 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
     }
     dc.SetTransform(&base);
     br.SetOpacity(1.0);
-    // canto de cima: fonte de entrada, bateria (se houver), energia
+    // canto de cima: fonte de entrada, rede (Ethernet ou Wi-Fi), bateria (se houver), energia
     {
-        let (y, mut x) = (10.0, ww - 25.0);
+        let (y, mut x) = (14.0, ww - 20.0);
         br.SetColor(&col(1.0, 1.0, 1.0, if st.menu_open { 1.0 } else { 0.92 } * top_a));
-        glyph(dc, &br, 0xE7E8, 13.0, pt(x, y + 1.0));
-        st.power_rc = rf(x - 11.0, 0.0, x + 11.0, 22.0);
+        glyph(dc, &br, 0xE7E8, 13.0, pt(x, y));
+        st.power_rc = rf(x - 12.0, 0.0, x + 12.0, 26.0);
         x -= 28.0;
         let mut ps = SYSTEM_POWER_STATUS::default();
         if GetSystemPowerStatus(&mut ps).is_ok() && ps.BatteryFlag != 128 && ps.BatteryFlag != 255 && ps.BatteryLifePercent <= 100 {
-            let b = rf(x - 11.0, y - 5.0, x + 9.0, y + 5.0);
+            let b = rf(x - 10.0, y - 4.5, x + 8.0, y + 4.5);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.55 * top_a));
-            dc.DrawRoundedRectangle(&rr(b, 2.5, 2.5), &br, 1.0, None);
-            dc.FillRectangle(&rf(b.right + 1.2, y - 1.8, b.right + 2.4, y + 1.8), &br);
+            dc.DrawRoundedRectangle(&rr(b, 2.2, 2.2), &br, 1.0, None);
+            dc.FillRectangle(&rf(b.right + 1.0, y - 1.6, b.right + 2.2, y + 1.6), &br);
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95 * top_a));
             let f = ps.BatteryLifePercent as f32 / 100.0;
-            dc.FillRoundedRectangle(&rr(rf(b.left + 1.5, b.top + 1.5, b.left + 1.5 + (b.right - b.left - 3.0) * f, b.bottom - 1.5), 1.2, 1.2), &br);
-            x -= 32.0;
+            dc.FillRoundedRectangle(&rr(rf(b.left + 1.5, b.top + 1.5, b.left + 1.5 + (b.right - b.left - 3.0) * f, b.bottom - 1.5), 1.0, 1.0), &br);
+            x -= 30.0;
         }
         br.SetColor(&col(1.0, 1.0, 1.0, 0.92 * top_a));
-        glyph(dc, &br, 0xE765, 14.0, pt(x, y + 1.0));
+        glyph(dc, &br, net_icon(), 13.0, pt(x, y));
+        x -= 26.0;
+        glyph(dc, &br, 0xE765, 13.5, pt(x, y));
         if let Some(l) = lay(&input_name(), "SF Pro Text", 11.5, DWRITE_FONT_WEIGHT_SEMI_BOLD, 200.0, false) {
-            draw_at(dc, &l, x - 14.0 - width_of(&l) / 2.0, 14.0, &br.cast().unwrap());
+            draw_at(dc, &l, x - 14.0 - width_of(&l) / 2.0, y + 3.5, &br.cast().unwrap());
         }
     }
     // bloco de baixo: foto, nome, campo, dica
@@ -722,7 +787,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         }
     }
     br.SetColor(&col(1.0, 1.0, 1.0, bot_a));
-    if !serif {
+    if !serif || show_user_name() {
         if let Some(l) = lay(&st.display, "SF Pro Text", 13.0, DWRITE_FONT_WEIGHT_BOLD, 400.0, false) {
             draw_at(dc, &l, cx, name_base, &br.cast().unwrap());
         }
@@ -824,7 +889,7 @@ unsafe fn draw(dc: &ID2D1DeviceContext, m: &Mon, ww: f32, hh: f32, now: f64) {
         for (i, it) in items.iter().enumerate() {
             let r = rf(mx + 5.0, my + 5.0 + i as f32 * ih, mx + mw - 5.0, my + 5.0 + (i + 1) as f32 * ih);
             if i as i32 == st.menu_hover {
-                br.SetColor(&crate::ui::destaque_ou(col(0.04, 0.47, 1.0, 1.0)));
+                br.SetColor(&col(0.04, 0.47, 1.0, 1.0));
                 dc.FillRoundedRectangle(&rr(r, 4.0, 4.0), &br);
             }
             br.SetColor(&col(1.0, 1.0, 1.0, 0.95));
@@ -868,9 +933,21 @@ fn assert_top(focus: bool) {
             }
         }
         let p = primary_h();
-        if focus && !p.0.is_null() && GetForegroundWindow() != p {
-            let _ = SetForegroundWindow(p);
-            let _ = SetFocus(p);
+        if focus && !p.0.is_null() {
+            let fg = GetForegroundWindow();
+            if fg != p {
+                // Win+L tira o direito de trazer a janela para a frente e o SetForegroundWindow falha em silêncio: a
+                // tela ficava sem o teclado até um clique (Zeus Live no Discord). Presa à thread da janela da frente,
+                // a troca é aceita
+                let cur = GetCurrentThreadId();
+                let dono = GetWindowThreadProcessId(fg, None);
+                let presa = dono != 0 && dono != cur && AttachThreadInput(cur, dono, true).as_bool();
+                let _ = SetForegroundWindow(p);
+                if presa {
+                    let _ = AttachThreadInput(cur, dono, false);
+                }
+                let _ = SetFocus(p);
+            }
         }
     }
 }
@@ -1106,17 +1183,23 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if phase() == LOCKING && t >= IN_MS + 200.0 {
                 PHASE.store(LOCKED, Ordering::SeqCst);
                 st.phase_at = anim::now();
+                ui::frame_clock(primary_h(), WM_BQ_FRAME, false);
             }
             paint_all();
             LRESULT(0)
         }
         WM_TIMER => {
-            if w_.0 == 1 && (phase() == LOCKED || phase() == LOCKING) {
+            if w_.0 == 1 && !st.preview && (phase() == LOCKED || phase() == LOCKING) {
                 assert_top(true);
             }
-            if w_.0 == 2 && st.wait_until != 0 && GetTickCount64() >= st.wait_until {
-                st.wait_until = 0;
-                st.msg.clear();
+            if w_.0 == 2 {
+                if st.wait_until != 0 && GetTickCount64() >= st.wait_until {
+                    st.wait_until = 0;
+                    st.msg.clear();
+                }
+                if phase() == LOCKED {
+                    paint_all();
+                }
             }
             LRESULT(0)
         }
@@ -1242,6 +1325,35 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LRESU
             if vk == VK_CAPITAL {
                 paint_all();
             }
+            // PIN com o Num Lock desligado: as teclas do teclado numérico chegam como navegação (Home, Setas…) e não
+            // digitam nada; na tela do Windows o PIN entra do mesmo jeito (Zeus Live no Discord). O scancode sem a
+            // bandeira de estendida distingue o numérico das teclas de navegação de verdade
+            let scan = ((l.0 >> 16) & 0xFF) as u16;
+            let estendida = l.0 & 0x0100_0000 != 0;
+            let num_off = GetKeyState(VK_NUMLOCK.0 as i32) & 1 == 0;
+            let digito = match (vk, scan) {
+                (VK_HOME, 0x47) => Some(b'7' as u16),
+                (VK_UP, 0x48) => Some(b'8' as u16),
+                (VK_PRIOR, 0x49) => Some(b'9' as u16),
+                (VK_LEFT, 0x4B) => Some(b'4' as u16),
+                (VK_CLEAR, 0x4C) => Some(b'5' as u16),
+                (VK_RIGHT, 0x4D) => Some(b'6' as u16),
+                (VK_END, 0x4F) => Some(b'1' as u16),
+                (VK_DOWN, 0x50) => Some(b'2' as u16),
+                (VK_NEXT, 0x51) => Some(b'3' as u16),
+                (VK_INSERT, 0x52) => Some(b'0' as u16),
+                _ => None,
+            };
+            if let Some(d) = digito {
+                if !estendida && num_off && !st.checking && GetTickCount64() >= st.wait_until && st.pw.len() < 256 {
+                    st.pw.push(d);
+                    if st.fails < 2 && st.wait_until == 0 {
+                        st.msg.clear();
+                    }
+                    st.caret_at = anim::now();
+                    paint_all();
+                }
+            }
             LRESULT(0)
         }
         WM_CHAR => {
@@ -1311,26 +1423,38 @@ unsafe extern "system" fn ctl_proc(h: HWND, m: u32, w_: WPARAM, l: LPARAM) -> LR
         _ => DefWindowProcW(h, m, w_, l),
     }
 }
-/// vigia: outro WacOSShell.exe que espera este sair; se sumir sem avisar, apaga a política e, se a tela estava travada,
-/// bloqueia o Windows
-fn start_watchdog() {
+/// Vigia o processo do Shell e solicita o bloqueio do Windows se necessário.
+fn start_watchdog() -> bool {
     let st = s();
     if !st.end_event.is_invalid() {
-        return;
+        return false;
     }
     unsafe {
         let pid = GetCurrentProcessId();
         st.end_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioFim-{pid}")))).unwrap_or_default();
         st.locked_event = CreateEventW(None, true, false, pc(&wz(&format!("ShellBloqueioAtivo-{pid}")))).unwrap_or_default();
+        if st.end_event.is_invalid() || st.locked_event.is_invalid() {
+            for h in [st.end_event, st.locked_event] {
+                if !h.is_invalid() { let _ = CloseHandle(h); }
+            }
+            st.end_event = HANDLE::default();
+            st.locked_event = HANDLE::default();
+            return false;
+        }
         let exe = std::env::current_exe().map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
-        let mut cmd = wz(&format!("\"{exe}\" --vigia {pid} {}", st.policy_set as i32));
+        let mut cmd = wz(&format!("\"{exe}\" --vigia {pid}"));
         let si = STARTUPINFOW { cb: std::mem::size_of::<STARTUPINFOW>() as u32, ..Default::default() };
         let mut pi = PROCESS_INFORMATION::default();
         if CreateProcessW(None, PWSTR(cmd.as_mut_ptr()), None, None, false, CREATE_NO_WINDOW, None, None, &si, &mut pi).is_ok() {
             let _ = CloseHandle(pi.hThread);
             let _ = CloseHandle(pi.hProcess);
+            return true;
         }
+        for h in [st.end_event, st.locked_event] { let _ = CloseHandle(h); }
+        st.end_event = HANDLE::default();
+        st.locked_event = HANDLE::default();
     }
+    false
 }
 pub fn active() -> bool {
     let p = phase();
@@ -1363,20 +1487,11 @@ pub fn create(hi: HINSTANCE) {
         let ok = UserConsentVerifier::CheckAvailabilityAsync().and_then(|a| a.get()).is_ok_and(|v| v == UserConsentVerifierAvailability::Available);
         HELLO_OK.store(ok, Ordering::SeqCst);
     });
-    if !st.preview && enabled() && shell::setting("tecla_windows_launchpad", "1") == "1" && shell::setting("bloqueio_winl", "1") != "0" {
-        unsafe {
-            let mut cur = 0u32;
-            let mut cb = 4u32;
-            let already = RegGetValueW(HKEY_CURRENT_USER, POL_KEY, w!("DisableLockWorkstation"), RRF_RT_REG_DWORD, None, Some(&mut cur as *mut _ as *mut _), Some(&mut cb)).is_ok() && cur == 1;
-            let one = 1u32.to_le_bytes();
-            if !already && RegSetKeyValueW(HKEY_CURRENT_USER, POL_KEY, w!("DisableLockWorkstation"), REG_DWORD.0, Some(one.as_ptr() as *const _), 4).is_ok() {
-                st.policy_set = true;
-            }
-            log!("bloqueio: Win+L para o Shell (DisableLockWorkstation {})", if st.policy_set { "ligada enquanto o Shell roda" } else if already { "já estava ligada" } else { "ERRO ao ligar" });
-        }
-    }
+    // O bloqueio real usa o Windows; nao desabilitar LockWorkStation.
     if !st.preview {
-        start_watchdog();
+        if !start_watchdog() {
+            log!("bloqueio: vigia indisponivel");
+        }
     }
     log!("bloqueio: pronto ({})", if enabled() { "ligado" } else { "desligado: Win+L vai para o Windows" });
 }
@@ -1389,6 +1504,12 @@ unsafe extern "system" fn mon_cb(hm: HMONITOR, _: HDC, _: *mut RECT, _: LPARAM) 
 /// bloquear: a tela de bloqueio do WacOS saiu (21/11/2026, a pedido do usuário): sem ela criada (create), o bloqueio do
 /// Windows
 pub fn lock() {
+    // A interface do Shell e apenas uma previa. A sessao real fica com o Windows.
+    if !s().preview {
+        lock_windows();
+        return;
+    }
+    shell::load_settings();
     let st = s();
     if st.preview && st.hi.is_invalid() {
         return;
@@ -1471,51 +1592,37 @@ pub fn lock() {
     ui::frame_clock(p, WM_BQ_FRAME, true);
     log!("bloqueio: tela travada ({} monitor(es))", st.mons.len());
 }
-/// saiu/caiu com a tela travada: o Windows bloqueia de verdade (e a política sai)
+/// Se o Shell sair com a tela travada, solicita o bloqueio do Windows.
 pub fn fallback() {
     if active() {
         log!("bloqueio: o Shell saiu com a tela travada: bloqueando o Windows");
         lock_windows();
-    } else if s().policy_set {
-        policy_off();
-        s().policy_set = false;
     }
 }
-/// Shell saindo: o Win+L volta para o Windows e o vigia é dispensado
+/// Dispensa o vigia quando o Shell sai normalmente.
 pub fn stop() {
     let st = s();
-    if st.policy_set {
-        policy_off();
-        st.policy_set = false;
-        log!("bloqueio: DisableLockWorkstation apagada");
-    }
     unsafe {
         if !st.end_event.is_invalid() {
             let _ = SetEvent(st.end_event);
         }
     }
 }
-/// --vigia <pid> <política>: espera o Shell sair; sumiu sem avisar → apaga a política e, com a tela travada, bloqueia
+/// --vigia <pid>: espera o Shell sair e bloqueia se necessário.
 pub fn watchdog(args: &[String]) -> bool {
     let Some(i) = args.iter().position(|a| a == "--vigia") else { return false };
     let pid: u32 = args.get(i + 1).and_then(|x| x.parse().ok()).unwrap_or(0);
-    let pol = args.get(i + 2).is_some_and(|x| x == "1");
     unsafe {
         let proc_ = OpenProcess(PROCESS_SYNCHRONIZE, false, pid).ok();
         let ev = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("ShellBloqueioFim-{pid}")))).ok();
         let locked = OpenEventW(SYNCHRONIZATION_SYNCHRONIZE, false, pc(&wz(&format!("ShellBloqueioAtivo-{pid}")))).ok();
         if let (Some(p), Some(e)) = (proc_, ev) {
             if WaitForMultipleObjects(&[e, p], false, INFINITE) == WAIT_EVENT(WAIT_OBJECT_0.0 + 1) && WaitForSingleObject(e, 0) != WAIT_OBJECT_0 {
-                // o Shell sumiu sem avisar: o Win+L volta para o Windows; se a tela estava travada, bloqueia de verdade
-                if pol {
-                    policy_off();
-                }
+                // O Shell saiu sem avisar. Bloqueia se a tela estava travada.
                 if locked.is_some_and(|l| WaitForSingleObject(l, 0) == WAIT_OBJECT_0) {
                     lock_windows();
                 }
             }
-        } else if pol {
-            policy_off();
         }
         for h in [proc_, ev, locked].into_iter().flatten() {
             let _ = CloseHandle(h);
@@ -1594,4 +1701,21 @@ pub fn foto(tela_w: f32, tela_h: f32, modo: &str) {
     }
     wipe(&mut st.pw);
     PHASE.store(HIDDEN, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clock_weight_and_scale_clamp() {
+        assert_eq!(clamp_clock_weight(""), 700);
+        assert_eq!(clamp_clock_weight("50"), 100);
+        assert_eq!(clamp_clock_weight("950"), 900);
+        assert_eq!(clamp_clock_weight("400"), 400);
+        assert!((clamp_clock_scale("") - 1.0).abs() < 1e-4);
+        assert!((clamp_clock_scale("40") - 0.7).abs() < 1e-4);
+        assert!((clamp_clock_scale("180") - 1.4).abs() < 1e-4);
+        assert!((clamp_clock_scale("115") - 1.15).abs() < 1e-4);
+    }
 }

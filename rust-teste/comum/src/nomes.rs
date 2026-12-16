@@ -31,6 +31,41 @@ pub const DLL_WINDOW32: &str = "WacOSWindow32.dll";
 pub const DLL_GANCHO: &str = "WacOSGancho.dll";
 pub const DLL_GANCHO32: &str = "WacOSGancho32.dll";
 
+pub const PULAR_CONFIRMACAO_ATALHOS: &str = "pular_confirmacao_atalhos";
+
+/// Mesa e Finder passam a extensão em minúsculas e o destino apenas para atalhos.
+/// A preferência é lida ao abrir, inclusive nas janelas do Finder já abertas.
+pub fn confirmar_programa(ext: &str, alvo: &str) -> bool {
+    let pular = !alvo.is_empty() && crate::ajustes::setting(PULAR_CONFIRMACAO_ATALHOS, "0") == "1";
+    requer_confirmacao(ext, alvo, pular)
+}
+
+fn requer_confirmacao(ext: &str, alvo: &str, pular: bool) -> bool {
+    match ext.trim_start_matches('.') {
+        "exe" => !(pular && std::path::Path::new(alvo).is_absolute() && !alvo.starts_with(r"\\")),
+        "msi" | "bat" | "cmd" | "com" | "ps1" => true,
+        _ => false,
+    }
+}
+
+#[test]
+fn pular_so_afeta_atalhos_para_exe() {
+    let app = r"C:\Apps\Player.exe";
+    for ext in ["exe", ".exe"] {
+        assert!(requer_confirmacao(ext, app, false));
+        assert!(!requer_confirmacao(ext, app, true));
+        assert!(requer_confirmacao(ext, "", true));
+        assert!(requer_confirmacao(ext, r"\\servidor\pasta\app.exe", true));
+        assert!(requer_confirmacao(ext, "app.exe", true));
+    }
+    for ext in ["msi", "bat", "cmd", "com", "ps1"] {
+        assert!(requer_confirmacao(ext, "", true));
+        assert!(requer_confirmacao(ext, &format!(r"C:\Apps\teste.{ext}"), true));
+    }
+    assert!(!requer_confirmacao("txt", "", false));
+    assert!(!requer_confirmacao(".lnk", "", true));
+}
+
 /// O app do Mac para o arquivo (caminho completo do .exe ao lado deste), ou None
 pub fn app_mac_para(path: &str) -> Option<String> {
     let p = std::path::Path::new(path);

@@ -59,6 +59,8 @@ pub fn recarregar() {
 
 /// dentro do gancho: a ação do atalho apertado (só teclas que não são modificadoras)
 pub fn procura(mods: u8, vk: u32) -> Option<u8> {
+    // Win+L fica reservado ao bloqueio do Windows.
+    if mods == WIN && vk == 0x4C { return None; }
     let t = TABELA.try_read().ok()?;
     t.iter().find(|a| a.mods == mods && a.vk == vk).map(|a| a.acao)
 }

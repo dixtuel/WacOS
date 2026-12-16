@@ -16,10 +16,18 @@ pub fn apply_region(i: &mut Info) {
             }
             return;
         }
-        if fundo_dwm(h) && !fullscreen(h) {
-            // Mica/Acrylic do DWM: sem recorte e com o quadro do DWM (senão o fundo some), cantos redondos do DWM
+        if (fundo_dwm(h) || winui_caption_child(h)) && !fullscreen(h) {
+            // Mica/Acrylic do DWM: sem recorte e com o quadro do DWM (senão o fundo some), cantos redondos do DWM.
+            // WinUI com a filha dos botões (iCloud): idem — a região não corta a superfície composta dele (o canto
+            // quadrado da janela aparecia por fora da faixa) e desligava o arredondamento do DWM
             if i.rgn.cx != 0 {
                 i.rgn = SIZE::default();
+            }
+            // a região pode ter sobrado de uma volta anterior da DLL (i.rgn zerado no attach): confere a da janela
+            let atual = CreateRectRgn(0, 0, 0, 0);
+            let tem = GetWindowRgn(h, atual) != GDI_REGION_TYPE(0);
+            let _ = DeleteObject(atual);
+            if tem {
                 let _ = SetWindowRgn(h, None, true);
             }
             let on = DWMNCRP_USEWINDOWSTYLE;

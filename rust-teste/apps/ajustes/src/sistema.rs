@@ -980,6 +980,7 @@ pub fn theme_is_light() -> bool {
 }
 pub fn set_wallpaper(p: &str) -> bool {
     crate::set_setting("fundo_dinamico", ""); // escolha comum desliga o par claro/escuro (o quadro dinâmico liga de novo depois)
+    crate::set_setting("fundo_slideshow", ""); // escolha comum desliga a apresentação de slides (o quadro de pasta liga de novo depois)
     let alvo = WALL_ALVO.load(Ordering::Relaxed);
     if alvo > 0 && wall_monitors().len() > 1 {
         return set_wallpaper_monitor(p, alvo as usize - 1);
@@ -1397,24 +1398,39 @@ pub fn local_users() -> Vec<String> {
     }
     r
 }
-pub fn printers() -> Vec<String> {
-    let mut r = Vec::new();
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Printer {
+    pub name: String,
+    pub connection: bool,
+}
+
+// O nível 4 usa a lista local de filas e conexões, sem consultar os servidores de impressão.
+pub fn printers() -> Result<Vec<Printer>> {
     unsafe {
         let (mut need, mut n) = (0u32, 0u32);
-        let _ = EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, PCWSTR::null(), 4, None, &mut need, &mut n);
+        let flags = PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS;
+        let probe = EnumPrintersW(flags, PCWSTR::null(), 4, None, &mut need, &mut n);
         if need == 0 {
-            return r;
+            return probe.map(|_| Vec::new());
         }
-        let mut buf = vec![0u8; need as usize];
-        if EnumPrintersW(PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS, PCWSTR::null(), 4, Some(&mut buf), &mut need, &mut n).is_err() {
-            return r;
+        let size = std::mem::size_of::<PRINTER_INFO_4W>();
+        let mut buf = vec![PRINTER_INFO_4W::default(); (need as usize).div_ceil(size)];
+        let bytes = std::slice::from_raw_parts_mut(buf.as_mut_ptr().cast::<u8>(), buf.len() * size);
+        EnumPrintersW(flags, PCWSTR::null(), 4, Some(bytes), &mut need, &mut n)?;
+        let mut r = Vec::new();
+        for item in buf.iter().take(n as usize) {
+            if item.pPrinterName.is_null() {
+                continue;
+            }
+            if let Ok(name) = item.pPrinterName.to_string() {
+                if !name.is_empty() {
+                    let connection = item.Attributes & PRINTER_ATTRIBUTE_NETWORK != 0 || name.starts_with(r"\\");
+                    r.push(Printer { name, connection });
+                }
+            }
         }
-        let p = std::slice::from_raw_parts(buf.as_ptr() as *const PRINTER_INFO_4W, n as usize);
-        for x in p {
-            r.push(x.pPrinterName.to_string().unwrap_or_default());
-        }
+        Ok(r)
     }
-    r
 }
 pub fn default_printer() -> String {
     let mut buf = [0u16; 512];
@@ -1427,10 +1443,40 @@ pub fn default_printer() -> String {
         }
     }
 }
-pub fn set_printer_default(name: &str) {
-    let n = wz(name);
-    unsafe {
-        let _ = SetDefaultPrinterW(pc(&n));
+impl Printer {
+    pub fn status(&self) -> Result<u32> {
+        unsafe {
+            let mut h = HANDLE::default();
+            OpenPrinterW(pc(&wz(&self.name)), &mut h, None)?;
+            // O spooler pode exigir 8 bytes mesmo com um único DWORD em PRINTER_INFO_6.
+            let mut needed = 0;
+            let _ = GetPrinterW(h, 6, None, &mut needed);
+            let mut data = vec![0u32; (needed as usize).div_ceil(4).max(1)];
+            let bytes = std::slice::from_raw_parts_mut(data.as_mut_ptr().cast::<u8>(), data.len() * 4);
+            let result = GetPrinterW(h, 6, Some(bytes), &mut needed);
+            let _ = ClosePrinter(h);
+            result.map(|_| data[0])
+        }
+    }
+
+    pub fn set_default(&self) -> Result<()> {
+        unsafe { SetDefaultPrinterW(pc(&wz(&self.name))).ok() }
+    }
+
+    pub fn remove(&self) -> Result<()> {
+        let name = wz(&self.name);
+        unsafe {
+            // Uma conexão pertence ao usuário. Nunca excluir a fila do servidor.
+            if self.connection {
+                return DeletePrinterConnectionW(pc(&name)).ok();
+            }
+            let access = PRINTER_DEFAULTSW { DesiredAccess: PRINTER_ACCESS_ADMINISTER, ..Default::default() };
+            let mut h = HANDLE::default();
+            OpenPrinterW(pc(&name), &mut h, Some(&access))?;
+            let result = DeletePrinter(h);
+            let _ = ClosePrinter(h);
+            result
+        }
     }
 }
 /// o caminho da foto da conta (vazio se não houver)

@@ -17,7 +17,7 @@ use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Direct2D::Common::*;
 use comum::windows::Win32::Graphics::Direct2D::*;
 use comum::windows::Win32::Graphics::DirectWrite::*;
-use comum::windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
+use comum::windows::Win32::Graphics::Gdi::{BeginPaint, ClientToScreen, EndPaint, GetMonitorInfoW, MonitorFromPoint, ScreenToClient, MONITORINFO, MONITOR_DEFAULTTOPRIMARY, PAINTSTRUCT};
 use comum::windows::Win32::Graphics::DirectComposition::*;
 use comum::windows::Win32::System::Com::*;
 use comum::windows::Win32::System::SystemInformation::GetTickCount64;
@@ -64,6 +64,7 @@ const ROWS: usize = 5;
 const PER_PAGE: usize = COLS * ROWS;
 const ANIM_MS: f64 = 220.0;
 const SPRING_MS: f64 = 650.0;
+const PAGE_ANIM_MS: f64 = 450.0;
 const T_LP_CLOSE: usize = 9;
 // ---- compositor
 struct Cp {
@@ -284,14 +285,14 @@ fn page_now() -> f32 {
         return st.page as f32;
     }
     let t = ((anim::now() - st.page_at) / 1000.0) as f32;
-    if t > 0.7 {
+    if t > (PAGE_ANIM_MS / 1000.0) as f32 {
         st.page_at = 0.0;
         return st.page as f32;
     }
     st.page_from + (st.page as f32 - st.page_from) * anim::spring(t, 0.32, 0.9)
 }
 fn sliding() -> bool {
-    s().page_at > 0.0 && anim::now() - s().page_at < 700.0
+    s().page_at > 0.0 && anim::now() - s().page_at < PAGE_ANIM_MS
 }
 /// troca sem animação (busca, categoria, abrir)
 fn settle() {
@@ -799,8 +800,8 @@ fn nome_auto(nome_app: &str) -> String {
         tr("Pasta")
     }
 }
-/// soltou o app `src` sobre `alvo` (outro app ou uma pasta)
-fn juntar(src: usize, alvo: usize) {
+/// soltou o app `src` sobre `alvo` (outro app ou uma pasta); devolve o `vi` da pasta destino na grade
+fn juntar(src: usize, alvo: usize) -> Option<usize> {
     capturar_ordem_visivel();
     let st = s();
     let ps = st.all[src].parsing.clone();
@@ -809,9 +810,11 @@ fn juntar(src: usize, alvo: usize) {
     for p in d.pastas.iter_mut() {
         p.apps.retain(|a| !a.eq_ignore_ascii_case(&ps));
     }
+    let mut pasta_nome = String::new();
     match e_pasta(alvo) {
         Some(k) if k < d.pastas.len() => {
             if d.pastas[k].apps.len() < PASTA_MAX {
+                pasta_nome = d.pastas[k].nome.clone();
                 d.pastas[k].apps.push(ps.clone());
                 d.ordem.retain(|o| !o.eq_ignore_ascii_case(&ps));
                 log!("launchpad: {} entrou na pasta \"{}\"", st.all[src].name, d.pastas[k].nome);
@@ -822,6 +825,7 @@ fn juntar(src: usize, alvo: usize) {
             let pa = st.all[alvo].parsing.clone();
             d.fixados.retain(|f| !f.eq_ignore_ascii_case(&pa));
             let nome = nome_pasta_unico(&nome_auto(&st.all[alvo].name));
+            pasta_nome = nome.clone();
             let pasta_key = chave_pasta(&nome);
             if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&pa)) {
                 d.ordem[pos] = pasta_key;
@@ -837,18 +841,38 @@ fn juntar(src: usize, alvo: usize) {
     limpar_pastas_unitarias(d);
     salvar_dados();
     filter();
+    if pasta_nome.is_empty() {
+        return None;
+    }
+    dados().pastas.iter().position(|p| p.nome.eq_ignore_ascii_case(&pasta_nome)).map(|k| PASTA_BASE + k)
 }
 /// tira o app da pasta k; com um só app a pasta se desfaz no lugar dela
-fn tirar_da_pasta(k: usize, ai: usize) {
+fn tirar_da_pasta(k: usize, ai: usize, origem: Option<Ponto>) {
+    let g = layout();
+    capturar_anim_grade(&g);
+    let pasta_c = centro_item_visivel(&g, PASTA_BASE + k);
+    let orig_pt = origem.or_else(|| {
+        if pn().aberta == Some(k) {
+            let m = dados().membros.get(k)?;
+            let idx = m.iter().position(|&x| x == ai)?;
+            Some(painel_centro(&g, &painel_geo(&g, m.len()), idx))
+        } else {
+            pasta_c
+        }
+    });
     capturar_ordem_visivel();
     let st = s();
     let ps = st.all[ai].parsing.clone();
     let d = dados();
+    let mut sobrou_ps = None;
+    let mut pasta_antes = None;
     if let Some(p) = d.pastas.get_mut(k) {
         let ch = chave_pasta(&p.nome);
+        pasta_antes = Some(p.nome.clone());
         p.apps.retain(|a| !a.eq_ignore_ascii_case(&ps));
         log!("launchpad: {} saiu da pasta \"{}\"", st.all[ai].name, p.nome);
         let sobrou = (p.apps.len() == 1).then(|| p.apps[0].clone());
+        sobrou_ps = sobrou.clone();
         if let Some(pos) = d.ordem.iter().position(|o| o.eq_ignore_ascii_case(&ch)) {
             if let Some(restante) = sobrou {
                 d.ordem[pos] = restante;
@@ -857,12 +881,52 @@ fn tirar_da_pasta(k: usize, ai: usize) {
             d.ordem.insert((pos + 1).min(d.ordem.len()), ps);
         }
     }
+    fechar_pasta();
+    if let Some(f) = pn().fechando.as_mut() {
+        if let Some(nm) = pasta_antes {
+            f.nome = nm;
+        }
+        f.membros.retain(|&x| x != ai);
+    }
     d.pastas.retain(|p| p.apps.len() >= 2);
     salvar_dados();
-    fechar_pasta();
     filter();
+    if !anim::reduce_motion() {
+        let map = ANIM_POS.get().get_or_insert_with(std::collections::HashMap::new);
+        if let Some(op) = orig_pt {
+            map.insert(ai, (op, st.page));
+        }
+        if let (Some(rp), Some(pc)) = (sobrou_ps, pasta_c) {
+            if let Some(rai) = st.all.iter().position(|a| a.parsing.eq_ignore_ascii_case(&rp)) {
+                map.insert(rai, (pc, st.page));
+            }
+        }
+        ANIM_ATIVO.store(true, Ordering::Relaxed);
+        ui::frame_clock(st.wnd, WM_LP_FRAME, true);
+    }
 }
 fn desfazer_pasta(k: usize) {
+    let g = layout();
+    capturar_anim_grade(&g);
+    let pasta_c = centro_item_visivel(&g, PASTA_BASE + k);
+    let membros_antes = dados().membros.get(k).cloned().unwrap_or_default();
+    let aberta = pn().aberta == Some(k);
+    let origens: Vec<(usize, Ponto)> = membros_antes
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &ai)| {
+            let pt0 = if aberta {
+                Some(painel_centro(&g, &painel_geo(&g, membros_antes.len()), i))
+            } else {
+                pasta_c
+            }?;
+            Some((ai, pt0))
+        })
+        .collect();
+    fechar_pasta();
+    if let Some(f) = pn().fechando.as_mut() {
+        f.membros.clear();
+    }
     let d = dados();
     if k < d.pastas.len() {
         let ch = chave_pasta(&d.pastas[k].nome);
@@ -879,18 +943,33 @@ fn desfazer_pasta(k: usize) {
         d.pastas.remove(k);
         salvar_dados();
     }
-    fechar_pasta();
     filter();
+    if !anim::reduce_motion() && !origens.is_empty() {
+        let st = s();
+        let map = ANIM_POS.get().get_or_insert_with(std::collections::HashMap::new);
+        for (ai, pt0) in origens {
+            map.insert(ai, (pt0, st.page));
+        }
+        ANIM_ATIVO.store(true, Ordering::Relaxed);
+        ui::frame_clock(st.wnd, WM_LP_FRAME, true);
+    }
 }
 // ---- painel da pasta aberta (grade de vidro no meio, nome no topo; clique fora fecha) e o arraste de um app
+struct FechandoPasta {
+    nome: String,
+    membros: Vec<usize>,
+    at: f64,
+    de_e: f32,
+}
 struct Painel {
     aberta: Option<usize>,
     at: f64,
     press: i32,
     editando: bool,
     nome_antes: String,
+    fechando: Option<FechandoPasta>,
 }
-static PN: Global<Painel> = Global::new(Painel { aberta: None, at: 0.0, press: -1, editando: false, nome_antes: String::new() });
+static PN: Global<Painel> = Global::new(Painel { aberta: None, at: 0.0, press: -1, editando: false, nome_antes: String::new(), fechando: None });
 fn pn() -> &'static mut Painel {
     PN.get()
 }
@@ -900,6 +979,8 @@ fn abrir_pasta(k: usize, editar: bool) {
     p.at = anim::now();
     p.press = -1;
     p.editando = false;
+    p.fechando = None;
+    build_pasta_blur(&layout());
     if editar {
         comecar_edicao();
     }
@@ -909,7 +990,19 @@ fn abrir_pasta(k: usize, editar: bool) {
 fn fechar_pasta() {
     terminar_edicao(true);
     let p = pn();
-    p.aberta = None;
+    let now = anim::now();
+    if let Some(k) = p.aberta.take() {
+        let st = s();
+        if !anim::reduce_motion() && st.open && !st.closing {
+            let nome = dados().pastas.get(k).map(|x| x.nome.clone()).unwrap_or_default();
+            let membros = dados().membros.get(k).cloned().unwrap_or_default();
+            let de_e = anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32);
+            if de_e > 0.05 {
+                p.fechando = Some(FechandoPasta { nome, membros, at: now, de_e });
+                ui::frame_clock(st.wnd, WM_LP_FRAME, true);
+            }
+        }
+    }
     p.press = -1;
 }
 fn comecar_edicao() {
@@ -949,7 +1042,170 @@ fn editando() -> bool {
     pn().editando && pn().aberta.is_some()
 }
 fn pn_animando() -> bool {
-    pn().aberta.is_some() && anim::now() - pn().at < 260.0
+    let now = anim::now();
+    let p = pn();
+    (p.aberta.is_some() && now - p.at < 260.0)
+        || p.fechando.as_ref().is_some_and(|f| now - f.at < 200.0)
+        || VOANDO.get().as_ref().is_some_and(|v| now - v.at < VOO_MS + 30.0)
+}
+fn painel_e(now: f64) -> f32 {
+    let p = pn();
+    if p.aberta.is_some() {
+        if anim::reduce_motion() { 1.0 } else { anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32) }
+    } else if let Some(f) = &p.fechando {
+        let t = ((now - f.at) / 160.0).clamp(0.0, 1.0) as f32;
+        if t >= 1.0 {
+            p.fechando = None;
+            0.0
+        } else {
+            f.de_e * (1.0 - anim::ease(t))
+        }
+    } else {
+        0.0
+    }
+}
+/// ícone voando suavemente para dentro de uma pasta ao soltar (220 ms)
+struct Voo {
+    ai: usize,
+    de: Ponto,
+    para: Ponto,
+    esc_fim: f32,
+    esconde_mini: bool,
+    at: f64,
+    pasta_vi: usize,
+}
+const VOO_MS: f64 = 220.0;
+static VOANDO: Global<Option<Voo>> = Global::new(None);
+/// grade atual desfocada uma vez ao abrir uma pasta (fosco de fundo como no Mac, sem custo por quadro)
+static PASTA_BLUR: Global<Option<ID2D1Bitmap1>> = Global::new(None);
+
+fn build_pasta_blur(g: &Geo) {
+    *PASTA_BLUR.get() = None;
+    let st = s();
+    if !st.open || st.closing || st.foto.is_some() {
+        return;
+    }
+    let Some(dc) = ui::gpu() else { return };
+    let k = ui::scale(st.wnd);
+    let (bw, bh) = ((g.w * k * 0.5).round() as u32, (g.h * k * 0.5).round() as u32);
+    if bw < 2 || bh < 2 {
+        return;
+    }
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: comum::windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            colorContext: std::mem::ManuallyDrop::new(None),
+        };
+        let Ok(tmp) = dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, None, 0, &props) else { return };
+        let Ok(dst) = dc.CreateBitmap(D2D_SIZE_U { width: bw, height: bh }, None, 0, &props) else { return };
+        let Ok(rt) = dc.cast::<ID2D1RenderTarget>() else { return };
+        let Ok(br) = dc.CreateSolidColorBrush(&col(1.0, 1.0, 1.0, 1.0), None) else { return };
+        dc.SetTarget(&tmp);
+        dc.SetDpi(96.0 * k * 0.5, 96.0 * k * 0.5);
+        dc.BeginDraw();
+        dc.SetTransform(&mat::ident());
+        dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        let first = st.page * PER_PAGE;
+        for idx in first..(first + PER_PAGE).min(st.view.len()) {
+            let vi = st.view[idx];
+            let c = cell_center(g, idx % PER_PAGE);
+            if let Some(pk) = e_pasta(vi) {
+                let a = g.icon * 0.86;
+                desenha_pasta(&dc, &rt, &br, rf(c.x - a / 2.0, c.y - a / 2.0, c.x + a / 2.0, c.y + a / 2.0), pk);
+            } else if let Some(b) = bmp(&rt, vi) {
+                let art = if st.all[vi].mac { g.icon } else { g.icon * 0.80 };
+                dc.DrawBitmap(&b, Some(&rf(c.x - art / 2.0, c.y - art / 2.0, c.x + art / 2.0, c.y + art / 2.0)), 1.0, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+            }
+        }
+        let _ = dc.EndDraw(None, None);
+        dc.SetTarget(&dst);
+        dc.SetDpi(96.0, 96.0);
+        dc.BeginDraw();
+        dc.SetTransform(&mat::ident());
+        dc.Clear(Some(&col(0.0, 0.0, 0.0, 0.0)));
+        if let Ok(blur) = dc.CreateEffect(&CLSID_D2D1GaussianBlur) {
+            blur.SetInput(0, &tmp, true);
+            let _ = blur.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &(12.0f32 * k).to_le_bytes());
+            let _ = blur.SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE.0 as u32, D2D1_PROPERTY_TYPE_ENUM, &(D2D1_BORDER_MODE_HARD.0 as u32).to_le_bytes());
+            if let Ok(out) = blur.GetOutput() {
+                dc.DrawImage(&out, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+            }
+        }
+        let _ = dc.EndDraw(None, None);
+        dc.SetTarget(None);
+        *PASTA_BLUR.get() = Some(dst);
+    }
+}
+
+fn checar_sair_da_pasta(h: HWND, g: &Geo) {
+    let info = ARR.get().as_ref().and_then(|a| {
+        if !a.ativo {
+            return None;
+        }
+        let k = a.de_pasta?;
+        if pn().aberta != Some(k) {
+            return None;
+        }
+        let n = dados().membros.get(k).map_or(0, |m| m.len());
+        let r = painel_geo(g, n).r;
+        let folga = 10.0 * g.k;
+        let fora = a.p.x < r.left - folga || a.p.x > r.right + folga || a.p.y < r.top - folga || a.p.y > r.bottom + folga;
+        fora.then_some((k, a.vi, a.p))
+    });
+    let Some((k, ai, cur_p)) = info else { return };
+    // saiu da borda da pasta: tira o app da pasta, fecha o painel suavemente e continua o arraste direto na grade
+    tirar_da_pasta(k, ai, Some(cur_p));
+    let new_slot = s().view.iter().position(|&x| x == ai);
+    if let (Some(a), Some(slot)) = (ARR.get().as_mut(), new_slot) {
+        a.de_pasta = None;
+        a.src_slot = slot;
+        a.hole = slot;
+        a.mode = DragMode::Idle;
+        a.p = cur_p;
+        if let Some(map) = ANIM_POS.get().as_mut() {
+            map.remove(&ai);
+        }
+        ui::frame_clock(h, WM_LP_FRAME, true);
+    }
+}
+
+fn destino_miniatura_pasta(g: &Geo, pasta_vi: usize, ai: usize) -> Option<(Ponto, f32, bool)> {
+    let pasta_c = centro_item_visivel(g, pasta_vi)?;
+    let k = e_pasta(pasta_vi)?;
+    let membros = dados().membros.get(k)?;
+    let a = g.icon * 0.86;
+    let grade = if membros.len() <= 4 { 2 } else { 3 };
+    let m = a * 0.13;
+    let cel = (a - m * 2.0) / grade as f32;
+    let esc_fim = (cel * 0.96) / g.icon;
+    if let Some(j) = membros.iter().position(|&x| x == ai).filter(|&j| j < grade * grade) {
+        let cx = pasta_c.x - a / 2.0 + m + cel * ((j % grade) as f32 + 0.5);
+        let cy = pasta_c.y - a / 2.0 + m + cel * ((j / grade) as f32 + 0.5);
+        Some((pt(cx, cy), esc_fim, true))
+    } else {
+        Some((pasta_c, esc_fim, false))
+    }
+}
+
+fn centro_item_visivel(g: &Geo, vi: usize) -> Option<Ponto> {
+    let st = s();
+    let idx = st.view.iter().position(|&x| x == vi)?;
+    if idx / PER_PAGE != st.page {
+        return None;
+    }
+    Some(cell_center(g, idx % PER_PAGE))
+}
+fn capturar_anim_grade(g: &Geo) {
+    let st = s();
+    let first = st.page * PER_PAGE;
+    let map = ANIM_POS.get().get_or_insert_with(std::collections::HashMap::new);
+    for idx in first..(first + PER_PAGE).min(st.view.len()) {
+        let vi = st.view[idx];
+        map.entry(vi).or_insert((cell_center(g, idx % PER_PAGE), st.page));
+    }
 }
 /// geometria do painel: o retângulo, a faixa do nome e o centro de cada app
 struct PnGeo {
@@ -960,7 +1216,8 @@ struct PnGeo {
     y0: f32,
 }
 fn painel_geo(g: &Geo, n: usize) -> PnGeo {
-    let cols = n.clamp(4, COLS);
+    // proporção equilibrada (tende a quadrado: 2×2, 3×3, 4×3, 4×4…) em vez de uma faixa larga de 7 colunas
+    let cols = if n <= 3 { n.max(2) } else { (n as f32).sqrt().ceil() as usize }.clamp(2, COLS);
     let rows = n.div_ceil(cols).clamp(1, ROWS);
     let (pad, titulo_h) = (34.0 * g.k, 78.0 * g.k);
     let w = cols as f32 * g.step + pad * 2.0;
@@ -1014,7 +1271,6 @@ static ARR: Global<Option<Arr>> = Global::new(None);
 static ANIM_POS: Global<Option<std::collections::HashMap<usize, (Ponto, usize)>>> = Global::new(None);
 static ANIM_LAST: Global<f64> = Global::new(0.0);
 static ANIM_ATIVO: AtomicBool = AtomicBool::new(false);
-static LAST_DRAG_PAINT: Global<f64> = Global::new(0.0);
 
 fn arrastando() -> bool {
     ARR.get().as_ref().is_some_and(|a| a.ativo)
@@ -1073,6 +1329,7 @@ fn hit_merge_visual(g: &Geo, p: Ponto, src_slot: usize, hole: usize, atual: Opti
 }
 /// atualiza a intenção de arraste (fundir vs. reordenar) tanto em WM_MOUSEMOVE quanto em WM_LP_FRAME
 fn atualizar_arraste(g: &Geo, now: f64) {
+    checar_sair_da_pasta(s().wnd, g);
     let Some(a) = ARR.get().as_mut().filter(|a| a.ativo && a.de_pasta.is_none()) else { return };
     if sliding() {
         return;
@@ -1427,7 +1684,6 @@ pub fn paint() {
     let Some(dc) = ui::gpu_begin(&mut st.s, (g.w * k).round() as i32, (g.h * k).round() as i32, k) else { return };
     unsafe { paint_on(&dc, &g) };
     ui::gpu_end(&mut st.s);
-    *LAST_DRAG_PAINT.get() = anim::now();
 }
 unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
     let st = s();
@@ -1435,6 +1691,7 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
     make_formats(g.k);
     let (tf_label, tf_search, tf_icon) = st.tf.clone().unwrap();
     let now = anim::now();
+    let pagina_deslizando = st.page_at > 0.0 && now - st.page_at < PAGE_ANIM_MS;
     // abrir: aparece com a curva do Mac e os ícones assentam numa mola leve; fechar: some suave
     let (mut ease, mut zoom_k);
     if st.closing {
@@ -1480,6 +1737,18 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         br.SetColor(&c);
         dc.DrawText(&w(t), tf, &r, &br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
     };
+    let pe = painel_e(now);
+    if pe <= 0.001 && PASTA_BLUR.get().is_some() {
+        *PASTA_BLUR.get() = None;
+    }
+    let grid_op = (1.0 - pe).clamp(0.0, 1.0);
+    let ready = LISTA.lock().unwrap().ready || !st.all.is_empty();
+    let grid_layer = grid_op > 0.01 && grid_op < 0.999;
+    if grid_layer {
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: grid_op, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        dc.PushLayer(&lp, None);
+    }
+    if grid_op > 0.01 {
     // busca
     let sr = search_rect(g);
     let tahoe = liquid::on();
@@ -1533,7 +1802,6 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
         txt(&shown, &tf_search, rf(x0 - sobra, sr.top, x1 + 2.0, sr.bottom), c);
         dc.PopAxisAlignedClip();
     }
-    let ready = LISTA.lock().unwrap().ready || !st.all.is_empty();
     if !ready {
         txt(&tr("Carregando apps…"), &tf_label, rf(0.0, g.h / 2.0 - 20.0, g.w, g.h / 2.0 + 20.0), col(1.0, 1.0, 1.0, 0.6));
     } else {
@@ -1626,7 +1894,11 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                         let ang = 2.0 * (tt * 6.2832 * 3.4 + k as f32 * 1.7).sin();
                         dc.SetTransform(&mat::mul(&mat::rot(ang, c.x, c.y), &zb));
                     }
-                    let a = g.icon * 0.86;
+                    let pulso = VOANDO.get().as_ref().filter(|v| v.pasta_vi == vi && now - v.at < VOO_MS).map_or(1.0, |v| {
+                        let e = anim::ease(((now - v.at) / VOO_MS).clamp(0.0, 1.0) as f32);
+                        1.0 + 0.08 * (std::f32::consts::PI * e).sin()
+                    });
+                    let a = g.icon * 0.86 * pulso;
                     let dr = rf(c.x - a / 2.0, c.y - a / 2.0, c.x + a / 2.0, c.y + a / 2.0);
                     desenha_pasta(dc, &rt, &br, dr, pk);
                     if idx as i32 == st.press {
@@ -1658,7 +1930,9 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                     // qualidade em ~35 ícones girados engasgava em notebook com duas GPUs; girando, o linear não se vê.
                     // O app sendo arrastado para o Dock fica apagado no lugar dele.
                     let op = if st.arr.as_ref().is_some_and(|a| a.vi == first + k) { 0.3 } else { 1.0 };
-                    dc.DrawBitmap(&b, Some(&dr), op, if st.jiggle || novo_balanco || usar_anim { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
+                    // Durante a troca de página os ícones se movem a cada quadro. O cúbico de alta
+                    // qualidade custa mais na GPU e não melhora visualmente um bitmap em movimento.
+                    dc.DrawBitmap(&b, Some(&dr), op, if st.jiggle || novo_balanco || usar_anim || pagina_deslizando { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
                 }
                 if st.jiggle {
                     let r = 12.0 * g.k;
@@ -1708,10 +1982,37 @@ unsafe fn paint_on(dc: &ID2D1DeviceContext, g: &Geo) {
                 dc.FillEllipse(&ell(pt(x0 + i as f32 * 24.0 * g.k, y), 4.0 * g.k, 4.0 * g.k), &br);
             }
         }
-        if pn().aberta.is_some() {
-            desenha_painel(dc, &rt, &br, g, &tf_label, now, &zb);
+    }
+    } // if grid_op > 0.01
+    if grid_layer {
+        dc.PopLayer();
+    }
+    // ícone voando para dentro da pasta ao soltar
+    if let Some(v) = VOANDO.get().as_ref() {
+        let t = ((now - v.at) / VOO_MS).clamp(0.0, 1.0) as f32;
+        if t >= 1.0 {
+            *VOANDO.get() = None;
+        } else if let Some(b) = bmp(&rt, v.ai) {
+            let e = anim::ease(t);
+            let cx = v.de.x + (v.para.x - v.de.x) * e;
+            let cy = v.de.y + (v.para.y - v.de.y) * e;
+            let esc = 1.04 + (v.esc_fim - 1.04) * e;
+            let base_art = g.icon * if st.all[v.ai].mac { 1.0 } else { 0.80 };
+            let art = base_art * esc;
+            let op = if v.esconde_mini || t < 0.65 { 1.0 } else { ((1.0 - t) / 0.35).clamp(0.0, 1.0) };
+            dc.SetTransform(&zb);
+            dc.DrawBitmap(&b, Some(&rf(cx - art / 2.0, cy - art / 2.0, cx + art / 2.0, cy + art / 2.0)), op, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
         }
-        // o item arrastado (app ou pasta), por cima de tudo, seguindo o ponteiro
+    }
+    if pe > 0.001 {
+        if let Some(pb) = PASTA_BLUR.get().as_ref() {
+            dc.SetTransform(&zb);
+            dc.DrawBitmap(pb, Some(&rf(0.0, 0.0, g.w, g.h)), pe * 0.78, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+        }
+        desenha_painel(dc, &rt, &br, g, &tf_label, now, &zb, pe);
+    }
+    // o item arrastado (app ou pasta), por cima de tudo, seguindo o ponteiro
+    if ready {
         if let Some(a) = ARR.get().as_ref().filter(|a| a.ativo) {
             dc.SetTransform(&base);
             if let Some(pk) = e_pasta(a.vi) {
@@ -1739,7 +2040,11 @@ unsafe fn desenha_pasta(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID
     let grade = if membros.len() <= 4 { 2 } else { 3 };
     let m = a * 0.13;
     let cel = (a - m * 2.0) / grade as f32;
+    let voando_ai = VOANDO.get().as_ref().filter(|v| v.esconde_mini && v.pasta_vi == PASTA_BASE + k && anim::now() - v.at < VOO_MS).map(|v| v.ai);
     for (j, &ai) in membros.iter().take(grade * grade).enumerate() {
+        if voando_ai == Some(ai) {
+            continue;
+        }
         let mac = s().all.get(ai).is_some_and(|app| app.mac);
         let ic = cel * if mac { 0.96 } else { 0.96 * 0.80 };
         let (cx, cy) = (dr.left + m + cel * ((j % grade) as f32 + 0.5), dr.top + m + cel * ((j / grade) as f32 + 0.5));
@@ -1749,27 +2054,38 @@ unsafe fn desenha_pasta(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID
     }
 }
 thread_local!(static TF_TITULO: std::cell::RefCell<Option<(f32, IDWriteTextFormat)>> = const { std::cell::RefCell::new(None) });
-/// a pasta aberta: o resto escurece e o painel de vidro cresce um pouco ao entrar (200 ms)
+/// a pasta aberta (ou fechando): a grade atrás se funde num desfoque fosco suave e o painel cresce/encolhe
 #[allow(clippy::too_many_arguments)]
-unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, g: &Geo, tf_label: &IDWriteTextFormat, now: f64, zb: &comum::windows::Foundation::Numerics::Matrix3x2) {
+unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, g: &Geo, tf_label: &IDWriteTextFormat, now: f64, zb: &comum::windows::Foundation::Numerics::Matrix3x2, e: f32) {
     let st = s();
     let p = pn();
-    let Some(k) = p.aberta else { return };
-    let membros = dados().membros.get(k).cloned().unwrap_or_default();
-    let nome = dados().pastas.get(k).map(|x| x.nome.clone()).unwrap_or_default();
-    let e = anim::ease(((now - p.at) / 200.0).clamp(0.0, 1.0) as f32);
+    let (k_opt, membros, nome) = if let Some(k) = p.aberta {
+        let m = dados().membros.get(k).cloned().unwrap_or_default();
+        let n = dados().pastas.get(k).map(|x| x.nome.clone()).unwrap_or_default();
+        (Some(k), m, n)
+    } else if let Some(f) = &p.fechando {
+        (None, f.membros.clone(), f.nome.clone())
+    } else {
+        return;
+    };
     dc.SetTransform(zb);
-    br.SetColor(&col(0.0, 0.0, 0.0, 0.30 * e));
+    br.SetColor(&col(0.0, 0.0, 0.0, 0.20 * e));
     dc.FillRectangle(&rf(-g.w, -g.h, g.w * 2.0, g.h * 2.0), br);
     let pg = painel_geo(g, membros.len());
-    let z = 0.92 + 0.08 * e;
+    let z = 0.90 + 0.10 * e;
     dc.SetTransform(&mat::mul(&mat::scale(z, z, (pg.r.left + pg.r.right) / 2.0, (pg.r.top + pg.r.bottom) / 2.0), zb));
-    let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: e, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
-    dc.PushLayer(&lp, None);
+    let usar_lp = e < 0.999;
+    if usar_lp {
+        let lp = D2D1_LAYER_PARAMETERS1 { contentBounds: rf(-1e7, -1e7, 1e7, 1e7), geometricMask: std::mem::ManuallyDrop::new(None), maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: mat::ident(), opacity: e, opacityBrush: std::mem::ManuallyDrop::new(None), layerOptions: D2D1_LAYER_OPTIONS1_NONE };
+        dc.PushLayer(&lp, None);
+    }
     let rad = 30.0 * g.k;
+    // base fosca translúcida sobre o fundo desfocado, como no Mac
+    br.SetColor(&col(0.08, 0.09, 0.12, 0.22));
+    dc.FillRoundedRectangle(&comum::rr(pg.r, rad, rad), br);
     br.SetColor(&col(1.0, 1.0, 1.0, 0.16));
     dc.FillRoundedRectangle(&comum::rr(pg.r, rad, rad), br);
-    br.SetColor(&col(1.0, 1.0, 1.0, 0.24));
+    br.SetColor(&col(1.0, 1.0, 1.0, 0.30));
     dc.DrawRoundedRectangle(&comum::rr(pg.r, rad, rad), br, 1.0, None);
     // o nome: clicar edita (com um campo claro e o cursor no fim)
     let tf = TF_TITULO.with(|c| {
@@ -1779,8 +2095,9 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
         }
         c.as_ref().unwrap().1.clone()
     });
-    let mostra = if p.editando { format!("{nome}|") } else { nome };
-    if p.editando {
+    let editando_nome = k_opt.is_some() && p.editando;
+    let mostra = if editando_nome { format!("{nome}|") } else { nome };
+    if editando_nome {
         let tw = ui::text_width(&tf, &mostra).max(120.0 * g.k) + 28.0 * g.k;
         let cx = (pg.titulo.left + pg.titulo.right) / 2.0;
         let r = rf(cx - tw / 2.0, pg.titulo.top, cx + tw / 2.0, pg.titulo.bottom);
@@ -1789,11 +2106,11 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
     }
     br.SetColor(&col(1.0, 1.0, 1.0, 0.97));
     dc.DrawText(&w(&mostra), &tf, &pg.titulo, br, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
-    let arr = ARR.get().as_ref().filter(|a| a.ativo && a.de_pasta == Some(k)).map(|a| a.vi);
+    let arr = k_opt.and_then(|k| ARR.get().as_ref().filter(|a| a.ativo && a.de_pasta == Some(k)).map(|a| a.vi));
     let mut zp = Default::default();
     dc.GetTransform(&mut zp);
     for (i, &ai) in membros.iter().enumerate().take(PASTA_MAX) {
-        if arr == Some(ai) {
+        if arr == Some(ai) || ai >= st.all.len() {
             continue;
         }
         let c = painel_centro(g, &pg, i);
@@ -1807,7 +2124,7 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
         if let Some(b) = bmp(rt, ai) {
             dc.DrawBitmap(&b, Some(&dr), 1.0, if st.jiggle { D2D1_INTERPOLATION_MODE_LINEAR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC }, None, None);
         }
-        if i as i32 == p.press {
+        if k_opt.is_some() && i as i32 == p.press {
             br.SetColor(&col(0.0, 0.0, 0.0, 0.35));
             dc.FillRoundedRectangle(&comum::rr(dr, art * 0.2, art * 0.2), br);
         }
@@ -1821,7 +2138,9 @@ unsafe fn desenha_painel(dc: &ID2D1DeviceContext, rt: &ID2D1RenderTarget, br: &I
             dc.SetTransform(&zp);
         }
     }
-    dc.PopLayer();
+    if usar_lp {
+        dc.PopLayer();
+    }
     dc.SetTransform(zb);
 }
 fn close() {
@@ -1835,6 +2154,9 @@ fn close() {
     }
     st.jiggle = false; // PR #518 (Enesuygurs): fechar também sai do modo tremendo (o relógio de quadros não fica ligado)
     fechar_pasta();
+    pn().fechando = None;
+    *PASTA_BLUR.get() = None;
+    *VOANDO.get() = None;
     *ARR.get() = None;
     limpar_anim_grade();
     st.closing = true;
@@ -1901,6 +2223,27 @@ struct Roda {
     usado: bool,
 }
 static RODA: Global<Roda> = Global::new(Roda { x: 0, y: 0, at: 0, usado: false });
+fn wheel_page_steps(delta: i32, horizontal: bool) -> i32 {
+    let passos = delta / WHEEL_DELTA as i32;
+    if horizontal { passos } else { -passos }
+}
+#[cfg(test)]
+mod wheel_tests {
+    use super::wheel_page_steps;
+
+    #[test]
+    fn discrete_wheel_notches_each_advance_one_page() {
+        assert_eq!(wheel_page_steps(120, false), -1);
+        assert_eq!(wheel_page_steps(-120, false), 1);
+        assert_eq!(wheel_page_steps(240, false), -2);
+    }
+
+    #[test]
+    fn horizontal_wheel_keeps_its_direction() {
+        assert_eq!(wheel_page_steps(120, true), 1);
+        assert_eq!(wheel_page_steps(-120, true), -1);
+    }
+}
 /// onde o botão (ou o dedo) desceu e se já virou arrasto de página (issue #505; a mesma ideia do PR #501 de Cstan0824)
 static ARRASTE: Global<Option<(Ponto, bool)>> = Global::new(None);
 fn go_page(p: i32) {
@@ -2032,7 +2375,7 @@ fn right_click(h: HWND, l: LPARAM) {
             let id = ctxmenu::show_items(h, sp, &[MItem::new(tr("Abrir"), 1), MItem::sep(), MItem::new(tr("Tirar da Pasta"), 2)]);
             match id {
                 1 => launch(ai),
-                2 => tirar_da_pasta(k, ai),
+                2 => tirar_da_pasta(k, ai, None),
                 _ => {}
             }
         } else if dentro(&painel_geo(&g, membros.len()).r, p) {
@@ -2255,15 +2598,29 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
             if (GetQueueStatus(QS_MOUSEBUTTON | QS_KEY) >> 16) != 0 {
                 return LRESULT(0);
             }
+            if GetCapture() == h && (GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000) != 0 {
+                if let Some(a) = ARR.get().as_mut() {
+                    let mut cp = POINT::default();
+                    let _ = GetCursorPos(&mut cp);
+                    let _ = ScreenToClient(h, &mut cp);
+                    let k = ui::scale(h);
+                    let p = pt(cp.x as f32 / k, cp.y as f32 / k);
+                    a.p = p;
+                    if !a.ativo && (p.x - a.p0.x).hypot(p.y - a.p0.y) > 10.0 {
+                        a.ativo = true;
+                        let _ = KillTimer(h, T_LP_HOLD);
+                        st.press = -1;
+                        pn().press = -1;
+                        JIGGLE_SOLTAR.store(false, Ordering::Relaxed);
+                    }
+                }
+            }
             let drag = arrastando();
             // tremendo (sem arrastar): um quadro sim, um não (o balanço é lento; metade do trabalho da GPU)
             if st.jiggle && !drag && !animando_grade() && !st.closing && PULA.fetch_add(1, Ordering::Relaxed) & 1 == 1 {
                 return LRESULT(0);
             }
             let now = anim::now();
-            if (drag || animando_grade()) && now - *LAST_DRAG_PAINT.get() < 14.0 {
-                return LRESULT(0);
-            }
             if drag {
                 let g = layout();
                 atualizar_arraste(&g, now);
@@ -2360,16 +2717,9 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                         st.press = -1;
                         pn().press = -1;
                         JIGGLE_SOLTAR.store(false, Ordering::Relaxed);
-                        ui::frame_clock(h, WM_LP_FRAME, true);
                     }
                     if a.ativo {
-                        let agora = anim::now();
-                        // limita o cálculo e o redesenho no WM_MOUSEMOVE a ~60 Hz (mouses 1000 Hz não afogam a GPU)
-                        if ativou || agora - *LAST_DRAG_PAINT.get() >= 14.0 {
-                            let g = layout();
-                            atualizar_arraste(&g, agora);
-                            paint();
-                        }
+                        ui::frame_clock(h, WM_LP_FRAME, true);
                     }
                     return LRESULT(0);
                 }
@@ -2444,7 +2794,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                     Some(k) => {
                         let n = dados().membros.get(k).map_or(0, |m| m.len());
                         if !dentro(&painel_geo(&g, n).r, p) {
-                            tirar_da_pasta(k, a.vi);
+                            tirar_da_pasta(k, a.vi, Some(p));
                         }
                     }
                     None => {
@@ -2453,7 +2803,14 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                             _ => None,
                         };
                         if let Some(alvo_vi) = merge_target.filter(|&tv| tv != a.vi && e_pasta(a.vi).is_none() && pastas_on()) {
-                            juntar(a.vi, alvo_vi);
+                            capturar_anim_grade(&g);
+                            if let Some(pasta_vi) = juntar(a.vi, alvo_vi) {
+                                if !anim::reduce_motion() {
+                                    if let Some((para, esc_fim, esconde_mini)) = destino_miniatura_pasta(&g, pasta_vi, a.vi) {
+                                        *VOANDO.get() = Some(Voo { ai: a.vi, de: p, para, esc_fim, esconde_mini, at: anim::now(), pasta_vi });
+                                    }
+                                }
+                            }
                             ANIM_ATIVO.store(true, Ordering::Relaxed);
                             ui::frame_clock(h, WM_LP_FRAME, true);
                         } else {
@@ -2611,9 +2968,8 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
         }
         WM_CONTEXTMENU => return LRESULT(0),
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
-            // PR #500 (Cstan0824): o touchpad manda muitos passos pequenos (e de lado, com dois dedos): soma até um
-            // passo inteiro e troca uma página por gesto. A roda não avisa quando o gesto acaba: uma pausa de 250 ms
-            // separa os gestos e a inércia fica na mesma página
+            // Rodas com entalhes mandam passos inteiros: cada entalhe troca uma página. O touchpad manda frações
+            // contínuas: soma os passos e limita a inércia a uma página até uma pausa de 250 ms.
             let d = ((wp.0 >> 16) as u16 as i16) as i32;
             if d == 0 || pn().aberta.is_some() {
                 return LRESULT(0);
@@ -2624,10 +2980,17 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, mut l: LPARAM) -> L
                 (r.x, r.y, r.usado) = (0, 0, false);
             }
             r.at = agora;
+            let lado = m == WM_MOUSEHWHEEL;
+            let passos = wheel_page_steps(d, lado);
+            if passos != 0 {
+                (r.x, r.y, r.usado) = (0, 0, true);
+                go_page(st.page as i32 + passos);
+                paint();
+                return LRESULT(0);
+            }
             if r.usado {
                 return LRESULT(0);
             }
-            let lado = m == WM_MOUSEHWHEEL;
             let delta = if lado {
                 r.x += d;
                 r.x
@@ -2839,6 +3202,9 @@ pub fn toggle() {
     *RODA.get() = Roda { x: 0, y: 0, at: 0, usado: false }; // PR #500: o gesto começa do zero
     *ARRASTE.get() = None;
     fechar_pasta();
+    pn().fechando = None;
+    *PASTA_BLUR.get() = None;
+    *VOANDO.get() = None;
     *ARR.get() = None;
     limpar_anim_grade();
     st.cat = 0;

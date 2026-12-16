@@ -91,7 +91,7 @@ fn checar() {
         log!("atualização: não deu para conferir ({erro})");
         return;
     }
-    if novo.is_empty() || novo == atual {
+    if !comum::versao::newer(&novo, &atual) {
         return;
     }
     *ACHADO.lock().unwrap() = (atual, novo, n);
@@ -156,6 +156,27 @@ pub fn avisar(title: &str, body: &str) {
         Err(e) => log!("aviso do WacOS: notificação recusada ({e})"),
     }
 }
+static INSTALLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Attempt;
+impl Attempt {
+    fn begin() -> Option<Self> {
+        if INSTALLING.swap(true, Ordering::AcqRel) { None } else { Some(Self) }
+    }
+}
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        INSTALLING.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn failed_update_can_be_retried_but_not_in_parallel() {
+    let first = Attempt::begin().unwrap();
+    assert!(Attempt::begin().is_none());
+    drop(first);
+    assert!(Attempt::begin().is_some());
+}
+
 pub fn handle(m: u32) -> bool {
     let msg = MSG.load(Ordering::Relaxed);
     if msg == 0 || m != msg {
@@ -166,16 +187,15 @@ pub fn handle(m: u32) -> bool {
         return true;
     }
     if shell::setting("atualizacao_automatica", "0") != "0" {
-        // baixar e instalar sozinho (issue #102), com um aviso antes de começar; uma tentativa por versão
-        if shell::setting("atualizacao_avisada", "") == novo {
-            return true;
-        }
-        shell::set_setting("atualizacao_avisada", &novo);
+        // A notificação não é confirmação de instalação. Se a tentativa falhar,
+        // a próxima conferência (6 h) ainda encontrará a versão antiga.
+        let Some(attempt) = Attempt::begin() else { return true };
         log!("atualização automática: instalando {novo} (instalada {atual})");
         registrar();
         let corpo = format!("WacOS {novo} {}", tr("está sendo instalada automaticamente. O WacOS fecha e abre de novo para aplicar."));
         let _ = toast("atualizacao", &tr("Atualizações Disponíveis"), &corpo);
-        std::thread::spawn(|| {
+        std::thread::spawn(move || {
+            let _attempt = attempt;
             // o mesmo script do "Atualizar Agora", sem janela: baixa o pacote do GitHub, confere o SHA-256 e roda
             // instalar.ps1 -Atualizar -Silencioso (só troca os programas; os ajustes ficam como estavam). O WacOS fecha
             // e abre de novo no fim; se a rede falhar, a página do Ajustes continua instalando na mão.
@@ -185,25 +205,22 @@ pub fn handle(m: u32) -> bool {
             }
             if sou_rust() {
                 // com a janela do instalador: ele volta para o C++, atualiza as duas edições e troca de volta para o Rust
-                let _ = std::process::Command::new(format!("{}\\WacOSSetup.exe", root())).arg("--atualizar").spawn();
+                if let Err(e) = std::process::Command::new(format!("{}\\WacOSSetup.exe", root())).arg("--atualizar").status() {
+                    log!("atualização: falha ao abrir o instalador ({e})");
+                }
                 return;
             }
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
-            if let Ok(mut c) = std::process::Command::new("powershell.exe")
+            match std::process::Command::new("powershell.exe")
                 .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", &script])
                 .creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS)
-                .spawn()
+                .status()
             {
-                // download grande em rede lenta: até 20 min
-                let ate = std::time::Instant::now() + std::time::Duration::from_secs(20 * 60);
-                while std::time::Instant::now() < ate {
-                    if !matches!(c.try_wait(), Ok(None)) {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(2));
-                }
+                Ok(status) if status.success() => {}
+                Ok(status) => log!("atualização: instalador terminou com {status}"),
+                Err(e) => log!("atualização: não foi possível iniciar o instalador ({e})"),
             }
         });
         return true;
@@ -211,7 +228,6 @@ pub fn handle(m: u32) -> bool {
     if shell::setting("avisar_atualizacao", "1") == "0" || shell::setting("atualizacao_avisada", "") == novo {
         return true; // uma vez por versão
     }
-    shell::set_setting("atualizacao_avisada", &novo);
     log!("atualização: {novo} disponível (instalada {atual}, {n} mudanças)");
     registrar();
     let corpo = if n > 0 {
@@ -221,6 +237,8 @@ pub fn handle(m: u32) -> bool {
     };
     if let Err(e) = toast("atualizacao", &tr("Atualizações Disponíveis"), &corpo) {
         log!("atualização: notificação recusada ({e})");
+    } else {
+        shell::set_setting("atualizacao_avisada", &novo);
     }
     true
 }

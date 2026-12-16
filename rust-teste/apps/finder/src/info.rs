@@ -446,10 +446,8 @@ fn gather(inf: &mut Info) {
             inf.header_size = human(sz);
             inf.size_text = format!("{}{}{}{}", thousands(sz), tr(" bytes ("), human(on_disk(sz, cluster(&p))), tr(" no disco)"));
             let ext = std::path::Path::new(&p).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            let mut app = [0u16; 260];
-            let mut n = 260u32;
-            let ew = wz(&ext);
-            inf.open_with = if !ext.is_empty() && AssocQueryStringW(ASSOCF_INIT_IGNOREUNKNOWN, ASSOCSTR_FRIENDLYAPPNAME, pc(&ew), w!("open"), PWSTR(app.as_mut_ptr()), &mut n).is_ok() { from_w(&app) } else { tr("Nenhum aplicativo") };
+            let app = comum::abrircom::consultar(&ext).nome;
+            inf.open_with = if app.is_empty() { tr("Nenhum aplicativo") } else { app };
         }
         // permissões: tenta abrir para escrita sem mexer em nada
         let acc = if inf.dir { FILE_ADD_FILE.0 } else { FILE_WRITE_DATA.0 };

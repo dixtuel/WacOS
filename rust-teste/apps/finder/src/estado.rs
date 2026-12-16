@@ -49,6 +49,7 @@ pub struct TabState {
     pub view: View,
     pub scroll: f32,
     pub col_trail: Vec<Column>,
+    pub col_offset: Option<f32>,
     pub sel: Vec<String>,
 }
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -171,6 +172,7 @@ pub struct S {
     pub col_icons: bool,
     pub col_preview: bool,
     pub col_trail: Vec<Column>,
+    pub col_offset: Option<f32>,
     pub child_path: String,
     pub child_items: Vec<Entry>,
     pub gallery_x: f32,
@@ -362,6 +364,7 @@ pub fn init(f: Fonts, ui_family: String, icon_family: String, body_weight: DWRIT
         col_icons: true,
         col_preview: true,
         col_trail: Vec::new(),
+        col_offset: None,
         child_path: String::new(),
         child_items: Vec::new(),
         gallery_x: 0.0,

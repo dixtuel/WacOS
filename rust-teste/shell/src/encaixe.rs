@@ -279,20 +279,27 @@ fn show(kind: i32, t: RECT) {
         let _ = SetWindowPos(st.prev, st.drag, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
 }
-// Só o pixel que falta no lado da tela, mantendo a emenda entre as janelas.
+// Só o pixel que falta no lado da tela, mantendo a emenda entre as janelas. A folga medida pode ser de 1 ou 2 px
+// (o Giloca ainda via a linha na build 70, com a correção de 1 px): corrige pela medida, não só pelo caso de 1 px
 fn side_correction(want: RECT, frame: RECT, mon: RECT, work: RECT, win_work: RECT) -> Option<(i32, i32)> {
     if want.top != work.top || want.bottom != work.bottom || frame.top != want.top || frame.bottom != want.bottom {
         return None;
     }
-    if want.left == mon.left && want.left == work.left && want.left == win_work.left && frame.left == want.left + 1 && frame.right == want.right {
-        Some((-1, 1))
-    } else if want.right == mon.right && want.right == work.right && want.right == win_work.right && frame.right == want.right - 1 && frame.left == want.left {
-        Some((0, 1))
-    } else {
-        None
+    if want.left == mon.left && want.left == work.left && want.left == win_work.left && frame.right == want.right {
+        let d = frame.left - want.left;
+        if d > 0 && d <= 2 {
+            return Some((-d, d));
+        }
     }
+    if want.right == mon.right && want.right == work.right && want.right == win_work.right && frame.left == want.left {
+        let d = want.right - frame.right;
+        if d > 0 && d <= 2 {
+            return Some((0, d));
+        }
+    }
+    None
 }
-fn place(h: HWND, want: RECT, side_drag: bool) {
+fn place(h: HWND, want: RECT) {
     unsafe {
         if IsZoomed(h).as_bool() {
             let _ = ShowWindow(h, SW_RESTORE);
@@ -312,7 +319,7 @@ fn place(h: HWND, want: RECT, side_drag: bool) {
             let dx = if now.right > r.right && want.right >= mi.rcWork.right { r.right - now.right } else { 0 };
             if dx != 0 || dy != 0 {
                 let _ = SetWindowPos(h, None, now.left + dx, now.top + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-            } else if side_drag && placed && got_outer && now == r
+            } else if placed && got_outer && now == r
                 && [w!("MacJanelaLeve"), w!("WacOSZoomWindow")].into_iter().all(|p| GetPropW(h, p).is_invalid())
             {
                 let mut frame = RECT::default();
@@ -330,7 +337,7 @@ fn lohi(lo: i32, hi: i32) -> usize {
     ((hi as u16 as u32) << 16 | lo as u16 as u32) as usize
 }
 /// manda a janela para o alvo (kind 1: retângulo visível t; 2: preencher)
-fn apply(h: HWND, kind: i32, t: RECT, start: RECT, drag: bool) {
+fn apply(h: HWND, kind: i32, t: RECT, start: RECT) {
     let st = s();
     unsafe {
         if !GetPropW(h, w!("MacJanela")).is_invalid() {
@@ -344,7 +351,7 @@ fn apply(h: HWND, kind: i32, t: RECT, start: RECT, drag: bool) {
             return;
         }
         st.before.entry(h.0 as isize).or_insert(start);
-        place(h, t, drag && kind == 1);
+        place(h, t);
         let mut now = RECT::default();
         let _ = GetWindowRect(h, &mut now);
         st.tiled.insert(h.0 as isize, now);
@@ -443,7 +450,7 @@ unsafe extern "system" fn on_event(_: HWINEVENTHOOK, ev: u32, h: HWND, obj: i32,
                 t = mi.rcWork;
             }
             log!("encaixe: {} ({},{} {}x{})", if k == 2 { "preencher" } else { "borda" }, t.left, t.top, t.right - t.left, t.bottom - t.top);
-            apply(d, k, t, st.start, true);
+            apply(d, k, t, st.start);
             return;
         }
         // sem a DLL: arrastou uma janela encaixada por nós para longe da borda: volta ao tamanho de antes, no ponteiro
@@ -522,6 +529,6 @@ pub fn half(h: HWND, right: bool) {
         let _ = GetWindowRect(h, &mut sr);
         let cx = (a.left + a.right) / 2;
         let t = if right { RECT { left: cx, top: a.top, right: a.right, bottom: a.bottom } } else { RECT { left: a.left, top: a.top, right: cx, bottom: a.bottom } };
-        apply(h, 1, t, sr, false);
+        apply(h, 1, t, sr);
     }
 }

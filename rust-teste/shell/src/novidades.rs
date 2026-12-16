@@ -762,12 +762,13 @@ fn show_page(p: usize) {
     st.troca_at = -1e9;
     unsafe {
         if !IsWindowVisible(st.wnd).as_bool() {
-            let k = sc();
-            let (wpx, hpx) = ((W * k).round() as i32, (H * k).round() as i32);
             let mut c = POINT::default();
             let _ = GetCursorPos(&mut c);
+            let hm = MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY);
             let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-            let _ = GetMonitorInfoW(MonitorFromPoint(c, MONITOR_DEFAULTTOPRIMARY), &mut mi);
+            let _ = GetMonitorInfoW(hm, &mut mi);
+            let k = ui::scale_mon(hm); // a da janela ainda é a do monitor onde abriu da última vez
+            let (wpx, hpx) = ((W * k).round() as i32, (H * k).round() as i32);
             let (x, y) = ((mi.rcWork.left + mi.rcWork.right - wpx) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top - hpx) / 3);
             let _ = SetWindowPos(st.back, HWND_TOP, x, y, wpx, hpx, SWP_NOACTIVATE | SWP_SHOWWINDOW);
             let _ = SetWindowPos(st.wnd, HWND_TOP, x, y, wpx, hpx, SWP_NOACTIVATE);

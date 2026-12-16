@@ -38,6 +38,7 @@ pub fn save_cur_tab() {
         view: s().view,
         scroll: s().scroll,
         col_trail: s().col_trail.clone(),
+        col_offset: s().col_offset,
         sel: selected_paths(),
     };
     s().tabs[c] = t;
@@ -56,6 +57,7 @@ fn load_tab(i: usize) {
         s().col_trail = t.col_trail.clone();
         navigate(&t.folder, false, "", true);
     }
+    s().col_offset = t.col_offset;
     s().back = t.back;
     s().fwd = t.fwd;
     s().rows_dirty = true;

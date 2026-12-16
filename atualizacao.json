@@ -1,16 +1,16 @@
 {
-  "tag_name": "build-70",
-  "name": "build-70",
-  "published_at": "2026-12-14T03:02:47Z",
+  "tag_name": "build-71",
+  "name": "build-71",
+  "published_at": "2026-12-16T08:13:41Z",
   "html_url": "https://gitlab.com/renzyx/WacOS/-/tree/downloads",
-  "commit": "9faaae2215232dcf897b621eb28cb6947f246059",
-  "body": "- 106 community pull requests from 25 contributors.\n- Focus in the menu bar, a battery glass panel, Google Calendar sync and named timers in Clock.\n- Every interface text translated in all 14 languages, plus Traditional Chinese.\n- Alt+F4 on the desktop no longer hides the icons; the Island gear no longer crashes.\n- Borderless fullscreen games are no longer pushed below the menu bar.\n- Finder: Enter rename, drag-select in list view and right-click in columns fixed.\n- More stable: no more freezes when the PC is busy, and no black screen if startup fails.\n- First start asks once for administrator permission (Alt+Tab over admin windows).",
+  "commit": "c1007f1695f326739a1525ab99bde6c9f113f584",
+  "body": "- 79 community pull requests from 26 contributors.\n- Screen Time in Settings, and export/import/reset of your preferences.\n- Default Apps, folder slideshow wallpaper and Siri's new wave effect.\n- Mac buttons back on Helium and Thorium; new VS Code and Rust Discord supported.\n- Spotlight no longer crashes on some app icons.\n- Alerts: Alt+F4 no longer leaves a blank box; long alerts fit the screen.\n- Dock background follows the icons; the side Dock is no longer cut.\n- Apps no longer freeze for seconds after an update.",
   "assets": [
     {
-      "name": "WacOS-build-70.zip",
-      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-70.zip",
-      "digest": "sha256:9b6aead604cbd6179c766096ca715e46aac5f72629399236b31d9f96b812a293",
-      "size": 214886465
+      "name": "WacOS-build-71.zip",
+      "browser_download_url": "https://gitlab.com/renzyx/WacOS/-/raw/downloads/WacOS-build-71.zip",
+      "digest": "sha256:a1c0dceeac3ab3d3e1ed2399a9f69e7ea74282a98f90439749457752400091c6",
+      "size": 217557421
     }
   ]
 }

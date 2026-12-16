@@ -1,6 +1,6 @@
-//! limites.cpp: a barra de menus e o Dock são linhas que as janelas não cruzam (como no Mac): ao soltar uma janela, ou
-//! quando uma janela nova aparece, o que passou da área de trabalho volta para dentro (deslizando, ~0,18 s; a janela
-//! nova vai direto). Maximizadas que ignoram a área de trabalho (issue #24) voltam para ela, no máximo 3 vezes.
+//! limites.cpp: janelas comuns podem cobrir a barra de menus e o Dock ao serem movidas pelo usuário; só saem dos
+//! limites físicos do monitor. A área de trabalho reservada continua sendo usada pela maximização. Janelas novas que
+//! aparecem fora do monitor voltam direto, e as maximizadas que ignoram a área reservada voltam para ela (issue #24).
 #![allow(dead_code)]
 
 use std::collections::HashMap;
@@ -9,7 +9,7 @@ use std::sync::Mutex;
 use comum::windows::core::*;
 use comum::windows::Win32::Foundation::*;
 use comum::windows::Win32::Graphics::Dwm::*;
-use comum::windows::Win32::Graphics::Gdi::{ClientToScreen, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
+use comum::windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRectRgn, GetMonitorInfoW, GetWindowRgnBox, MonitorFromRect, MonitorFromWindow, SetWindowRgn, HRGN, MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL};
 use comum::windows::Win32::System::SystemInformation::GetTickCount;
 use comum::windows::Win32::UI::Accessibility::*;
 use comum::windows::Win32::UI::HiDpi::*;
@@ -17,9 +17,20 @@ use comum::windows::Win32::UI::WindowsAndMessaging::*;
 use comum::*;
 
 use crate::palco;
-use crate::{anim, apps, dock, log, principal, shell};
+use crate::{anim, apps, log, principal, shell};
 
 static SLIDING: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// maximizadas de moldura própria recortadas na área de trabalho (janela, recorte relativo à janela)
+static RECORTADAS: Mutex<Vec<(isize, RECT)>> = Mutex::new(Vec::new());
+/// tira o recorte posto por nós (a janela saiu de maximizada ou voltou a caber)
+unsafe fn tira_recorte(h: HWND) {
+    let k = h.0 as isize;
+    let mut l = RECORTADAS.lock().unwrap();
+    if l.iter().any(|(x, _)| *x == k) {
+        l.retain(|(x, _)| *x != k);
+        let _ = SetWindowRgn(h, HRGN::default(), true);
+    }
+}
 struct S {
     hook_move: HWINEVENTHOOK,
     hook_show: HWINEVENTHOOK,
@@ -114,7 +125,7 @@ fn slide_thread(h: isize, from: RECT, to: RECT) {
             let e = 1.0 - (1.0 - u).powi(3); // desacelera no fim
             let lerp = |a: i32, b: i32| (a as f64 + (b - a) as f64 * e).round() as i32;
             // virou tela cheia sem borda no meio do caminho (o jogo tirou a barra e foi para o monitor inteiro): para
-            if !IsWindow(hw).as_bool() || IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() || sem_borda_cobrindo(hw) {
+            if !IsWindow(hw).as_bool() || IsZoomed(hw).as_bool() || IsIconic(hw).as_bool() || sem_borda_cobrindo(hw) || in_move_size(hw) {
                 break;
             }
             let (l, t, r, b) = (lerp(from.left, to.left), lerp(from.top, to.top), lerp(from.right, to.right), lerp(from.bottom, to.bottom));
@@ -126,7 +137,7 @@ fn slide_thread(h: isize, from: RECT, to: RECT) {
     }
     SLIDING.lock().unwrap().retain(|x| *x != h);
 }
-/// o usuário está arrastando/redimensionando esta janela agora (aí ela pode passar do Dock até soltar)
+/// o usuário está arrastando/redimensionando esta janela agora; não reposicione até o gesto terminar
 fn in_move_size(h: HWND) -> bool {
     unsafe {
         let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
@@ -135,7 +146,7 @@ fn in_move_size(h: HWND) -> bool {
 }
 /// na_hora = janela que acabou de aparecer: vai direto para o lugar (issue #29)
 fn clamp(h: HWND, na_hora: bool) {
-    if !candidate(h) || in_move_size(h) {
+    if !candidate(h) || crate::revelar::parked(h) || in_move_size(h) {
         return;
     }
     unsafe {
@@ -159,45 +170,37 @@ fn clamp(h: HWND, na_hora: bool) {
         if !GetMonitorInfoW(hm, &mut mi).as_bool() {
             return;
         }
-        let (wa, mon) = (principal::work_area_for(hm), mi.rcMonitor);
+        let mon = mi.rcMonitor;
+        if principal::work_area_for(hm) == mon {
+            return; // nenhum Dock ou barra de menus reservando espaço
+        }
         // só com barra de título: o jogo que sai de maximizado e logo tira a barra para a tela cheia sem borda não desce
         let com_titulo = GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 == WS_CAPTION.0;
         let saiu_max = com_titulo && s().saiu_max.get(&(h.0 as isize)).is_some_and(|t| (GetTickCount().wrapping_sub(*t) as i32) < 0);
         if !saiu_max && vis.left <= mon.left && vis.top <= mon.top && vis.right >= mon.right && vis.bottom >= mon.bottom {
             return; // tela cheia
         }
-        if wa == mon {
-            return; // sem barra nem Dock reservando espaço
-        }
         let (w_, hh) = (vis.right - vis.left, vis.bottom - vis.top);
         if w_ < 120 || hh < 80 {
             return;
         }
-        let mut dy = 0;
-        let mut new_h = hh;
-        if vis.top < wa.top {
-            dy = wa.top - vis.top; // passou da barra de menus
-        } else if vis.bottom > wa.bottom {
-            dy = -(vis.bottom - wa.bottom).min(vis.top - wa.top); // passou do Dock: sobe o que der
+        // Uma janela arrastada pode ficar parcialmente fora da tela. Enquanto o título continuar
+        // acessível em qualquer monitor, preserve exatamente a posição escolhida pelo usuário.
+        let title = RECT { bottom: vis.top + GetSystemMetricsForDpi(SM_CYCAPTION, GetDpiForWindow(h)).max(32), ..vis };
+        let mut title_monitor = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if GetMonitorInfoW(MonitorFromRect(&title, MONITOR_DEFAULTTONULL), &mut title_monitor).as_bool()
+            && title_reachable(&title, &title_monitor.rcMonitor)
+        {
+            return;
         }
-        let resizable = GetWindowLongW(h, GWL_STYLE) as u32 & WS_THICKFRAME.0 != 0 || mac;
-        if vis.top + dy + new_h > wa.bottom && resizable {
-            new_h = wa.bottom - (vis.top + dy);
-        }
-        // Dock à esquerda ou à direita: a mesma conta na horizontal, só do lado dele
-        let (mut dx, mut new_w) = (0, w_);
-        let pos = dock::posicao();
-        if pos != 0 && hm == dock::monitor_handle() {
-            if pos == 1 && vis.left < wa.left {
-                dx = wa.left - vis.left;
-            } else if pos == 2 && vis.right > wa.right {
-                dx = -(vis.right - wa.right).min((vis.left - wa.left).max(0));
-            }
-            if pos == 2 && vis.left + dx + new_w > wa.right && resizable {
-                new_w = 120.max(wa.right - (vis.left + dx));
-            }
-        }
-        if dy == 0 && new_h == hh && dx == 0 && new_w == w_ {
+        // O Dock e a barra de menus ficam sobre a tela como superfícies próprias. Eles definem a
+        // área de maximização, mas não devem puxar nem redimensionar uma janela que o usuário moveu.
+        // Só recuamos quando o quadro sai do monitor físico, mantendo a janela inteira e seu tamanho.
+        let (dx, dy) = (
+            keep_inside_monitor(vis.left, vis.right, mon.left, mon.right),
+            keep_inside_monitor(vis.top, vis.bottom, mon.top, mon.bottom),
+        );
+        if dy == 0 && dx == 0 {
             return;
         }
         {
@@ -207,21 +210,65 @@ fn clamp(h: HWND, na_hora: bool) {
             }
             sl.push(h.0 as isize);
         }
-        let (bt, bb, bl, brr) = (vis.top - wr.top, wr.bottom - vis.bottom, vis.left - wr.left, wr.right - vis.right);
-        let to = RECT { left: wr.left + dx, top: wr.top + dy, right: wr.left + dx + new_w + bl + brr, bottom: wr.top + dy + new_h + bt + bb };
+        let to = RECT { left: wr.left + dx, top: wr.top + dy, right: wr.right + dx, bottom: wr.bottom + dy };
         let msg_move = RegisterWindowMessageW(w!("MacJanelaMover"));
         let mut ok = 0usize;
         // a DLL das janelas só sabe deslizar na vertical: na horizontal a janela anda pela thread
         if na_hora {
             let _ = SetWindowPos(h, None, to.left, to.top, to.right - to.left, to.bottom - to.top, SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             SLIDING.lock().unwrap().retain(|x| *x != h.0 as isize);
-        } else if dx == 0 && new_w == w_ && mac && SendMessageTimeoutW(h, msg_move, WPARAM(dy as isize as usize), LPARAM((to.bottom - to.top) as isize), SMTO_ABORTIFHUNG, 300, Some(&mut ok)).0 != 0 && ok != 0 {
+        } else if dx == 0 && mac && SendMessageTimeoutW(h, msg_move, WPARAM(dy as isize as usize), LPARAM((to.bottom - to.top) as isize), SMTO_ABORTIFHUNG, 300, Some(&mut ok)).0 != 0 && ok != 0 {
             SLIDING.lock().unwrap().retain(|x| *x != h.0 as isize);
         } else {
             let hv = h.0 as isize;
             std::thread::spawn(move || slide_thread(hv, wr, to));
         }
-        log!("limites: {} voltando para a área{} (dx {dx}, dy {dy}, altura {hh} -> {new_h}, largura {w_} -> {new_w})", shell::class_name(h), if na_hora { " na hora" } else { "" });
+        log!("limites: {} voltando para dentro do monitor{} (dx {dx}, dy {dy})", shell::class_name(h), if na_hora { " na hora" } else { "" });
+    }
+}
+fn title_reachable(title: &RECT, monitor: &RECT) -> bool {
+    title.right.min(monitor.right) - title.left.max(monitor.left) >= 64
+        && title.bottom.min(monitor.bottom) - title.top.max(monitor.top) >= 24
+}
+/// Deslocamento mínimo para manter um quadro dentro dos limites físicos do monitor. Quando a janela
+/// é maior que o monitor, alinha o início ao limite para manter acessível a barra de título.
+fn keep_inside_monitor(start: i32, end: i32, min: i32, max: i32) -> i32 {
+    if end - start >= max - min {
+        min - start
+    } else if start < min {
+        min - start
+    } else if end > max {
+        max - end
+    } else {
+        0
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::{keep_inside_monitor, title_reachable, RECT};
+
+    #[test]
+    fn partially_offscreen_windows_keep_the_user_position() {
+        let monitor = RECT { left: 0, top: 0, right: 1920, bottom: 1080 };
+        assert!(title_reachable(&RECT { left: 500, top: 990, right: 1300, bottom: 1022 }, &monitor));
+        assert!(!title_reachable(&RECT { left: 500, top: 1070, right: 1300, bottom: 1102 }, &monitor));
+        assert!(title_reachable(&RECT { left: -100, top: 60, right: 700, bottom: 92 }, &monitor));
+    }
+
+    #[test]
+    fn dock_overlap_inside_monitor_does_not_move_window() {
+        assert_eq!(keep_inside_monitor(700, 950, 0, 1000), 0);
+    }
+
+    #[test]
+    fn window_below_monitor_moves_without_changing_its_size() {
+        let offset = keep_inside_monitor(950, 1150, 0, 1000);
+        assert_eq!((950 + offset, 1150 + offset), (800, 1000));
+    }
+
+    #[test]
+    fn oversized_window_keeps_its_leading_edge_reachable() {
+        assert_eq!(keep_inside_monitor(80, 1080, 100, 900), 20);
     }
 }
 unsafe extern "system" fn on_move_end(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i32, child: i32, _: u32, _: u32) {
@@ -230,7 +277,11 @@ unsafe extern "system" fn on_move_end(_: HWINEVENTHOOK, _: u32, h: HWND, obj: i3
     }
 }
 unsafe extern "system" fn enum_clamp(h: HWND, _: LPARAM) -> BOOL {
-    if candidate(h) {
+    if IsZoomed(h).as_bool() {
+        // a maximizada que não se mexeu quando a área de trabalho mudou (o Zen, ao trocar do Windows para o WacOS) não gera
+        // aviso de posição: ficava com o topo debaixo da barra de menus até ser restaurada à mão
+        maximizada(h);
+    } else if candidate(h) {
         clamp(h, false);
     }
     TRUE
@@ -256,7 +307,7 @@ unsafe extern "system" fn recheck_tick(_: HWND, _: u32, _: usize, _: u32) {
         if h != 0 {
             clamp(HWND(h as *mut _), false);
         } else {
-            let _ = EnumWindows(Some(enum_clamp), LPARAM(0)); // todas
+            clamp_agora();
         }
     }
 }
@@ -288,17 +339,37 @@ unsafe extern "system" fn enum_inicio(h: HWND, _: LPARAM) -> BOOL {
     }
     TRUE
 }
+pub fn clamp_agora() {
+    if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
+        return;
+    }
+    let st = s();
+    st.feitas.clear();
+    st.antes.clear();
+    unsafe extern "system" fn enum_snap(h: HWND, _: LPARAM) -> BOOL {
+        if IsZoomed(h).as_bool() {
+            maximizada(h);
+        } else if candidate(h) {
+            clamp(h, true);
+        }
+        TRUE
+    }
+    unsafe {
+        let _ = EnumWindows(Some(enum_snap), LPARAM(0));
+    }
+}
 /// confere todas as janelas de novo daqui a pouco (ao acordar e quando a área de trabalho volta a ter a barra de menus):
 /// o Windows reposiciona as janelas contra a tela inteira nessa hora e elas ficavam debaixo da barra (Huli_Reece, #Discord)
 pub fn reconferir_todas() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
         return;
     }
+    clamp_agora();
     let st = s();
     if st.rechecks.iter().filter(|(h, _)| *h == 0).count() >= 6 {
         return; // já há conferências marcadas
     }
-    later(0, &[700, 2500, 6000]);
+    later(0, &[80, 300, 1200]);
 }
 pub fn start() {
     if shell::foto() || shell::setting("limitar_janelas", "1") != "1" {
@@ -366,6 +437,7 @@ pub fn maximizada(h: HWND) {
             }
         }
         if !IsZoomed(h).as_bool() || IsIconic(h).as_bool() {
+            tira_recorte(h);
             st.feitas.retain(|x| *x != k);
             st.antes.remove(&k);
             return;
@@ -373,13 +445,21 @@ pub fn maximizada(h: HWND) {
         if !IsWindowVisible(h).as_bool() || apps::is_shell_window(h) || st.feitas.contains(&k) {
             return;
         }
-        if GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0 || !GetPropW(h, w!("MacJanela")).is_invalid() {
+        // como no clamp: o que o Organizador estacionou fora da tela e os programas em que o WacOS não toca (#550)
+        if palco::estacionada(h) || crate::janelas::fora_de_tudo(h) || crate::jogo::e_do_jogo(h) {
+            return;
+        }
+        if !GetPropW(h, w!("MacJanela")).is_invalid() {
             return; // a da DLL usa o ampliar
         }
+        // moldura própria (Electron sem moldura e afins): maximizada, ela pinta também a borda de 8 px que o Windows deixa
+        // para fora da área de trabalho, e essa faixa escura aparecia através da barra de menus (a barra parecia cortada)
+        let sem_titulo = GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0 != WS_CAPTION.0;
         let hm = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
         let wa = principal::work_area_for(hm);
         let mut wr = RECT::default();
-        if GetWindowRect(h, &mut wr).is_err() {
+        // fora da tela de propósito (o alerta do Mac esconde a caixa original em -32000)
+        if GetWindowRect(h, &mut wr).is_err() || wr.left <= -30000 || wr.top <= -30000 {
             return;
         }
         let mut fb = RECT::default();
@@ -389,7 +469,46 @@ pub fn maximizada(h: HWND) {
         // a borda invisível de redimensionar fica para fora numa maximizada comum: só corrige quem passa dela
         let dpi = GetDpiForWindow(h);
         let borda = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) + 2;
-        if fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda {
+        // Com barra de título, mas a área de cliente vai até o topo da janela (janela de reunião de vídeo): o quadro do DWM
+        // fica certo, só que o app pinta a borda de 8 px de cima, que aparecia através da barra de menus. O app devolve a
+        // janela ao lugar se ela for movida, então ela também é recortada
+        let mut co = POINT::default();
+        let topo_cliente = if ClientToScreen(h, &mut co).as_bool() { co.y } else { fb.top };
+        let conteudo_em_cima = !sem_titulo && topo_cliente < wa.top && topo_cliente < fb.top;
+        if sem_titulo || conteudo_em_cima {
+            let mut mi = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+            if !GetMonitorInfoW(hm, &mut mi).as_bool() {
+                return;
+            }
+            let m = mi.rcMonitor;
+            // tela cheia de verdade (jogo sem borda) cobre o monitor: nunca mexe
+            let dentro = fb.top >= wa.top && fb.bottom <= wa.bottom && fb.left >= wa.left && fb.right <= wa.right;
+            if (fb.top <= m.top && fb.bottom >= m.bottom) || (dentro && !conteudo_em_cima) {
+                tira_recorte(h);
+                return;
+            }
+            // o Chromium ignora o SetWindowPos numa maximizada: em vez de mover, recorta a janela na área de trabalho (a faixa
+            // de fora deixa de ser desenhada; o conteúdo continua igual)
+            let rel = RECT { left: (wa.left - wr.left).max(0), top: (wa.top - wr.top).max(0), right: (wa.right - wr.left).min(wr.right - wr.left), bottom: (wa.bottom - wr.top).min(wr.bottom - wr.top) };
+            let mut l = RECORTADAS.lock().unwrap();
+            if l.iter().any(|(x, r)| *x == k && *r == rel) {
+                return;
+            }
+            let nossa = l.iter().any(|(x, _)| *x == k);
+            let mut bx = RECT::default();
+            if !nossa && GetWindowRgnBox(h, &mut bx).0 != 0 {
+                return; // a janela já tem uma região do próprio app
+            }
+            if l.len() > 64 {
+                l.clear();
+            }
+            l.retain(|(x, _)| *x != k);
+            l.push((k, rel));
+            drop(l);
+            let _ = SetWindowRgn(h, CreateRectRgn(rel.left, rel.top, rel.right, rel.bottom), true);
+            log!("limites: maximizada '{}' pintava fora da área de trabalho: recortada nela", shell::class_name(h));
+            return;
+        } else if fb.top >= wa.top - borda && fb.bottom <= wa.bottom + borda {
             return;
         }
         if st.feitas.len() > 64 {

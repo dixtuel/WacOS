@@ -493,8 +493,7 @@ fn hit(kind: H, arg: i32, r: RectF) {
     a().hits.push(Hit { kind, arg, r });
 }
 fn button(r: RectF, t: &str, bg: Cor, fg: Cor, kind: H, arg: i32) {
-    fill(r, bg, (r.bottom - r.top) / 2.0);
-    text(t, tf(BTN), r, fg);
+    comum::kit::Botao::novo(r, t, comum::kit::Papel::Cores { fundo: bg, texto: fg }).raio((r.bottom - r.top) / 2.0).tamanho(15.0).desenhar();
     hit(kind, arg, r);
 }
 
@@ -741,11 +740,19 @@ fn paint_tabs_golden(sz: D2D_SIZE_F, dark: bool) {
     glass_button(seg, dark, false);
     bar_button(seg);
     let mut x = seg.left + 4.0;
+    let mut sel_r = None;
+    for i in 0..4 {
+        if a().tab == i as i32 {
+            sel_r = Some(rf(x, seg.top + 3.0, x + ws[i], seg.bottom - 3.0));
+        }
+        x += ws[i];
+    }
+    if let Some(r) = sel_r {
+        comum::kit::destaque_animado(0xC10C, r, if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 13.0);
+    }
+    let mut x = seg.left + 4.0;
     for i in 0..4 {
         let r = rf(x, seg.top + 3.0, x + ws[i], seg.bottom - 3.0);
-        if a().tab == i as i32 {
-            fill(r, if dark { rgb(255, 255, 255, 0.14) } else { rgb(0, 0, 0, 0.08) }, 13.0);
-        }
         text(&tr(TABS[i]), tf(SEG), r, txt);
         hit(H::Tab, i as i32, r);
         x += ws[i];
